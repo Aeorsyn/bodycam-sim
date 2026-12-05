@@ -1,0 +1,824 @@
+import * as THREE from 'three';
+import type { BodycamSettings, ColliderBox, MovementState } from '../types/bodycam';
+import type { GamepadSnapshot } from './GamepadInput';
+
+const STANDING_CAMERA_HEIGHT = 1.46;
+const CROUCHING_CAMERA_HEIGHT = 0.94;
+const CHEST_MOUNT_RIGHT_OFFSET = 0.04;
+
+const PLAYER_RADIUS = 0.36;
+const STANDING_COLLIDER_HEIGHT = 1.75;
+const CROUCHING_COLLIDER_HEIGHT = 1.15;
+
+const WALK_SPEED = 2.35;
+const SPRINT_SPEED = 4.6;
+const CROUCH_SPEED = 1.35;
+const AIM_SPEED = 1.55;
+
+const BASE_FOV = 106;
+const AIM_FOV = 96;
+
+const MAX_PITCH = THREE.MathUtils.degToRad(72);
+const LEAN_MAX_OFFSET = 0.34;
+const LEAN_MAX_ROLL = THREE.MathUtils.degToRad(11);
+
+const MOUSE_RAD_PER_PX = 0.0021;
+
+export class BodycamController {
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly domElement: HTMLElement;
+
+  // Player feet position & horizontal velocity
+  private readonly position = new THREE.Vector3();
+  private readonly velocity = new THREE.Vector3();
+
+  // Torso / camera orientation (spring-damper chasing target)
+  private targetBodyYaw = 0;
+  private targetBodyPitch = 0;
+  private bodyYaw = 0;
+  private bodyPitch = 0;
+  private bodyYawVel = 0;
+  private bodyPitchVel = 0;
+
+  // Unrecord-style decoupled free-aim offset (radians relative to torso)
+  private freeAimYaw = 0;
+  private freeAimPitch = 0;
+
+  // Recoil spring state (applied to camera orientation)
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+  private recoilRoll = 0;
+  private recoilPitchVel = 0;
+  private recoilYawVel = 0;
+  private recoilRollVel = 0;
+
+  // Camera height (chest-mount spring-damper)
+  private currentHeight = STANDING_CAMERA_HEIGHT;
+  private heightVel = 0;
+
+  // Tactical lean (-1 left .. +1 right)
+  private leanAmount = 0;
+  private leanVel = 0;
+
+  // FOV interpolation
+  private currentFov = BASE_FOV;
+
+  // Locomotion & organic camera motion state
+  private stridePhase = 0;
+  private lastStepIndex = 0;
+  private moveIntensity = 0;
+  private sprintIntensity = 0;
+  private breathPhase = 0;
+  private exertion = 0;
+  private smoothTurnVelX = 0;
+  private smoothTurnVelY = 0;
+
+  // Input state
+  private readonly keys = new Set<string>();
+  private crouchToggled = false;
+  private pointerLocked = false;
+  private pendingMouseX = 0;
+  private pendingMouseY = 0;
+
+  // Reusable scratch objects (zero per-frame allocations)
+  private readonly tempBox = new THREE.Box3();
+  private readonly tempForward = new THREE.Vector3();
+  private readonly tempRight = new THREE.Vector3();
+  private readonly tempMoveDir = new THREE.Vector3();
+  private readonly tempRayOrigin = new THREE.Vector3();
+  private readonly tempRayDir = new THREE.Vector3();
+  private readonly tempQuat = new THREE.Quaternion();
+  private readonly tempFreeAimQuat = new THREE.Quaternion();
+  private readonly tempFreeAimEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly aimRay = new THREE.Ray();
+
+  // Bound event listeners for clean disposal
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onKeyUpBound: (e: KeyboardEvent) => void;
+  private readonly onMouseMoveBound: (e: MouseEvent) => void;
+  private readonly onPointerLockChangeBound: () => void;
+  private readonly onWindowBlurBound: () => void;
+
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    domElement: HTMLElement,
+    spawnPosition: THREE.Vector3,
+    spawnYaw: number
+  ) {
+    this.camera = camera;
+    this.domElement = domElement;
+
+    this.camera.rotation.order = 'YXZ';
+    this.camera.fov = BASE_FOV;
+    this.camera.updateProjectionMatrix();
+
+    this.resetPosition(spawnPosition, spawnYaw);
+
+    this.onKeyDownBound = this.handleKeyDown.bind(this);
+    this.onKeyUpBound = this.handleKeyUp.bind(this);
+    this.onMouseMoveBound = this.handleMouseMove.bind(this);
+    this.onPointerLockChangeBound = this.handlePointerLockChange.bind(this);
+    this.onWindowBlurBound = this.handleWindowBlur.bind(this);
+
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    document.addEventListener('mousemove', this.onMouseMoveBound);
+    document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    window.addEventListener('blur', this.onWindowBlurBound);
+  }
+
+  private active = false;
+  private lastClientX: number | null = null;
+  private lastClientY: number | null = null;
+  private cursorNormX = 0;
+
+  public isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  public isActive(): boolean {
+    return this.active || this.pointerLocked;
+  }
+
+  public setActive(active: boolean): void {
+    this.active = active;
+    this.lastClientX = null;
+    this.lastClientY = null;
+    this.cursorNormX = 0;
+    if (!active) {
+      this.keys.clear();
+      this.pendingMouseX = 0;
+      this.pendingMouseY = 0;
+      if (document.pointerLockElement === this.domElement) {
+        document.exitPointerLock?.();
+      }
+    }
+  }
+
+  public requestPointerLock(): void {
+    this.active = true;
+    this.lastClientX = null;
+    this.lastClientY = null;
+    if (document.pointerLockElement !== this.domElement) {
+      try {
+        const res = this.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            // Pointer lock blocked (e.g. sandboxed iframe); active-feed fallback remains enabled
+          });
+        }
+      } catch {
+        // Pointer lock blocked synchronously; active-feed fallback remains enabled
+      }
+    }
+  }
+
+  public resetPosition(pos: THREE.Vector3, yaw: number): void {
+    this.position.copy(pos);
+    this.velocity.set(0, 0, 0);
+
+    this.targetBodyYaw = yaw;
+    this.targetBodyPitch = 0;
+    this.bodyYaw = yaw;
+    this.bodyPitch = 0;
+    this.bodyYawVel = 0;
+    this.bodyPitchVel = 0;
+
+    this.freeAimYaw = 0;
+    this.freeAimPitch = 0;
+
+    this.recoilPitch = 0;
+    this.recoilYaw = 0;
+    this.recoilRoll = 0;
+    this.recoilPitchVel = 0;
+    this.recoilYawVel = 0;
+    this.recoilRollVel = 0;
+
+    this.crouchToggled = false;
+    this.currentHeight = STANDING_CAMERA_HEIGHT;
+    this.heightVel = 0;
+
+    this.leanAmount = 0;
+    this.leanVel = 0;
+    this.stridePhase = 0;
+    this.lastStepIndex = 0;
+    this.moveIntensity = 0;
+    this.sprintIntensity = 0;
+    this.exertion = 0;
+    this.smoothTurnVelX = 0;
+    this.smoothTurnVelY = 0;
+
+    this.syncCameraTransform(0, 0, 0, 0, 0, 0);
+  }
+
+  public getWeaponOffsetAngles(): { yaw: number; pitch: number } {
+    return {
+      yaw: this.freeAimYaw,
+      pitch: this.freeAimPitch,
+    };
+  }
+
+  public getAimRay(): THREE.Ray {
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldPosition(this.tempRayOrigin);
+    this.camera.getWorldQuaternion(this.tempQuat);
+
+    this.tempFreeAimEuler.set(this.freeAimPitch, this.freeAimYaw, 0, 'YXZ');
+    this.tempFreeAimQuat.setFromEuler(this.tempFreeAimEuler);
+    this.tempQuat.multiply(this.tempFreeAimQuat);
+
+    this.tempRayDir.set(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
+    this.aimRay.origin.copy(this.tempRayOrigin);
+    this.aimRay.direction.copy(this.tempRayDir);
+    return this.aimRay;
+  }
+
+  public update(
+    rawDt: number,
+    _elapsed: number,
+    colliders: ColliderBox[],
+    settings: BodycamSettings,
+    isAiming: boolean,
+    recoilKick: { pitch: number; yaw: number; roll: number },
+    gamepad?: GamepadSnapshot | null
+  ): MovementState {
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+    const controlActive = this.isActive();
+    const usePs5 = settings.inputMode === 'ps5' && !!gamepad?.connected;
+
+    // 1. Apply incoming recoil impulse to camera recoil spring
+    if (recoilKick.pitch !== 0 || recoilKick.yaw !== 0 || recoilKick.roll !== 0) {
+      this.recoilPitchVel += recoilKick.pitch * 24;
+      this.recoilYawVel += recoilKick.yaw * 20;
+      this.recoilRollVel += recoilKick.roll * 26;
+      this.recoilPitch += recoilKick.pitch * 0.45;
+      this.recoilYaw += recoilKick.yaw * 0.35;
+      this.recoilRoll += recoilKick.roll * 0.4;
+
+      // Subtle permanent muzzle climb transferred into torso pitch
+      this.targetBodyPitch = THREE.MathUtils.clamp(
+        this.targetBodyPitch + recoilKick.pitch * 0.22,
+        -MAX_PITCH,
+        MAX_PITCH
+      );
+    }
+
+    // Update recoil spring-damper back to zero
+    const rStiff = 140;
+    const rDamp = 19;
+    this.recoilPitchVel += (-rStiff * this.recoilPitch - rDamp * this.recoilPitchVel) * dt;
+    this.recoilPitch += this.recoilPitchVel * dt;
+    this.recoilYawVel += (-rStiff * this.recoilYaw - rDamp * this.recoilYawVel) * dt;
+    this.recoilYaw += this.recoilYawVel * dt;
+    this.recoilRollVel += (-160 * this.recoilRoll - 20 * this.recoilRollVel) * dt;
+    this.recoilRoll += this.recoilRollVel * dt;
+
+    // 2. Unrecord-style Free-Aim Deadzone + Torso Inertia
+    const prevBodyYaw = this.bodyYaw;
+    const prevBodyPitch = this.bodyPitch;
+
+    const sens = MOUSE_RAD_PER_PX * settings.mouseSensitivity * (isAiming ? 0.78 : 1.0);
+    let dx = this.pendingMouseX * sens;
+    let dy = this.pendingMouseY * sens;
+    this.pendingMouseX = 0;
+    this.pendingMouseY = 0;
+
+    // PS5 DualSense Right Stick look feeds directly into free-aim deadzone + torso turn
+    if (controlActive && usePs5 && gamepad) {
+      const stickAimScale = (isAiming ? 1.55 : 2.65) * settings.mouseSensitivity;
+      dx += gamepad.lookX * stickAimScale * dt;
+      dy += gamepad.lookY * (stickAimScale * 0.78) * dt;
+      if (gamepad.crouchPressed) {
+        this.crouchToggled = !this.crouchToggled;
+      }
+    }
+
+    const baseDeadzoneRad = THREE.MathUtils.degToRad(Math.max(0, settings.freeAimDeadzone));
+    const deadzoneRad = isAiming ? baseDeadzoneRad * 0.45 : baseDeadzoneRad;
+    const vertScale = 1.15; // Slightly tighter vertical cone feels natural on a chest mount
+
+    if (deadzoneRad > 0.001) {
+      this.freeAimYaw -= dx;
+      this.freeAimPitch -= dy;
+
+      const radial = Math.hypot(this.freeAimYaw, this.freeAimPitch * vertScale);
+      if (radial > deadzoneRad) {
+        const excess = radial - deadzoneRad;
+        const nx = this.freeAimYaw / radial;
+        const ny = (this.freeAimPitch * vertScale) / radial;
+
+        this.targetBodyYaw += nx * excess;
+        this.targetBodyPitch += (ny / vertScale) * excess;
+
+        this.freeAimYaw = nx * deadzoneRad;
+        this.freeAimPitch = (ny / vertScale) * deadzoneRad;
+      }
+
+      // Gentle rubber-band pull so torso naturally squares up toward aim direction
+      const pullRate = isAiming ? 3.2 : 1.45;
+      const pullFactor = 1 - Math.exp(-pullRate * dt);
+      const yawPull = this.freeAimYaw * pullFactor;
+      const pitchPull = this.freeAimPitch * pullFactor;
+      this.targetBodyYaw += yawPull;
+      this.targetBodyPitch += pitchPull;
+      this.freeAimYaw -= yawPull;
+      this.freeAimPitch -= pitchPull;
+    } else {
+      this.targetBodyYaw -= dx;
+      this.targetBodyPitch -= dy;
+      const decay = Math.exp(-16 * dt);
+      this.freeAimYaw *= decay;
+      this.freeAimPitch *= decay;
+    }
+
+    this.targetBodyPitch = THREE.MathUtils.clamp(this.targetBodyPitch, -MAX_PITCH, MAX_PITCH);
+
+    // Smooth spring-damper torso follow (chest-mounted camera lag & micro-overshoot)
+    const torsoStiff = 78;
+    const torsoDamp = 15.2; // ζ ≈ 0.86 — crisp with authentic subtle chest inertia
+    this.bodyYawVel += (torsoStiff * (this.targetBodyYaw - this.bodyYaw) - torsoDamp * this.bodyYawVel) * dt;
+    this.bodyYaw += this.bodyYawVel * dt;
+
+    this.bodyPitchVel += (torsoStiff * (this.targetBodyPitch - this.bodyPitch) - torsoDamp * this.bodyPitchVel) * dt;
+    this.bodyPitch = THREE.MathUtils.clamp(this.bodyPitch + this.bodyPitchVel * dt, -MAX_PITCH, MAX_PITCH);
+
+    const instTurnVelX = (this.bodyYaw - prevBodyYaw) / dt;
+    const instTurnVelY = (this.bodyPitch - prevBodyPitch) / dt;
+    const turnSmooth = 1 - Math.exp(-18 * dt);
+    this.smoothTurnVelX += (instTurnVelX - this.smoothTurnVelX) * turnSmooth;
+    this.smoothTurnVelY += (instTurnVelY - this.smoothTurnVelY) * turnSmooth;
+
+    // 3. Input-driven movement, crouch, sprint, lean
+    const kbForward =
+      (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const kbRight =
+      (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const forwardInput = usePs5 && gamepad
+      ? THREE.MathUtils.clamp(kbForward + gamepad.moveY, -1, 1)
+      : kbForward;
+    const rightInput = usePs5 && gamepad
+      ? THREE.MathUtils.clamp(kbRight + gamepad.moveX, -1, 1)
+      : kbRight;
+    const shiftHeld =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      (usePs5 && !!gamepad?.sprintHeld);
+    const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
+
+    // Cancel toggle-crouch if player initiates sprint
+    if (shiftHeld && forwardInput > 0.45 && !isAiming) {
+      this.crouchToggled = false;
+    }
+
+    let wantsCrouch = ctrlHeld || this.crouchToggled;
+    if (!wantsCrouch && this.currentHeight < STANDING_CAMERA_HEIGHT - 0.1) {
+      // Check headroom before standing up
+      if (this.collidesAt(this.position.x, this.position.z, STANDING_COLLIDER_HEIGHT, colliders)) {
+        wantsCrouch = true;
+      }
+    }
+
+    // Optional fallback look (edge-turn + arrow keys) when active without browser pointer lock
+    if (controlActive && !this.pointerLocked) {
+      const edgeDead = 0.74;
+      if (Math.abs(this.cursorNormX) > edgeDead) {
+        const edgeFrac = (Math.abs(this.cursorNormX) - edgeDead) / (1 - edgeDead);
+        const sign = this.cursorNormX > 0 ? -1 : 1;
+        this.targetBodyYaw += sign * edgeFrac * edgeFrac * 2.1 * dt * settings.mouseSensitivity;
+      }
+      const arrowYaw =
+        (this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('ArrowRight') ? 1 : 0);
+      const arrowPitch =
+        (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
+      if (arrowYaw !== 0) {
+        this.targetBodyYaw += arrowYaw * 2.0 * dt * settings.mouseSensitivity;
+      }
+      if (arrowPitch !== 0) {
+        this.targetBodyPitch = THREE.MathUtils.clamp(
+          this.targetBodyPitch + arrowPitch * 1.4 * dt * settings.mouseSensitivity,
+          -MAX_PITCH,
+          MAX_PITCH
+        );
+      }
+    }
+
+    const isCrouching = wantsCrouch;
+    const canSprint = shiftHeld && forwardInput > 0 && !isCrouching && !isAiming && controlActive;
+
+    // Compute desired world movement direction from bodyYaw
+    this.tempForward.set(-Math.sin(this.bodyYaw), 0, -Math.cos(this.bodyYaw));
+    this.tempRight.set(Math.cos(this.bodyYaw), 0, -Math.sin(this.bodyYaw));
+
+    this.tempMoveDir.set(0, 0, 0);
+    if (controlActive) {
+      this.tempMoveDir
+        .addScaledVector(this.tempForward, forwardInput)
+        .addScaledVector(this.tempRight, rightInput);
+    }
+
+    const hasMoveInput = this.tempMoveDir.lengthSq() > 0.0001;
+    if (hasMoveInput) {
+      this.tempMoveDir.normalize();
+    }
+
+    let maxSpeed = WALK_SPEED;
+    if (isCrouching) {
+      maxSpeed = isAiming ? CROUCH_SPEED * 0.85 : CROUCH_SPEED;
+    } else if (isAiming) {
+      maxSpeed = AIM_SPEED;
+    } else if (canSprint) {
+      maxSpeed = SPRINT_SPEED;
+    }
+
+    // Slight realistic penalty when backpedaling or strafing
+    if (hasMoveInput && forwardInput < 0) {
+      maxSpeed *= 0.82;
+    } else if (hasMoveInput && forwardInput === 0 && rightInput !== 0) {
+      maxSpeed *= 0.88;
+    }
+
+    const targetVx = hasMoveInput ? this.tempMoveDir.x * maxSpeed : 0;
+    const targetVz = hasMoveInput ? this.tempMoveDir.z * maxSpeed : 0;
+
+    // Smooth acceleration / deceleration (no instant arcade stops)
+    const accelRate = hasMoveInput ? 11.5 : 10.5;
+    const velLerp = 1 - Math.exp(-accelRate * dt);
+    this.velocity.x += (targetVx - this.velocity.x) * velLerp;
+    this.velocity.z += (targetVz - this.velocity.z) * velLerp;
+
+    if (Math.hypot(this.velocity.x, this.velocity.z) < 0.01 && !hasMoveInput) {
+      this.velocity.x = 0;
+      this.velocity.z = 0;
+    }
+
+    // 4. Separate X / Z AABB sliding collision
+    const colliderHeight = isCrouching ? CROUCHING_COLLIDER_HEIGHT : STANDING_COLLIDER_HEIGHT;
+
+    if (this.velocity.x !== 0) {
+      const nextX = this.position.x + this.velocity.x * dt;
+      if (!this.collidesAt(nextX, this.position.z, colliderHeight, colliders)) {
+        this.position.x = nextX;
+      } else {
+        this.position.x = this.resolveAxisX(this.position.x, nextX, this.position.z, colliderHeight, colliders);
+        this.velocity.x = 0;
+      }
+    }
+
+    if (this.velocity.z !== 0) {
+      const nextZ = this.position.z + this.velocity.z * dt;
+      if (!this.collidesAt(this.position.x, nextZ, colliderHeight, colliders)) {
+        this.position.z = nextZ;
+      } else {
+        this.position.z = this.resolveAxisZ(this.position.x, this.position.z, nextZ, colliderHeight, colliders);
+        this.velocity.z = 0;
+      }
+    }
+
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    const isMoving = speed > 0.18;
+    const isSprinting = canSprint && speed > WALK_SPEED * 1.15;
+
+    // 5. Smooth chest-height spring-damper
+    const targetHeight = isCrouching ? CROUCHING_CAMERA_HEIGHT : STANDING_CAMERA_HEIGHT;
+    const hStiff = 70;
+    const hDamp = 15;
+    this.heightVel += (hStiff * (targetHeight - this.currentHeight) - hDamp * this.heightVel) * dt;
+    this.currentHeight += this.heightVel * dt;
+
+    // 6. Tactical Lean (Q / E or PS5 L1 / R1) with wall-collision clamp
+    let leanTarget = 0;
+    if (controlActive && !isSprinting) {
+      const kbLean = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0);
+      const gpLean =
+        usePs5 && gamepad
+          ? (gamepad.leanRight ? 1 : 0) - (gamepad.leanLeft ? 1 : 0)
+          : 0;
+      leanTarget = THREE.MathUtils.clamp(kbLean + gpLean, -1, 1);
+    }
+
+    const lStiff = 68;
+    const lDamp = 14.5;
+    this.leanVel += (lStiff * (leanTarget - this.leanAmount) - lDamp * this.leanVel) * dt;
+    this.leanAmount = THREE.MathUtils.clamp(this.leanAmount + this.leanVel * dt, -1, 1);
+
+    const safeLeanOffset = this.computeSafeLeanOffset(
+      this.leanAmount * LEAN_MAX_OFFSET,
+      this.currentHeight,
+      colliders
+    );
+    const effectiveLeanNorm = LEAN_MAX_OFFSET > 0 ? safeLeanOffset / LEAN_MAX_OFFSET : 0;
+
+    // 7. FOV smooth transition (106° wide chest-cam -> 96° point-aim)
+    const targetFov = isAiming ? AIM_FOV : BASE_FOV;
+    const fovLerp = 1 - Math.exp(-10 * dt);
+    if (Math.abs(targetFov - this.currentFov) > 0.01) {
+      this.currentFov += (targetFov - this.currentFov) * fovLerp;
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // 8. Multi-harmonic Footstep Camera Motion & Breathing
+    const shakeScale = settings.cameraShakeScale;
+    const targetMoveIntensity = THREE.MathUtils.clamp(speed / WALK_SPEED, 0, 1.8);
+    this.moveIntensity += (targetMoveIntensity - this.moveIntensity) * (1 - Math.exp(-10 * dt));
+    this.sprintIntensity += ((isSprinting ? 1 : 0) - this.sprintIntensity) * (1 - Math.exp(-7 * dt));
+
+    let footstepTriggered = false;
+    let footstepSide: 'left' | 'right' = this.lastStepIndex % 2 === 0 ? 'left' : 'right';
+
+    if (speed > 0.25) {
+      // Stride frequency scales organically with horizontal speed
+      const strideRate = speed * (isCrouching ? 2.9 : 2.52);
+      this.stridePhase += strideRate * dt;
+
+      const stepIndex = Math.floor(this.stridePhase / Math.PI);
+      if (stepIndex > this.lastStepIndex) {
+        this.lastStepIndex = stepIndex;
+        footstepTriggered = true;
+        footstepSide = stepIndex % 2 === 0 ? 'left' : 'right';
+      }
+    }
+
+    // Exertion & breathing
+    if (isSprinting) {
+      this.exertion = Math.min(1, this.exertion + dt * 0.45);
+    } else {
+      this.exertion = Math.max(0, this.exertion - dt * 0.16);
+    }
+    const breathHz = 0.27 + this.exertion * 0.48;
+    this.breathPhase += dt * breathHz * Math.PI * 2;
+
+    // Asymmetric heel-strike vertical jolt (sharp dip at step impact, softer rise)
+    const p = this.stridePhase;
+    const heelDip =
+      -0.65 * Math.cos(2 * p) - 0.32 * Math.sin(4 * p) - 0.12 * Math.cos(6 * p);
+    const stepAmpY = (0.022 + this.sprintIntensity * 0.026) * this.moveIntensity * shakeScale;
+    const stepAmpX = (0.018 + this.sprintIntensity * 0.022) * this.moveIntensity * shakeScale;
+    const stepRoll =
+      Math.sin(p) * (0.013 + this.sprintIntensity * 0.022) * this.moveIntensity * shakeScale;
+    const stepPitch =
+      (-Math.cos(2 * p) * 0.55 - Math.sin(4 * p) * 0.35) *
+      (0.008 + this.sprintIntensity * 0.016) *
+      this.moveIntensity *
+      shakeScale;
+
+    // Breathing chest rise/fall & subtle micro-sway
+    const breathAmp = (1 + this.exertion * 1.45) * Math.max(0.25, shakeScale);
+    const breathY = Math.sin(this.breathPhase) * 0.0045 * breathAmp;
+    const breathX = Math.sin(this.breathPhase * 0.5) * 0.0025 * breathAmp;
+    const breathPitch = Math.cos(this.breathPhase) * 0.0028 * breathAmp;
+    const breathRoll = Math.sin(this.breathPhase * 0.5 + 0.7) * 0.0018 * breathAmp;
+
+    const bobY = heelDip * stepAmpY + breathY;
+    const bobX = Math.sin(p) * stepAmpX + breathX;
+    const bobPitch = stepPitch + breathPitch;
+    const bobRoll = stepRoll + breathRoll;
+
+    // 9. Apply final transform to chest-mounted camera
+    this.syncCameraTransform(
+      safeLeanOffset,
+      bobX,
+      bobY,
+      bobPitch,
+      bobRoll,
+      -effectiveLeanNorm * LEAN_MAX_ROLL
+    );
+
+    const normDiv = Math.max(deadzoneRad, 0.001);
+    return {
+      isMoving,
+      isSprinting,
+      isCrouching,
+      leanAmount: effectiveLeanNorm,
+      speed,
+      stridePhase: this.stridePhase,
+      footstepTriggered,
+      footstepSide,
+      turnVelocityX: this.smoothTurnVelX,
+      turnVelocityY: this.smoothTurnVelY,
+      breathPhase: this.breathPhase,
+      freeAimX: THREE.MathUtils.clamp(-this.freeAimYaw / normDiv, -1, 1),
+      freeAimY: THREE.MathUtils.clamp(this.freeAimPitch / normDiv, -1, 1),
+    };
+  }
+
+  public dispose(): void {
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    document.removeEventListener('mousemove', this.onMouseMoveBound);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
+    window.removeEventListener('blur', this.onWindowBlurBound);
+    this.keys.clear();
+  }
+
+  private syncCameraTransform(
+    leanOffset: number,
+    bobX: number,
+    bobY: number,
+    bobPitch: number,
+    bobRoll: number,
+    leanRoll: number
+  ): void {
+    const rightX = Math.cos(this.bodyYaw);
+    const rightZ = -Math.sin(this.bodyYaw);
+    const lateralTotal = CHEST_MOUNT_RIGHT_OFFSET + leanOffset + bobX;
+
+    this.camera.position.set(
+      this.position.x + rightX * lateralTotal,
+      this.position.y + this.currentHeight + bobY,
+      this.position.z + rightZ * lateralTotal
+    );
+
+    this.camera.rotation.set(
+      THREE.MathUtils.clamp(this.bodyPitch + this.recoilPitch + bobPitch, -MAX_PITCH, MAX_PITCH),
+      this.bodyYaw + this.recoilYaw,
+      leanRoll + this.recoilRoll + bobRoll,
+      'YXZ'
+    );
+  }
+
+  private collidesAt(x: number, z: number, height: number, colliders: ColliderBox[]): boolean {
+    const minY = this.position.y + 0.08;
+    const maxY = this.position.y + height;
+    this.tempBox.min.set(x - PLAYER_RADIUS, minY, z - PLAYER_RADIUS);
+    this.tempBox.max.set(x + PLAYER_RADIUS, maxY, z + PLAYER_RADIUS);
+
+    for (let i = 0; i < colliders.length; i++) {
+      if (this.tempBox.intersectsBox(colliders[i].box)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolveAxisX(
+    oldX: number,
+    nextX: number,
+    z: number,
+    height: number,
+    colliders: ColliderBox[]
+  ): number {
+    const minY = this.position.y + 0.08;
+    const maxY = this.position.y + height;
+    let resolved = nextX;
+    const eps = 0.001;
+
+    this.tempBox.min.set(resolved - PLAYER_RADIUS, minY, z - PLAYER_RADIUS);
+    this.tempBox.max.set(resolved + PLAYER_RADIUS, maxY, z + PLAYER_RADIUS);
+
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i].box;
+      if (this.tempBox.intersectsBox(box)) {
+        if (nextX > oldX) {
+          resolved = Math.min(resolved, box.min.x - PLAYER_RADIUS - eps);
+        } else {
+          resolved = Math.max(resolved, box.max.x + PLAYER_RADIUS + eps);
+        }
+        this.tempBox.min.x = resolved - PLAYER_RADIUS;
+        this.tempBox.max.x = resolved + PLAYER_RADIUS;
+      }
+    }
+
+    return this.collidesAt(resolved, z, height, colliders) ? oldX : resolved;
+  }
+
+  private resolveAxisZ(
+    x: number,
+    oldZ: number,
+    nextZ: number,
+    height: number,
+    colliders: ColliderBox[]
+  ): number {
+    const minY = this.position.y + 0.08;
+    const maxY = this.position.y + height;
+    let resolved = nextZ;
+    const eps = 0.001;
+
+    this.tempBox.min.set(x - PLAYER_RADIUS, minY, resolved - PLAYER_RADIUS);
+    this.tempBox.max.set(x + PLAYER_RADIUS, maxY, resolved + PLAYER_RADIUS);
+
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i].box;
+      if (this.tempBox.intersectsBox(box)) {
+        if (nextZ > oldZ) {
+          resolved = Math.min(resolved, box.min.z - PLAYER_RADIUS - eps);
+        } else {
+          resolved = Math.max(resolved, box.max.z + PLAYER_RADIUS + eps);
+        }
+        this.tempBox.min.z = resolved - PLAYER_RADIUS;
+        this.tempBox.max.z = resolved + PLAYER_RADIUS;
+      }
+    }
+
+    return this.collidesAt(x, resolved, height, colliders) ? oldZ : resolved;
+  }
+
+  private computeSafeLeanOffset(
+    desiredOffset: number,
+    camHeight: number,
+    colliders: ColliderBox[]
+  ): number {
+    if (Math.abs(desiredOffset) < 0.002) {
+      return desiredOffset;
+    }
+
+    const rightX = Math.cos(this.bodyYaw);
+    const rightZ = -Math.sin(this.bodyYaw);
+    const probeR = 0.22;
+    const camY = this.position.y + camHeight;
+
+    // Test full desired lean first (fast path)
+    const testOffset = (offset: number): boolean => {
+      const px = this.position.x + rightX * (CHEST_MOUNT_RIGHT_OFFSET + offset);
+      const pz = this.position.z + rightZ * (CHEST_MOUNT_RIGHT_OFFSET + offset);
+      this.tempBox.min.set(px - probeR, camY - 0.18, pz - probeR);
+      this.tempBox.max.set(px + probeR, camY + 0.18, pz + probeR);
+      for (let i = 0; i < colliders.length; i++) {
+        if (this.tempBox.intersectsBox(colliders[i].box)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (!testOffset(desiredOffset)) {
+      return desiredOffset;
+    }
+
+    // Binary search maximum collision-free lean offset
+    let lo = 0;
+    let hi = 1;
+    for (let iter = 0; iter < 5; iter++) {
+      const mid = (lo + hi) * 0.5;
+      if (testOffset(desiredOffset * mid)) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    return desiredOffset * lo;
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    this.keys.add(e.code);
+    if (e.code === 'KeyC' && !e.repeat && this.isActive()) {
+      this.crouchToggled = !this.crouchToggled;
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.keys.delete(e.code);
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    if (this.pointerLocked) {
+      // Guard against occasional browser pointer-lock spike jumps
+      const mx = THREE.MathUtils.clamp(e.movementX, -180, 180);
+      const my = THREE.MathUtils.clamp(e.movementY, -180, 180);
+      this.pendingMouseX += mx;
+      this.pendingMouseY += my;
+      return;
+    }
+
+    if (!this.active) return;
+
+    const w = Math.max(1, window.innerWidth);
+    this.cursorNormX = THREE.MathUtils.clamp((e.clientX / w) * 2 - 1, -1, 1);
+
+    if (this.lastClientX === null || this.lastClientY === null) {
+      this.lastClientX = e.clientX;
+      this.lastClientY = e.clientY;
+      return;
+    }
+
+    const dx = THREE.MathUtils.clamp(e.clientX - this.lastClientX, -140, 140);
+    const dy = THREE.MathUtils.clamp(e.clientY - this.lastClientY, -140, 140);
+    this.lastClientX = e.clientX;
+    this.lastClientY = e.clientY;
+
+    this.pendingMouseX += dx * 1.15;
+    this.pendingMouseY += dy * 1.15;
+  }
+
+  private handlePointerLockChange(): void {
+    const wasLocked = this.pointerLocked;
+    this.pointerLocked = document.pointerLockElement === this.domElement;
+    if (this.pointerLocked) {
+      this.active = true;
+    } else if (wasLocked) {
+      // User pressed Esc to exit real pointer lock
+      this.active = false;
+      this.keys.clear();
+      this.pendingMouseX = 0;
+      this.pendingMouseY = 0;
+    }
+  }
+
+  private handleWindowBlur(): void {
+    this.keys.clear();
+    this.pendingMouseX = 0;
+    this.pendingMouseY = 0;
+    this.lastClientX = null;
+    this.lastClientY = null;
+  }
+}

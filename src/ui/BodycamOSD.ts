@@ -1,0 +1,1354 @@
+import type { BodycamSettings, MovementState, WeaponState } from '../types/bodycam';
+
+const STYLE_ID = 'bodycam-osd-styles';
+
+const OSD_CSS = /* css */ `
+.bc-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 40;
+  font-family: 'JetBrains Mono', 'SF Mono', 'Consolas', 'Liberation Mono', 'Courier New', monospace;
+  color: #f3f6f8;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Top-Right Authentic Axon Body 4 OSD */
+.bc-axon-osd {
+  position: absolute;
+  top: 20px;
+  right: 26px;
+  text-align: right;
+  font-size: 13px;
+  line-height: 1.38;
+  letter-spacing: 0.055em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.94), 0 0 6px rgba(0, 0, 0, 0.68);
+  transition: opacity 0.18s ease;
+}
+.bc-axon-osd.bc-hidden {
+  opacity: 0;
+}
+.bc-axon-time {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: #f7fafb;
+}
+.bc-axon-unit {
+  font-weight: 500;
+  font-size: 12px;
+  color: rgba(240, 245, 248, 0.92);
+}
+.bc-axon-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 3px;
+  font-size: 11px;
+  color: rgba(236, 242, 246, 0.9);
+}
+.bc-rec-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+.bc-rec-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff2b2b;
+  box-shadow: 0 0 6px rgba(255, 43, 43, 0.85);
+  transition: opacity 0.12s linear;
+}
+.bc-rec-dot.bc-blink-off {
+  opacity: 0.16;
+  box-shadow: none;
+}
+.bc-batt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bc-batt-icon {
+  position: relative;
+  width: 18px;
+  height: 9px;
+  border: 1.5px solid rgba(244, 248, 250, 0.9);
+  border-radius: 1.5px;
+  padding: 1px;
+  box-sizing: border-box;
+}
+.bc-batt-icon::after {
+  content: '';
+  position: absolute;
+  right: -3.5px;
+  top: 2px;
+  width: 2px;
+  height: 4px;
+  background: rgba(244, 248, 250, 0.9);
+  border-radius: 0 1px 1px 0;
+}
+.bc-batt-fill {
+  width: 84%;
+  height: 100%;
+  background: #e9f2f5;
+}
+.bc-vu {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  padding: 0 1px;
+}
+.bc-vu-bar {
+  width: 2.5px;
+  height: 2px;
+  background: rgba(230, 240, 244, 0.35);
+  border-radius: 0.5px;
+  transition: height 0.05s linear, background-color 0.06s linear;
+}
+
+/* Bottom-Left Minimal Tactical Status Strip */
+.bc-tactical-strip {
+  position: absolute;
+  bottom: 20px;
+  left: 24px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 11.5px;
+  letter-spacing: 0.07em;
+  color: rgba(235, 242, 246, 0.72);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  background: rgba(7, 10, 14, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 6px 11px;
+  border-radius: 3px;
+  backdrop-filter: blur(2px);
+}
+.bc-tac-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.bc-tac-weapon {
+  font-weight: 600;
+  color: rgba(244, 249, 252, 0.92);
+}
+.bc-tac-ammo {
+  font-weight: 600;
+  min-width: 72px;
+  color: rgba(240, 246, 250, 0.9);
+}
+.bc-tac-ammo.bc-reloading {
+  color: #f6b84c;
+}
+.bc-tac-ammo.bc-low {
+  color: #ff6b6b;
+}
+.bc-tac-ind {
+  color: rgba(210, 220, 228, 0.42);
+  transition: color 0.12s ease;
+}
+.bc-tac-ind.bc-on {
+  color: #e6f4ff;
+}
+.bc-tac-ind.bc-laser-on {
+  color: #7dff9b;
+}
+.bc-tac-targets {
+  color: rgba(226, 236, 242, 0.8);
+}
+
+/* Discreet Top-Left Settings Button (visible when unlocked) */
+.bc-top-left-btn {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  pointer-events: auto;
+  cursor: pointer;
+  background: rgba(9, 13, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(238, 245, 249, 0.9);
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  padding: 7px 12px;
+  border-radius: 3px;
+  backdrop-filter: blur(6px);
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.18s ease;
+}
+.bc-top-left-btn:hover {
+  background: rgba(22, 31, 42, 0.88);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+.bc-top-left-btn.bc-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Start / Pause Briefing Overlay */
+.bc-pause-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at center, rgba(8, 12, 16, 0.56) 0%, rgba(4, 6, 9, 0.82) 100%);
+  backdrop-filter: blur(4px);
+  transition: opacity 0.2s ease;
+}
+.bc-pause-overlay.bc-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+.bc-briefing-card {
+  width: min(640px, calc(100vw - 40px));
+  background: rgba(10, 14, 19, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 2px solid rgba(235, 243, 248, 0.72);
+  border-radius: 4px;
+  padding: 28px 32px 26px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+.bc-briefing-kicker {
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+  color: rgba(175, 194, 208, 0.75);
+  margin-bottom: 6px;
+}
+.bc-briefing-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #f5f9fb;
+  margin: 0 0 18px;
+}
+.bc-keybinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  padding: 14px 16px;
+  background: rgba(4, 7, 10, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  margin-bottom: 22px;
+  font-size: 11px;
+}
+.bc-kb-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: rgba(214, 224, 232, 0.82);
+}
+.bc-kb-key {
+  display: inline-block;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #f2f7fa;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 2px;
+  white-space: nowrap;
+}
+.bc-briefing-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.bc-btn-primary {
+  flex: 1;
+  cursor: pointer;
+  background: #edf3f7;
+  color: #0b0f14;
+  border: none;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 12px 18px;
+  border-radius: 3px;
+  transition: background 0.15s ease, transform 0.08s ease;
+}
+.bc-btn-primary:hover {
+  background: #ffffff;
+}
+.bc-btn-primary:active {
+  transform: translateY(1px);
+}
+.bc-btn-secondary {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e4edf3;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  padding: 12px 16px;
+  border-radius: 3px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.bc-btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+/* Live Optics & Feel Calibration Drawer */
+.bc-drawer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  pointer-events: auto;
+  background: rgba(9, 13, 18, 0.88);
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(-104%);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 12px 0 40px rgba(0, 0, 0, 0.55);
+}
+.bc-drawer.bc-open {
+  transform: translateX(0);
+}
+.bc-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 18px 13px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+.bc-drawer-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #f2f7fa;
+}
+.bc-drawer-close {
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(235, 243, 248, 0.85);
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 4px 8px;
+  border-radius: 2px;
+}
+.bc-drawer-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.bc-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.bc-section-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  color: rgba(164, 186, 202, 0.72);
+  margin: 14px 0 9px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.bc-section-label:first-child {
+  margin-top: 2px;
+}
+.bc-control {
+  margin-bottom: 10px;
+}
+.bc-control-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: rgba(226, 236, 242, 0.88);
+  margin-bottom: 4px;
+}
+.bc-control-val {
+  color: #9ec5df;
+  font-variant-numeric: tabular-nums;
+}
+.bc-slider {
+  width: 100%;
+  appearance: none;
+  -webkit-appearance: none;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+}
+.bc-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #eaf3f8;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+.bc-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: #eaf3f8;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+}
+.bc-toggle-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 5px 0;
+  font-size: 11px;
+  color: rgba(226, 236, 242, 0.9);
+  cursor: pointer;
+}
+.bc-toggle-row input {
+  accent-color: #9ec5df;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+.bc-preset-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.bc-preset-btn {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(220, 231, 238, 0.8);
+  font-family: inherit;
+  font-size: 10px;
+  padding: 7px 4px;
+  border-radius: 2px;
+  letter-spacing: 0.04em;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.bc-preset-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+.bc-preset-btn.bc-active {
+  background: rgba(232, 242, 248, 0.92);
+  color: #090d12;
+  border-color: #ffffff;
+  font-weight: 700;
+}
+.bc-drawer-footer {
+  padding: 12px 18px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  gap: 8px;
+}
+.bc-drawer-footer button {
+  flex: 1;
+  padding: 9px 10px;
+  font-size: 11px;
+}
+
+/* Combat feedback */
+.bc-hit{position:absolute;left:50%;top:50%;width:0;height:0;opacity:0;transition:opacity .15s ease-out}
+.bc-hit i{position:absolute;left:0;top:0;width:2px;height:var(--l,7px);background:#fff;box-shadow:0 0 2px #000;transform-origin:50% 0}
+.bc-hit.bc-kill i{background:#ff3b3b}
+.bc-hit.bc-on{opacity:.9;transition:none}
+.bc-hit i:nth-child(1){transform:rotate(45deg) translateY(var(--o,6px))}
+.bc-hit i:nth-child(2){transform:rotate(135deg) translateY(var(--o,6px))}
+.bc-hit i:nth-child(3){transform:rotate(225deg) translateY(var(--o,6px))}
+.bc-hit i:nth-child(4){transform:rotate(315deg) translateY(var(--o,6px))}
+.bc-hit.bc-hs{--l:11px;--o:8px}
+.bc-bloom{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border:1px solid rgba(255,255,255,.35);border-radius:50%;box-shadow:0 0 2px rgba(0,0,0,.6);transition:width .06s linear,height .06s linear,margin .06s linear,opacity .15s}
+.bc-dmg-wrap{position:absolute;left:50%;top:50%;width:0;height:0}
+.bc-dmg{position:absolute;left:0;top:0;width:0;height:0;opacity:0;transition:opacity 1.2s ease-out}
+.bc-dmg.bc-on{opacity:1;transition:none}
+.bc-dmg::after{content:'';position:absolute;left:-60px;top:-170px;width:120px;height:26px;border-radius:50%/100% 100% 0 0;background:radial-gradient(ellipse at 50% 100%,rgba(255,30,30,.8),rgba(255,30,30,0) 70%);filter:blur(1px)}
+.bc-vignette{position:absolute;inset:0;opacity:0;transition:opacity .25s;background:radial-gradient(ellipse at center,rgba(120,0,0,0) 45%,rgba(150,0,0,.55) 100%)}
+.bc-hp-tick{display:inline-block;width:38px;height:3px;background:rgba(255,255,255,.2);vertical-align:middle;overflow:hidden}
+.bc-hp-fill{display:block;height:100%;width:100%;background:rgba(230,240,244,.85);transition:width .2s,background-color .2s}
+.bc-killfeed{position:absolute;top:96px;right:26px;text-align:right;font-size:11px;letter-spacing:.06em;text-shadow:0 1px 2px #000,0 0 6px #000}
+.bc-kf-line{opacity:1;transition:opacity .6s ease;color:rgba(240,245,248,.92)}
+.bc-kf-line.bc-fade{opacity:0}
+.bc-death{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:rgba(0,0,0,.82);pointer-events:none}
+.bc-death.bc-show{display:flex}
+.bc-death-title{font-size:22px;letter-spacing:.2em;color:#ff5a5a}
+.bc-death-sub{font-size:11px;letter-spacing:.14em;color:rgba(240,245,248,.6)}
+.bc-death button{pointer-events:auto;cursor:pointer;font:inherit;letter-spacing:.14em;padding:10px 26px;background:transparent;color:#f3f6f8;border:1px solid rgba(255,255,255,.6)}
+.bc-death button:hover{background:rgba(255,255,255,.12)}
+`;
+
+interface SliderConfig {
+  key: keyof BodycamSettings;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  format?: (val: number) => string;
+}
+
+const OPTICS_SLIDERS: SliderConfig[] = [
+  { key: 'fisheyeStrength', label: 'Fisheye Distortion', min: 0, max: 1, step: 0.01 },
+  { key: 'chromaticAberration', label: 'Chromatic Aberration', min: 0, max: 1, step: 0.01 },
+  { key: 'isoNoise', label: 'High-ISO Noise', min: 0, max: 1, step: 0.01 },
+  { key: 'autoExposureSpeed', label: 'Auto-Exposure Speed', min: 0.2, max: 3.0, step: 0.05 },
+  {
+    key: 'exposureBias',
+    label: 'Exposure Bias (EV)',
+    min: -1.0,
+    max: 1.0,
+    step: 0.05,
+    format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`,
+  },
+  { key: 'vignetteStrength', label: 'Lens Vignette', min: 0, max: 1, step: 0.01 },
+  { key: 'sharpenStrength', label: 'Digital Sharpening', min: 0, max: 1, step: 0.01 },
+  { key: 'rollingShutter', label: 'Rolling Shutter', min: 0, max: 1, step: 0.01 },
+];
+
+const FEEL_SLIDERS: SliderConfig[] = [
+  {
+    key: 'freeAimDeadzone',
+    label: 'Free-Aim Deadzone',
+    min: 0,
+    max: 25,
+    step: 1,
+    format: (v) => `${Math.round(v)}°`,
+  },
+  { key: 'cameraShakeScale', label: 'Camera Shake', min: 0, max: 2.0, step: 0.05 },
+  { key: 'mouseSensitivity', label: 'Mouse Sensitivity', min: 0.2, max: 2.5, step: 0.05 },
+  {
+    key: 'masterVolume',
+    label: 'Master Volume',
+    min: 0,
+    max: 1.0,
+    step: 0.02,
+    format: (v) => `${Math.round(v * 100)}%`,
+  },
+];
+
+const LIGHTING_PRESETS: Array<{ id: BodycamSettings['lightingPreset']; label: string }> = [
+  { id: 'overcast_cqb', label: 'OVERCAST CQB' },
+  { id: 'night_raid', label: 'NIGHT RAID' },
+  { id: 'harsh_sun', label: 'HARSH SUN' },
+];
+
+export class BodycamOSD {
+  private readonly container: HTMLElement;
+  private readonly onSettingsChange: (updated: BodycamSettings) => void;
+  private readonly onResetTargets: () => void;
+  private settings: BodycamSettings;
+
+  private readonly rootEl: HTMLDivElement;
+  private readonly styleEl: HTMLStyleElement | null;
+
+  // Axon OSD elements
+  private readonly axonEl: HTMLDivElement;
+  private readonly timeEl: HTMLDivElement;
+  private readonly recDotEl: HTMLSpanElement;
+  private readonly isoEl: HTMLSpanElement;
+  private readonly vuBars: HTMLSpanElement[] = [];
+
+  // Tactical strip elements
+  private readonly weaponEl: HTMLSpanElement;
+  private readonly ammoEl: HTMLSpanElement;
+  private readonly lightEl: HTMLSpanElement;
+  private readonly laserEl: HTMLSpanElement;
+  private readonly targetsEl: HTMLSpanElement;
+
+  // Overlay & drawer elements
+  private readonly topLeftBtn: HTMLButtonElement;
+  private readonly pauseOverlayEl: HTMLDivElement;
+  private readonly drawerEl: HTMLDivElement;
+  private readonly presetButtons = new Map<BodycamSettings['lightingPreset'], HTMLButtonElement>();
+
+  private pointerLocked = false;
+  private drawerOpen = false;
+  private lastSecondTick = -1;
+  private readonly baseTimestampSeconds = 10 * 3600 + 37 * 60 + 15; // 10:37:15
+  private disposed = false;
+
+  private hitEl!: HTMLDivElement;
+  private bloomEl!: HTMLDivElement;
+  private dmgWrap!: HTMLDivElement;
+  private vignetteEl!: HTMLDivElement;
+  private hpFillEl!: HTMLSpanElement;
+  private hostilesEl!: HTMLSpanElement;
+  private fireModeEl!: HTMLSpanElement;
+  private killFeedEl!: HTMLDivElement;
+  private deathEl!: HTMLDivElement;
+  private deathSubEl!: HTMLDivElement;
+  private health = 100;
+  private hitTimer = 0;
+  private respawnCb: (() => void) | null = null;
+  private deathVisible = false;
+  private bloomRad = 0;
+  private aiming = false;
+  private inputModeButtons: Array<{ mode: 'keyboard' | 'ps5'; btn: HTMLButtonElement }> = [];
+  private keybindsEl: HTMLDivElement | null = null;
+  private gamepadStatusEls: HTMLDivElement[] = [];
+  private gamepadConnected = false;
+
+  private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (this.deathVisible && e.code === 'KeyR' && this.respawnCb) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.respawnCb();
+    }
+  };
+
+  constructor(
+    container: HTMLElement,
+    settings: BodycamSettings,
+    onSettingsChange: (updated: BodycamSettings) => void,
+    onResetTargets: () => void,
+  ) {
+    this.container = container;
+    this.settings = { ...settings };
+    this.onSettingsChange = onSettingsChange;
+    this.onResetTargets = onResetTargets;
+
+    // Inject scoped styles once
+    if (!document.getElementById(STYLE_ID)) {
+      const style = document.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = OSD_CSS;
+      document.head.appendChild(style);
+      this.styleEl = style;
+    } else {
+      this.styleEl = null;
+    }
+
+    this.rootEl = document.createElement('div');
+    this.rootEl.className = 'bc-root';
+
+    // 1. Authentic Axon Body 4 OSD (top-right)
+    this.axonEl = document.createElement('div');
+    this.axonEl.className = `bc-axon-osd${this.settings.showOSD ? '' : ' bc-hidden'}`;
+
+    this.timeEl = document.createElement('div');
+    this.timeEl.className = 'bc-axon-time';
+    this.timeEl.textContent = '2026-12-04 T10:37:15 -0800';
+
+    const unitEl = document.createElement('div');
+    unitEl.className = 'bc-axon-unit';
+    unitEl.textContent = 'AXON BODY 4  X6039A82F';
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'bc-axon-meta';
+
+    const recBadge = document.createElement('span');
+    recBadge.className = 'bc-rec-badge';
+    this.recDotEl = document.createElement('span');
+    this.recDotEl.className = 'bc-rec-dot';
+    recBadge.appendChild(this.recDotEl);
+    recBadge.appendChild(document.createTextNode('REC'));
+
+    this.isoEl = document.createElement('span');
+    this.isoEl.textContent = 'ISO 800';
+
+    const battWrap = document.createElement('span');
+    battWrap.className = 'bc-batt';
+    const battIcon = document.createElement('span');
+    battIcon.className = 'bc-batt-icon';
+    const battFill = document.createElement('div');
+    battFill.className = 'bc-batt-fill';
+    battIcon.appendChild(battFill);
+    battWrap.appendChild(battIcon);
+    battWrap.appendChild(document.createTextNode('84%'));
+
+    const vuWrap = document.createElement('span');
+    vuWrap.className = 'bc-vu';
+    for (let i = 0; i < 6; i++) {
+      const bar = document.createElement('span');
+      bar.className = 'bc-vu-bar';
+      vuWrap.appendChild(bar);
+      this.vuBars.push(bar);
+    }
+
+    metaEl.append(recBadge, this.isoEl, battWrap, vuWrap);
+    this.axonEl.append(this.timeEl, unitEl, metaEl);
+
+    // 2. Minimal Tactical Status Strip (bottom-left)
+    const tacStrip = document.createElement('div');
+    tacStrip.className = 'bc-tactical-strip';
+
+    this.weaponEl = document.createElement('span');
+    this.weaponEl.className = 'bc-tac-weapon';
+    this.weaponEl.textContent = 'G19 GEN5';
+
+    this.ammoEl = document.createElement('span');
+    this.ammoEl.className = 'bc-tac-ammo';
+    this.ammoEl.textContent = '15 / 15';
+
+    this.lightEl = document.createElement('span');
+    this.lightEl.className = 'bc-tac-ind';
+    this.lightEl.textContent = 'LIGHT [F]';
+
+    this.laserEl = document.createElement('span');
+    this.laserEl.className = 'bc-tac-ind';
+    this.laserEl.textContent = 'LASER [L]';
+
+    this.targetsEl = document.createElement('span');
+    this.targetsEl.className = 'bc-tac-targets';
+    this.targetsEl.textContent = 'TARGETS 0 / 10';
+
+    this.fireModeEl = document.createElement('span');
+    this.fireModeEl.className = 'bc-tac-ind bc-on';
+    this.fireModeEl.textContent = 'SEMI';
+
+    this.hostilesEl = document.createElement('span');
+    this.hostilesEl.className = 'bc-tac-targets';
+    this.hostilesEl.textContent = 'HOSTILES 0 / 0';
+    const hpWrap = document.createElement('span');
+    hpWrap.className = 'bc-hp-tick';
+    this.hpFillEl = document.createElement('span');
+    this.hpFillEl.className = 'bc-hp-fill';
+    hpWrap.appendChild(this.hpFillEl);
+
+    tacStrip.append(
+      this.weaponEl,
+      this.fireModeEl,
+      this.makeSep(),
+      this.ammoEl,
+      this.makeSep(),
+      this.lightEl,
+      this.laserEl,
+      this.makeSep(),
+      this.targetsEl,
+      this.makeSep(),
+      this.hostilesEl,
+      this.makeSep(),
+      hpWrap,
+    );
+
+    // Combat feedback layers (all pointer-events: none)
+    this.vignetteEl = document.createElement('div');
+    this.vignetteEl.className = 'bc-vignette';
+    this.hitEl = document.createElement('div');
+    this.hitEl.className = 'bc-hit';
+    for (let k = 0; k < 4; k++) this.hitEl.appendChild(document.createElement('i'));
+    this.bloomEl = document.createElement('div');
+    this.bloomEl.className = 'bc-bloom';
+    this.bloomEl.style.opacity = '0';
+    this.dmgWrap = document.createElement('div');
+    this.dmgWrap.className = 'bc-dmg-wrap';
+    this.killFeedEl = document.createElement('div');
+    this.killFeedEl.className = 'bc-killfeed';
+    this.deathEl = document.createElement('div');
+    this.deathEl.className = 'bc-death';
+    const dTitle = document.createElement('div');
+    dTitle.className = 'bc-death-title';
+    dTitle.textContent = 'FEED LOST // SIGNAL TERMINATED';
+    this.deathSubEl = document.createElement('div');
+    this.deathSubEl.className = 'bc-death-sub';
+    this.deathSubEl.textContent = 'KIA';
+    const dBtn = document.createElement('button');
+    dBtn.type = 'button';
+    dBtn.textContent = 'RESTART [R]';
+    dBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.respawnCb?.();
+    });
+    this.deathEl.append(dTitle, this.deathSubEl, dBtn);
+    window.addEventListener('keydown', this.onKeyDown, true);
+
+    // 3. Discreet Top-Left Settings Button
+    this.topLeftBtn = document.createElement('button');
+    this.topLeftBtn.type = 'button';
+    this.topLeftBtn.className = 'bc-top-left-btn';
+    this.topLeftBtn.textContent = 'OPTICS CALIBRATION [TAB]';
+    this.topLeftBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleSettingsDrawer();
+    });
+
+    // 4. Start / Pause Overlay
+    this.pauseOverlayEl = this.buildPauseOverlay();
+
+    // 5. Live Optics & Feel Calibration Drawer
+    this.drawerEl = this.buildSettingsDrawer();
+
+    this.rootEl.append(
+      this.vignetteEl,
+      this.axonEl,
+      this.killFeedEl,
+      tacStrip,
+      this.bloomEl,
+      this.hitEl,
+      this.dmgWrap,
+      this.topLeftBtn,
+      this.pauseOverlayEl,
+      this.drawerEl,
+      this.deathEl,
+    );
+    this.container.appendChild(this.rootEl);
+
+    this.syncOverlayVisibility();
+  }
+
+  public update(
+    elapsed: number,
+    exposure: number,
+    weaponState: WeaponState,
+    _movementState: MovementState,
+    audioLevel: number,
+    targetsHit: number,
+    totalTargets: number,
+  ): void {
+    if (this.disposed) return;
+
+    // Live ticking ISO-8601 timestamp (update DOM only when second changes)
+    const wholeSec = Math.floor(elapsed);
+    if (wholeSec !== this.lastSecondTick) {
+      this.lastSecondTick = wholeSec;
+      const totalSec = this.baseTimestampSeconds + wholeSec;
+      const hh = Math.floor(totalSec / 3600) % 24;
+      const mm = Math.floor((totalSec % 3600) / 60);
+      const ss = totalSec % 60;
+      const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
+      this.timeEl.textContent = `2026-12-04 T${pad(hh)}:${pad(mm)}:${pad(ss)} -0800`;
+
+      // Estimate equivalent sensor ISO from auto-exposure gain
+      const isoRaw = Math.round(THREE_CLAMP(exposure * 640, 100, 12800) / 100) * 100;
+      this.isoEl.textContent = `ISO ${isoRaw}`;
+    }
+
+    // Blinking REC dot (~1 Hz)
+    const blinkOn = Math.floor(elapsed * 2) % 2 === 0;
+    this.recDotEl.classList.toggle('bc-blink-off', !blinkOn);
+
+    // Reactive audio VU bars
+    const clampedAudio = THREE_CLAMP(audioLevel, 0, 1);
+    const barCount = this.vuBars.length;
+    for (let i = 0; i < barCount; i++) {
+      const bar = this.vuBars[i];
+      const threshold = (i + 0.5) / barCount;
+      const active = clampedAudio >= threshold * 0.65;
+      const heightPx = active
+        ? Math.min(11, 3 + Math.round(((clampedAudio - threshold * 0.4) / 0.6) * 8))
+        : 2;
+      bar.style.height = `${Math.max(2, heightPx)}px`;
+      if (!active) {
+        bar.style.backgroundColor = 'rgba(230, 240, 244, 0.28)';
+      } else if (i >= barCount - 1) {
+        bar.style.backgroundColor = '#ff4b4b';
+      } else if (i >= barCount - 2) {
+        bar.style.backgroundColor = '#f5be4f';
+      } else {
+        bar.style.backgroundColor = '#7cf0a4';
+      }
+    }
+
+    // Minimal tactical strip
+    this.weaponEl.textContent = weaponState.weaponType === 'carbine' ? 'MK18 CQB' : 'G19 GEN5';
+    if (weaponState.isReloading) {
+      this.ammoEl.textContent = 'RELOADING';
+      this.ammoEl.className = 'bc-tac-ammo bc-reloading';
+    } else {
+      this.ammoEl.textContent = `${weaponState.ammo} / ${weaponState.maxAmmo}`;
+      const isLow = weaponState.ammo <= Math.max(2, Math.floor(weaponState.maxAmmo * 0.2));
+      this.ammoEl.className = isLow ? 'bc-tac-ammo bc-low' : 'bc-tac-ammo';
+    }
+
+    const fm = (weaponState as WeaponState & { fireMode?: string }).fireMode;
+    if (fm) this.fireModeEl.textContent = fm.toUpperCase() === 'AUTO' ? 'AUTO' : 'SEMI';
+    this.aiming = weaponState.isAiming;
+    this.bloomEl.style.opacity = this.aiming || this.deathVisible ? '0' : '1';
+
+    this.lightEl.classList.toggle('bc-on', weaponState.flashlightOn);
+    this.laserEl.classList.toggle('bc-laser-on', weaponState.laserOn);
+    this.targetsEl.textContent = `TARGETS ${targetsHit} / ${totalTargets}`;
+  }
+
+  public showHitMarker(headshot: boolean, killed: boolean): void {
+    if (this.disposed) return;
+    this.hitEl.classList.remove('bc-on');
+    this.hitEl.classList.toggle('bc-hs', headshot);
+    this.hitEl.classList.toggle('bc-kill', killed);
+    void this.hitEl.offsetWidth;
+    this.hitEl.classList.add('bc-on');
+    window.clearTimeout(this.hitTimer);
+    this.hitTimer = window.setTimeout(() => this.hitEl.classList.remove('bc-on'), 150);
+  }
+
+  /** angleRad: direction to the attacker relative to view; 0 = ahead, +π/2 = right. */
+  public showDamageIndicator(angleRad: number): void {
+    if (this.disposed) return;
+    const el = document.createElement('div');
+    el.className = 'bc-dmg';
+    el.style.transform = `rotate(${angleRad}rad)`;
+    this.dmgWrap.appendChild(el);
+    void el.offsetWidth;
+    el.classList.add('bc-on');
+    requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('bc-on')));
+    window.setTimeout(() => el.remove(), 1300);
+  }
+
+  public setPlayerHealth(health: number): void {
+    if (this.disposed) return;
+    const h = THREE_CLAMP(health, 0, 100);
+    this.health = h;
+    const frac = h / 100;
+    this.vignetteEl.style.opacity = String(h >= 100 ? 0 : Math.min(1, (1 - frac) * 1.3));
+    this.rootEl.style.filter = h < 50 ? `saturate(${(0.55 + frac).toFixed(2)})` : '';
+    this.hpFillEl.style.width = `${h}%`;
+    this.hpFillEl.style.backgroundColor =
+      h <= 0 ? '#ff3b3b' : h < 35 ? '#ff5a5a' : 'rgba(230,240,244,.85)';
+    this.deathSubEl.style.display = h <= 0 ? '' : 'none';
+    if (h <= 0) this.hostilesEl.parentElement?.classList.add('bc-kia');
+    else this.hostilesEl.parentElement?.classList.remove('bc-kia');
+  }
+
+  public showDeathScreen(visible: boolean, onRespawn: () => void): void {
+    if (this.disposed) return;
+    this.deathVisible = visible;
+    this.respawnCb = visible ? onRespawn : null;
+    this.deathEl.classList.toggle('bc-show', visible);
+    if (visible) {
+      this.bloomEl.style.opacity = '0';
+      document.exitPointerLock?.();
+    }
+  }
+
+  public setEnemyCount(alive: number, total: number): void {
+    if (this.disposed) return;
+    this.hostilesEl.textContent = `HOSTILES ${alive} / ${total}`;
+  }
+
+  public pushKillFeed(text: string): void {
+    if (this.disposed) return;
+    const line = document.createElement('div');
+    line.className = 'bc-kf-line';
+    line.textContent = text;
+    this.killFeedEl.appendChild(line);
+    while (this.killFeedEl.children.length > 5) this.killFeedEl.firstElementChild?.remove();
+    window.setTimeout(() => line.classList.add('bc-fade'), 3500);
+    window.setTimeout(() => line.remove(), 4200);
+  }
+
+  public showCrosshairBloom(radiansOfSpread: number): void {
+    if (this.disposed) return;
+    this.bloomRad = Math.max(0, radiansOfSpread);
+    // Approximate px from angle assuming ~60° vertical FOV on the viewport
+    const px = 8 + Math.tan(this.bloomRad) * (window.innerHeight / (2 * Math.tan(Math.PI / 6)));
+    const d = Math.min(120, Math.max(8, px));
+    this.bloomEl.style.width = `${d}px`;
+    this.bloomEl.style.height = `${d}px`;
+    this.bloomEl.style.margin = `${-d / 2}px 0 0 ${-d / 2}px`;
+  }
+
+  public setPointerLocked(locked: boolean): void {
+    if (this.disposed) return;
+    this.pointerLocked = locked;
+    if (locked && this.drawerOpen) {
+      this.drawerOpen = false;
+    }
+    this.syncOverlayVisibility();
+  }
+
+  public toggleSettingsDrawer(force?: boolean): void {
+    if (this.disposed) return;
+    const next = typeof force === 'boolean' ? force : !this.drawerOpen;
+    this.drawerOpen = next;
+    if (this.drawerOpen && document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.syncOverlayVisibility();
+  }
+
+  public isDrawerOpen(): boolean {
+    return this.drawerOpen;
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    window.removeEventListener('keydown', this.onKeyDown, true);
+    window.clearTimeout(this.hitTimer);
+    this.rootEl.remove();
+    if (this.styleEl) {
+      this.styleEl.remove();
+    }
+  }
+
+  private makeSep(): HTMLSpanElement {
+    const sep = document.createElement('span');
+    sep.className = 'bc-tac-sep';
+    return sep;
+  }
+
+  private syncOverlayVisibility(): void {
+    this.drawerEl.classList.toggle('bc-open', this.drawerOpen);
+    const showPause = !this.pointerLocked && !this.drawerOpen;
+    this.pauseOverlayEl.classList.toggle('bc-hidden', !showPause);
+    this.topLeftBtn.classList.toggle('bc-hidden', this.pointerLocked || this.drawerOpen);
+  }
+
+  private requestFeedLock(): void {
+    this.drawerOpen = false;
+    this.pointerLocked = true;
+    this.syncOverlayVisibility();
+    window.dispatchEvent(new CustomEvent('bc-deploy-feed'));
+    const target =
+      this.container.querySelector('canvas') ??
+      document.querySelector('canvas') ??
+      this.container;
+    if (target && typeof target.requestPointerLock === 'function') {
+      try {
+        const res = target.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            // Pointer lock blocked in iframe; active-feed mode stays engaged
+          });
+        }
+      } catch {
+        // Ignore pointer lock rejection; active-feed mode stays engaged
+      }
+    }
+  }
+
+  private emitSettings(): void {
+    this.axonEl.classList.toggle('bc-hidden', !this.settings.showOSD);
+    this.onSettingsChange({ ...this.settings });
+  }
+
+  public setGamepadConnected(connected: boolean, _name?: string): void {
+    if (this.disposed || this.gamepadConnected === connected) return;
+    this.gamepadConnected = connected;
+    this.syncGamepadStatusUI();
+  }
+
+  private syncGamepadStatusUI(): void {
+    const showStatus = this.settings.inputMode === 'ps5' || this.gamepadConnected;
+    for (const el of this.gamepadStatusEls) {
+      el.style.display = showStatus ? 'flex' : 'none';
+      el.style.alignItems = 'center';
+      el.style.gap = '6px';
+      el.style.fontSize = '10px';
+      el.style.letterSpacing = '0.08em';
+      el.style.marginTop = '6px';
+      if (this.gamepadConnected) {
+        el.style.color = '#7cf0a4';
+        el.textContent = '● PS5 DUALSENSE CONNECTED';
+      } else {
+        el.style.color = 'rgba(245, 190, 79, 0.9)';
+        el.textContent = '○ CONNECT PS5 CONTROLLER (USB / BLUETOOTH) & PRESS ANY BUTTON';
+      }
+    }
+  }
+
+  private setInputMode(mode: 'keyboard' | 'ps5'): void {
+    this.settings.inputMode = mode;
+    for (const entry of this.inputModeButtons) {
+      entry.btn.classList.toggle('bc-active', entry.mode === mode);
+    }
+    this.renderKeybinds();
+    this.syncGamepadStatusUI();
+    this.emitSettings();
+  }
+
+  private createInputModeSelector(): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.style.marginBottom = '12px';
+
+    const group = document.createElement('div');
+    group.className = 'bc-preset-group';
+    group.style.gridTemplateColumns = '1fr 1fr';
+
+    const modes: Array<{ id: 'keyboard' | 'ps5'; label: string }> = [
+      { id: 'keyboard', label: 'KEYBOARD & MOUSE' },
+      { id: 'ps5', label: 'PS5 CONTROLLER' },
+    ];
+
+    for (const m of modes) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.settings.inputMode === m.id ? ' bc-active' : ''}`;
+      btn.textContent = m.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setInputMode(m.id);
+      });
+      this.inputModeButtons.push({ mode: m.id, btn });
+      group.appendChild(btn);
+    }
+
+    const status = document.createElement('div');
+    this.gamepadStatusEls.push(status);
+
+    wrap.append(group, status);
+    this.syncGamepadStatusUI();
+    return wrap;
+  }
+
+  private renderKeybinds(): void {
+    if (!this.keybindsEl) return;
+    this.keybindsEl.innerHTML = '';
+    const bindings: Array<[string, string]> =
+      this.settings.inputMode === 'ps5'
+        ? [
+            ['L-STICK', 'Move'],
+            ['R-STICK', 'Free-Aim / Look'],
+            ['L3', 'Sprint'],
+            ['○ / R3', 'Crouch'],
+            ['L1 / R1', 'Lean'],
+            ['R2', 'Fire'],
+            ['L2', 'Point-Aim'],
+            ['□', 'Reload'],
+            ['△', 'Switch Weapon'],
+            ['D-UP', 'Light'],
+            ['D-RIGHT', 'Laser'],
+            ['D-DOWN', 'Fire Mode'],
+            ['OPTIONS', 'Optics Menu'],
+          ]
+        : [
+            ['WASD', 'Move'],
+            ['SHIFT', 'Sprint'],
+            ['C / CTRL', 'Crouch'],
+            ['Q / E', 'Lean'],
+            ['LMB', 'Fire'],
+            ['RMB', 'Point-Aim'],
+            ['R', 'Reload'],
+            ['B', 'Fire Mode'],
+            ['F', 'Light'],
+            ['L', 'Laser'],
+            ['1 / 2', 'Weapon'],
+            ['TAB', 'Optics Settings'],
+            ['ESC', 'Pause Feed'],
+          ];
+
+    for (const [key, label] of bindings) {
+      const item = document.createElement('div');
+      item.className = 'bc-kb-item';
+      const kbd = document.createElement('span');
+      kbd.className = 'bc-kb-key';
+      kbd.textContent = key;
+      const txt = document.createElement('span');
+      txt.textContent = label;
+      item.append(kbd, txt);
+      this.keybindsEl.appendChild(item);
+    }
+  }
+
+  private buildPauseOverlay(): HTMLDivElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'bc-pause-overlay';
+    overlay.addEventListener('mousedown', (e) => e.stopPropagation());
+
+    const card = document.createElement('div');
+    card.className = 'bc-briefing-card';
+
+    const kicker = document.createElement('div');
+    kicker.className = 'bc-briefing-kicker';
+    kicker.textContent = 'AXON-CLASS CHEST-MOUNTED CMOS FEED // LIVE OPTICS';
+
+    const title = document.createElement('h1');
+    title.className = 'bc-briefing-title';
+    title.textContent = 'BODYCAM // TACTICAL OPTICS SIM';
+
+    const inputSelector = this.createInputModeSelector();
+
+    const keybinds = document.createElement('div');
+    keybinds.className = 'bc-keybinds';
+    this.keybindsEl = keybinds;
+    this.renderKeybinds();
+
+    const actions = document.createElement('div');
+    actions.className = 'bc-briefing-actions';
+
+    const deployBtn = document.createElement('button');
+    deployBtn.type = 'button';
+    deployBtn.className = 'bc-btn-primary';
+    deployBtn.textContent = 'DEPLOY / RESUME FEED';
+    deployBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.requestFeedLock();
+    });
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'bc-btn-secondary';
+    settingsBtn.textContent = 'OPTICS [TAB]';
+    settingsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleSettingsDrawer(true);
+    });
+
+    actions.append(deployBtn, settingsBtn);
+    card.append(kicker, title, inputSelector, keybinds, actions);
+    overlay.appendChild(card);
+
+    return overlay;
+  }
+
+  private buildSettingsDrawer(): HTMLDivElement {
+    const drawer = document.createElement('div');
+    drawer.className = 'bc-drawer';
+    drawer.addEventListener('mousedown', (e) => e.stopPropagation());
+    drawer.addEventListener('click', (e) => e.stopPropagation());
+
+    const header = document.createElement('div');
+    header.className = 'bc-drawer-header';
+
+    const title = document.createElement('div');
+    title.className = 'bc-drawer-title';
+    title.textContent = 'OPTICS & FEEL CALIBRATION';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bc-drawer-close';
+    closeBtn.textContent = 'CLOSE [TAB]';
+    closeBtn.addEventListener('click', () => this.toggleSettingsDrawer(false));
+
+    header.append(title, closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'bc-drawer-body';
+
+    // Section 0: Input Device (Keyboard & Mouse vs PS5 Controller)
+    body.appendChild(this.makeSectionLabel('INPUT DEVICE'));
+    body.appendChild(this.createInputModeSelector());
+
+    // Section 1: Optics & CMOS Sensor
+    body.appendChild(this.makeSectionLabel('OPTICS & CMOS SENSOR'));
+    for (const cfg of OPTICS_SLIDERS) {
+      body.appendChild(this.makeSliderControl(cfg));
+    }
+
+    // Section 2: Movement, Feel & Audio
+    body.appendChild(this.makeSectionLabel('MOVEMENT, FEEL & AUDIO'));
+    for (const cfg of FEEL_SLIDERS) {
+      body.appendChild(this.makeSliderControl(cfg));
+    }
+
+    body.appendChild(this.makeToggleControl('micClipping', 'Authentic Mic Clipping'));
+    body.appendChild(this.makeToggleControl('showOSD', 'Axon Timestamp & OSD'));
+
+    // Section 3: Lighting Environment Preset
+    body.appendChild(this.makeSectionLabel('LIGHTING ENVIRONMENT'));
+    const presetGroup = document.createElement('div');
+    presetGroup.className = 'bc-preset-group';
+    for (const preset of LIGHTING_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.settings.lightingPreset === preset.id ? ' bc-active' : ''}`;
+      btn.textContent = preset.label;
+      btn.addEventListener('click', () => {
+        this.settings.lightingPreset = preset.id;
+        this.presetButtons.forEach((b, id) => {
+          b.classList.toggle('bc-active', id === preset.id);
+        });
+        this.emitSettings();
+      });
+      this.presetButtons.set(preset.id, btn);
+      presetGroup.appendChild(btn);
+    }
+    body.appendChild(presetGroup);
+
+    // Drawer Footer
+    const footer = document.createElement('div');
+    footer.className = 'bc-drawer-footer';
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'bc-btn-secondary';
+    resetBtn.textContent = 'RESET TARGETS';
+    resetBtn.addEventListener('click', () => {
+      this.onResetTargets();
+    });
+
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'bc-btn-primary';
+    resumeBtn.textContent = 'RESUME FEED';
+    resumeBtn.addEventListener('click', () => {
+      this.requestFeedLock();
+    });
+
+    footer.append(resetBtn, resumeBtn);
+    drawer.append(header, body, footer);
+
+    return drawer;
+  }
+
+  private makeSectionLabel(text: string): HTMLDivElement {
+    const el = document.createElement('div');
+    el.className = 'bc-section-label';
+    el.textContent = text;
+    return el;
+  }
+
+  private makeSliderControl(cfg: SliderConfig): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-control';
+
+    const row = document.createElement('div');
+    row.className = 'bc-control-row';
+
+    const label = document.createElement('span');
+    label.textContent = cfg.label;
+
+    const currentVal = this.settings[cfg.key] as number;
+    const formatVal = cfg.format ?? ((v: number) => v.toFixed(2));
+
+    const valEl = document.createElement('span');
+    valEl.className = 'bc-control-val';
+    valEl.textContent = formatVal(currentVal);
+
+    row.append(label, valEl);
+
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.className = 'bc-slider';
+    input.min = String(cfg.min);
+    input.max = String(cfg.max);
+    input.step = String(cfg.step);
+    input.value = String(currentVal);
+
+    input.addEventListener('input', () => {
+      const num = parseFloat(input.value);
+      (this.settings[cfg.key] as number) = num;
+      valEl.textContent = formatVal(num);
+      this.emitSettings();
+    });
+
+    wrap.append(row, input);
+    return wrap;
+  }
+
+  private makeToggleControl(key: 'micClipping' | 'showOSD', labelText: string): HTMLLabelElement {
+    const row = document.createElement('label');
+    row.className = 'bc-toggle-row';
+
+    const span = document.createElement('span');
+    span.textContent = labelText;
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = this.settings[key];
+    checkbox.addEventListener('change', () => {
+      this.settings[key] = checkbox.checked;
+      this.emitSettings();
+    });
+
+    row.append(span, checkbox);
+    return row;
+  }
+}
+
+function THREE_CLAMP(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}

@@ -1,0 +1,1392 @@
+import * as THREE from 'three';
+import type {
+  BodycamSettings,
+  MovementState,
+  TargetHitResult,
+  WeaponState,
+} from '../types/bodycam';
+import {
+  buildCarbine,
+  buildPistol,
+  buildPlateCarrier,
+  createWeaponMaterials,
+  type CarbineParts,
+  type PistolParts,
+  type Tracker,
+  type WeaponAnchors,
+} from './WeaponModels';
+
+export type ReloadEventType = 'start' | 'mag_out' | 'mag_in' | 'slide';
+
+export interface WeaponShotEvent {
+  origin: THREE.Vector3;
+  direction: THREE.Vector3;
+  weaponType: 'pistol' | 'carbine';
+}
+
+export interface WeaponUpdateResult {
+  state: WeaponState;
+  recoilKick: { pitch: number; yaw: number; roll: number };
+  firedHit: TargetHitResult | null;
+  shots: WeaponShotEvent[];
+  dryFireEvent: boolean;
+  reloadEvent: ReloadEventType | null;
+  toggleLightEvent: boolean;
+}
+
+interface ShellCasing {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  age: number;
+  lifetime: number;
+  active: boolean;
+  bounced: boolean;
+}
+
+interface SmokePuff {
+  sprite: THREE.Sprite;
+  material: THREE.SpriteMaterial;
+  vel: THREE.Vector3;
+  age: number;
+  lifetime: number;
+  startScale: number;
+  endScale: number;
+  maxOpacity: number;
+  active: boolean;
+}
+
+const PISTOL_MAX_AMMO = 15;
+const CARBINE_MAX_AMMO = 30;
+const PISTOL_FIRE_INTERVAL = 0.115;
+const CARBINE_FIRE_INTERVAL = 60 / 700; // 700 RPM
+const TACTICAL_RELOAD_DURATION = 1.55;
+const EMPTY_RELOAD_DURATION = 2.15;
+const EMPTY_AUTO_RELOAD_DELAY = 0.35;
+const HOLSTER_DURATION = 0.2;
+const DRAW_DURATION = 0.26;
+
+// Deterministic slight horizontal drift patterns (radians per shot, pitch-dominant climb)
+const CARBINE_YAW_PATTERN = [
+  0.0012, 0.0024, 0.0038, 0.0046, 0.0042, 0.0028, 0.0008, -0.0018, -0.0042,
+  -0.005, -0.0038, -0.0018, 0.001, 0.0032, 0.0036,
+];
+const PISTOL_YAW_PATTERN = [0.0014, 0.002, -0.001, 0.0024, -0.0014];
+
+export class WeaponRig {
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly scene: THREE.Scene;
+
+  // Rig hierarchy attached to camera
+  private readonly rigRoot = new THREE.Group();
+  private readonly weaponPivot = new THREE.Group();
+  private readonly pistolGroup = new THREE.Group();
+  private readonly carbineGroup = new THREE.Group();
+  private readonly plateCarrierGroup: THREE.Group;
+
+  // Animated weapon parts
+  private readonly pistolSlide = new THREE.Group();
+  private readonly pistolMag = new THREE.Group();
+  private readonly carbineBolt = new THREE.Group();
+  private readonly carbineMag = new THREE.Group();
+
+  private readonly pistolParts: PistolParts;
+  private readonly carbineParts: CarbineParts;
+
+  // Flashlight & volumetric cone
+  private readonly flashlight: THREE.SpotLight;
+  private readonly flashlightTarget = new THREE.Object3D();
+  private readonly lightConeMesh: THREE.Mesh;
+
+  // Laser sight (world-space beam + hit dot)
+  private readonly laserBeamMesh: THREE.Mesh;
+  private readonly laserDotGroup = new THREE.Group();
+  private readonly laserDotCore: THREE.Mesh;
+  private readonly laserDotHalo: THREE.Sprite;
+
+  // Muzzle flash (point light + volumetric crossed star mesh)
+  private readonly muzzleLight: THREE.PointLight;
+  private readonly muzzleFlashGroup = new THREE.Group();
+  private muzzleFlashTimer = 0;
+
+  // World-space FX pools (brass casings + gunsmoke)
+  private readonly fxGroup = new THREE.Group();
+  private readonly casings: ShellCasing[] = [];
+  private readonly smokePuffs: SmokePuff[] = [];
+  private casingCursor = 0;
+  private smokeCursor = 0;
+
+  // Weapon state
+  private weaponType: 'pistol' | 'carbine' = 'pistol';
+  private carbineFireMode: 'auto' | 'semi' = 'auto';
+  private ammoByWeapon: Record<'pistol' | 'carbine', number> = {
+    pistol: PISTOL_MAX_AMMO,
+    carbine: CARBINE_MAX_AMMO,
+  };
+  private chamberedByWeapon: Record<'pistol' | 'carbine', boolean> = {
+    pistol: true,
+    carbine: true,
+  };
+  private slideLockedByWeapon: Record<'pistol' | 'carbine', boolean> = {
+    pistol: false,
+    carbine: false,
+  };
+  private isAiming = false;
+  private flashlightOn = true;
+  private laserOn = true;
+  private triggerDown = false;
+  private queuedSingleShot = false;
+  private fireCooldown = 0;
+  private muzzleFlashIntensity = 0;
+  private justFired = false;
+  private pendingLightToggle = false;
+
+  // Reload & dry-fire state
+  private isReloading = false;
+  private reloadIsEmpty = false;
+  private reloadDuration = TACTICAL_RELOAD_DURATION;
+  private reloadTimer = 0;
+  private reloadStageEmitted = -1;
+  private emptyAutoReloadTimer = 0;
+  private dryFireCooldown = 0;
+
+  // Holster / draw state
+  private pendingWeaponType: 'pistol' | 'carbine' | null = null;
+  private isHolstering = false;
+  private holsterProgress = 0;
+  private equipBlend = 1;
+
+  // Bloom & recoil pattern state
+  private dynamicBloom = 0;
+  private stanceBloom = 0.004;
+  private burstShotCount = 0;
+  private timeSinceLastShot = 1;
+
+  // Wall-proximity pullback state (0 = clear, 1 = pressed close to wall)
+  private wallProximity = 0;
+
+  // Smooth rig pose & recoil springs
+  private aimBlend = 0;
+  private sprintBlend = 0;
+  private smoothFreeYaw = 0;
+  private smoothFreePitch = 0;
+  private swayLagX = 0;
+  private swayLagY = 0;
+
+  private recoilZ = 0;
+  private recoilZVel = 0;
+  private recoilPitch = 0;
+  private recoilPitchVel = 0;
+  private recoilRoll = 0;
+  private recoilRollVel = 0;
+  private slideKick = 0;
+
+  // Shared disposable resources
+  private readonly geometries: THREE.BufferGeometry[] = [];
+  private readonly materials: THREE.Material[] = [];
+  private readonly textures: THREE.Texture[] = [];
+
+  // Reusable scratch objects
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly tempOrigin = new THREE.Vector3();
+  private readonly tempDir = new THREE.Vector3();
+  private readonly tempEnd = new THREE.Vector3();
+  private readonly tempMid = new THREE.Vector3();
+  private readonly tempNormal = new THREE.Vector3();
+  private readonly tempRight = new THREE.Vector3();
+  private readonly tempBasisUp = new THREE.Vector3();
+  private readonly tempQuat = new THREE.Quaternion();
+  private readonly tempUp = new THREE.Vector3(0, 1, 0);
+  private readonly tempAltUp = new THREE.Vector3(1, 0, 0);
+  private readonly tempNormalMat = new THREE.Matrix3();
+
+  constructor(camera: THREE.PerspectiveCamera, scene: THREE.Scene) {
+    this.camera = camera;
+    this.scene = scene;
+
+    // Ensure camera is part of the scene graph so attached weapon & SpotLight render
+    if (!this.camera.parent) {
+      this.scene.add(this.camera);
+    }
+
+    this.rigRoot.name = 'WeaponRigRoot';
+    this.weaponPivot.name = 'WeaponPivot';
+    this.rigRoot.add(this.weaponPivot);
+    this.camera.add(this.rigRoot);
+
+    this.fxGroup.name = 'WeaponWorldFX';
+    this.scene.add(this.fxGroup);
+
+    // Build procedural high-detail tactical weapon models & chest plate carrier edge
+    const tracker: Tracker = {
+      geo: <T extends THREE.BufferGeometry>(g: T): T => this.trackGeo(g),
+      mat: <T extends THREE.Material>(m: T): T => this.trackMat(m),
+      tex: <T extends THREE.Texture>(t: T): T => this.trackTex(t),
+    };
+    const weaponMats = createWeaponMaterials(tracker);
+
+    this.pistolParts = buildPistol(
+      this.pistolGroup,
+      this.pistolSlide,
+      this.pistolMag,
+      weaponMats,
+      tracker
+    );
+    this.carbineParts = buildCarbine(
+      this.carbineGroup,
+      this.carbineBolt,
+      this.carbineMag,
+      weaponMats,
+      tracker
+    );
+    this.plateCarrierGroup = buildPlateCarrier(this.rigRoot, weaponMats, tracker);
+
+    this.weaponPivot.add(this.pistolGroup);
+    this.weaponPivot.add(this.carbineGroup);
+
+    // Build Tactical Flashlight (SpotLight + subtle volumetric cone)
+    this.flashlight = new THREE.SpotLight(0xf6f9ff, 30, 38, 0.44, 0.56, 1.55);
+    this.flashlight.castShadow = true;
+    this.flashlight.shadow.mapSize.set(1024, 1024);
+    this.flashlight.shadow.camera.near = 0.12;
+    this.flashlight.shadow.camera.far = 38;
+    this.flashlight.shadow.bias = -0.0005;
+    this.flashlight.shadow.normalBias = 0.02;
+    this.flashlight.target = this.flashlightTarget;
+    this.weaponPivot.add(this.flashlight);
+    this.weaponPivot.add(this.flashlightTarget);
+
+    const coneGeo = this.trackGeo(new THREE.ConeGeometry(0.65, 2.8, 20, 1, true));
+    coneGeo.translate(0, -1.4, 0);
+    coneGeo.rotateX(Math.PI / 2); // Tip at origin, opening along -Z
+    const coneMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xdce8ff,
+        transparent: true,
+        opacity: 0.032,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.lightConeMesh = new THREE.Mesh(coneGeo, coneMat);
+    this.lightConeMesh.renderOrder = 3;
+    this.weaponPivot.add(this.lightConeMesh);
+
+    // Build Tactical Laser Sight (beam + glowing dot)
+    const beamGeo = this.trackGeo(new THREE.CylinderGeometry(0.0011, 0.0011, 1, 6, 1, true));
+    const beamMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0x26ff62,
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.laserBeamMesh = new THREE.Mesh(beamGeo, beamMat);
+    this.laserBeamMesh.frustumCulled = false;
+    this.fxGroup.add(this.laserBeamMesh);
+
+    const dotGeo = this.trackGeo(new THREE.SphereGeometry(0.009, 10, 10));
+    const dotMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xaaffbb }));
+    this.laserDotCore = new THREE.Mesh(dotGeo, dotMat);
+    this.laserDotGroup.add(this.laserDotCore);
+
+    const haloTex = this.createRadialGlowTexture('#44ff77', '#00ff44');
+    const haloMat = this.trackMat(
+      new THREE.SpriteMaterial({
+        map: haloTex,
+        color: 0x66ff88,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    this.laserDotHalo = new THREE.Sprite(haloMat);
+    this.laserDotHalo.scale.set(0.09, 0.09, 1);
+    this.laserDotGroup.add(this.laserDotHalo);
+    this.fxGroup.add(this.laserDotGroup);
+
+    // Build Muzzle Flash (PointLight + volumetric star planes)
+    this.muzzleLight = new THREE.PointLight(0xffb454, 0, 14, 1.8);
+    this.weaponPivot.add(this.muzzleLight);
+
+    const flashTex = this.createMuzzleFlashTexture();
+    const flashMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        map: flashTex,
+        color: 0xffd28a,
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const flashPlaneGeo = this.trackGeo(new THREE.PlaneGeometry(0.24, 0.24));
+    const f1 = new THREE.Mesh(flashPlaneGeo, flashMat);
+    const f2 = new THREE.Mesh(flashPlaneGeo, flashMat);
+    f2.rotation.z = Math.PI / 4;
+    const f3 = new THREE.Mesh(flashPlaneGeo, flashMat);
+    f3.rotation.y = Math.PI / 2;
+    f3.scale.set(1.15, 0.55, 1);
+    f3.position.z = -0.07;
+    this.muzzleFlashGroup.add(f1, f2, f3);
+    this.muzzleFlashGroup.visible = false;
+    this.weaponPivot.add(this.muzzleFlashGroup);
+
+    // Initialize world-space brass casing & gunsmoke pools
+    this.initBrassCasingPool();
+    this.initSmokePool();
+
+    this.applyActiveWeaponVisibility();
+  }
+
+  public triggerFire(): void {
+    this.queuedSingleShot = true;
+  }
+
+  public setTriggerDown(down: boolean): void {
+    if (down && !this.triggerDown) {
+      this.queuedSingleShot = true;
+    }
+    this.triggerDown = down;
+  }
+
+  public setAiming(aiming: boolean): void {
+    this.isAiming = aiming;
+  }
+
+  public toggleFireMode(): void {
+    if (this.weaponType !== 'carbine') return;
+    this.carbineFireMode = this.carbineFireMode === 'auto' ? 'semi' : 'auto';
+  }
+
+  public getBloomRadians(): number {
+    const baseSpread = this.weaponType === 'pistol' ? 0.0035 : 0.0022;
+    return baseSpread + this.stanceBloom + this.dynamicBloom;
+  }
+
+  public getMuzzleWorldPosition(): THREE.Vector3 {
+    const out = new THREE.Vector3();
+    this.getActiveAnchors().muzzle.getWorldPosition(out);
+    return out;
+  }
+
+  public reset(): void {
+    this.ammoByWeapon.pistol = PISTOL_MAX_AMMO;
+    this.ammoByWeapon.carbine = CARBINE_MAX_AMMO;
+    this.chamberedByWeapon.pistol = true;
+    this.chamberedByWeapon.carbine = true;
+    this.slideLockedByWeapon.pistol = false;
+    this.slideLockedByWeapon.carbine = false;
+
+    this.isReloading = false;
+    this.reloadIsEmpty = false;
+    this.reloadTimer = 0;
+    this.reloadStageEmitted = -1;
+    this.emptyAutoReloadTimer = 0;
+    this.dryFireCooldown = 0;
+
+    this.pendingWeaponType = null;
+    this.isHolstering = false;
+    this.holsterProgress = 0;
+    this.equipBlend = 1;
+
+    this.triggerDown = false;
+    this.queuedSingleShot = false;
+    this.fireCooldown = 0;
+    this.justFired = false;
+    this.muzzleFlashIntensity = 0;
+    this.muzzleFlashTimer = 0;
+    this.muzzleLight.intensity = 0;
+    this.muzzleFlashGroup.visible = false;
+
+    this.dynamicBloom = 0;
+    this.burstShotCount = 0;
+    this.timeSinceLastShot = 1;
+    this.wallProximity = 0;
+
+    this.recoilZ = 0;
+    this.recoilZVel = 0;
+    this.recoilPitch = 0;
+    this.recoilPitchVel = 0;
+    this.recoilRoll = 0;
+    this.recoilRollVel = 0;
+    this.slideKick = 0;
+
+    this.applyActiveWeaponVisibility();
+  }
+
+  public triggerReload(): void {
+    if (this.isReloading || this.isHolstering) return;
+
+    const maxAmmo = this.getMaxAmmo();
+    const currentAmmo = this.ammoByWeapon[this.weaponType];
+    const maxPossible = this.chamberedByWeapon[this.weaponType] ? maxAmmo + 1 : maxAmmo;
+    if (currentAmmo >= maxPossible) {
+      return;
+    }
+
+    this.isReloading = true;
+    this.reloadIsEmpty = currentAmmo === 0;
+    this.reloadDuration = this.reloadIsEmpty ? EMPTY_RELOAD_DURATION : TACTICAL_RELOAD_DURATION;
+    this.reloadTimer = 0;
+    this.reloadStageEmitted = -1;
+    this.emptyAutoReloadTimer = 0;
+    this.burstShotCount = 0;
+  }
+
+  public toggleFlashlight(): void {
+    this.flashlightOn = !this.flashlightOn;
+    this.pendingLightToggle = true;
+  }
+
+  public toggleLaser(): void {
+    this.laserOn = !this.laserOn;
+    this.pendingLightToggle = true;
+  }
+
+  public switchWeapon(type: 'pistol' | 'carbine'): void {
+    if (this.isHolstering) {
+      if (type === this.pendingWeaponType) return;
+      if (type === this.weaponType) {
+        // Cancel holster and bring current weapon back up
+        this.isHolstering = false;
+        this.pendingWeaponType = null;
+        this.equipBlend = Math.max(0, 1 - this.holsterProgress);
+        this.holsterProgress = 0;
+        return;
+      }
+      this.pendingWeaponType = type;
+      return;
+    }
+
+    if (this.weaponType === type) return;
+
+    this.isReloading = false;
+    this.reloadIsEmpty = false;
+    this.reloadTimer = 0;
+    this.reloadStageEmitted = -1;
+    this.emptyAutoReloadTimer = 0;
+    this.queuedSingleShot = false;
+    this.burstShotCount = 0;
+
+    this.isHolstering = true;
+    this.pendingWeaponType = type;
+    this.holsterProgress = 0;
+  }
+
+  public getState(): WeaponState {
+    return {
+      weaponType: this.weaponType,
+      ammo: this.ammoByWeapon[this.weaponType],
+      maxAmmo: this.getMaxAmmo(),
+      isReloading: this.isReloading,
+      isAiming: this.isAiming && !this.isReloading && !this.isHolstering,
+      flashlightOn: this.flashlightOn,
+      laserOn: this.laserOn,
+      muzzleFlashIntensity: this.muzzleFlashIntensity,
+      justFired: this.justFired,
+      fireMode: this.getActiveFireMode(),
+      chambered: this.chamberedByWeapon[this.weaponType],
+    };
+  }
+
+  public update(
+    rawDt: number,
+    elapsed: number,
+    movement: MovementState,
+    freeAimAngles: { yaw: number; pitch: number },
+    settings: BodycamSettings,
+    shootableMeshes: THREE.Object3D[]
+  ): WeaponUpdateResult {
+    const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
+    this.justFired = false;
+
+    const toggleLightEvent = this.pendingLightToggle;
+    this.pendingLightToggle = false;
+
+    let reloadEvent: ReloadEventType | null = null;
+    let dryFireEvent = false;
+    const shots: WeaponShotEvent[] = [];
+    const recoilKick = { pitch: 0, yaw: 0, roll: 0 };
+
+    // 1. Update reload timeline & events (tactical vs empty)
+    if (this.isReloading) {
+      if (this.reloadStageEmitted < 0) {
+        this.reloadStageEmitted = 0;
+        reloadEvent = 'start';
+      }
+      this.reloadTimer += dt;
+
+      if (this.reloadIsEmpty) {
+        if (this.reloadTimer >= 0.35 && this.reloadStageEmitted < 1) {
+          this.reloadStageEmitted = 1;
+          reloadEvent = 'mag_out';
+        } else if (this.reloadTimer >= 1.12 && this.reloadStageEmitted < 2) {
+          this.reloadStageEmitted = 2;
+          reloadEvent = 'mag_in';
+          this.recoilPitchVel += 1.4;
+        } else if (this.reloadTimer >= 1.65 && this.reloadStageEmitted < 3) {
+          this.reloadStageEmitted = 3;
+          reloadEvent = 'slide';
+          this.slideLockedByWeapon[this.weaponType] = false;
+          this.slideKick = 1.0;
+          this.recoilZVel += 0.45;
+        }
+      } else {
+        if (this.reloadTimer >= 0.3 && this.reloadStageEmitted < 1) {
+          this.reloadStageEmitted = 1;
+          reloadEvent = 'mag_out';
+        } else if (this.reloadTimer >= 0.98 && this.reloadStageEmitted < 2) {
+          this.reloadStageEmitted = 2;
+          reloadEvent = 'mag_in';
+          this.recoilPitchVel += 1.15;
+        }
+      }
+
+      if (this.reloadTimer >= this.reloadDuration) {
+        const maxAmmo = this.getMaxAmmo();
+        this.ammoByWeapon[this.weaponType] = this.reloadIsEmpty ? maxAmmo : maxAmmo + 1;
+        this.chamberedByWeapon[this.weaponType] = true;
+        this.slideLockedByWeapon[this.weaponType] = false;
+        this.isReloading = false;
+        this.reloadIsEmpty = false;
+        this.reloadTimer = 0;
+        this.reloadStageEmitted = -1;
+      }
+    } else if (
+      this.emptyAutoReloadTimer > 0 &&
+      !this.isHolstering &&
+      this.ammoByWeapon[this.weaponType] === 0
+    ) {
+      // Delayed auto-reload after dry-fire (~0.35s)
+      this.emptyAutoReloadTimer -= dt;
+      if (this.emptyAutoReloadTimer <= 0) {
+        this.emptyAutoReloadTimer = 0;
+        this.triggerReload();
+      }
+    }
+
+    // 2. Wall-proximity probe & bloom/burst recovery
+    this.camera.updateMatrixWorld(false);
+    this.updateWallProximity(dt, shootableMeshes);
+    this.updateBloom(dt, movement);
+
+    // 3. Smoothly update rig pose BEFORE firing so muzzle transform matches visual aim
+    this.updateWeaponPose(dt, elapsed, movement, freeAimAngles, settings);
+    this.camera.updateMatrixWorld(true);
+
+    // 4. Handle weapon firing with fixed-step accumulator for accurate 700 RPM auto fire
+    this.dryFireCooldown = Math.max(0, this.dryFireCooldown - dt);
+    const activeFireMode = this.getActiveFireMode();
+    const isAuto = activeFireMode === 'auto';
+
+    const canOperateWeapon =
+      !this.isReloading &&
+      !this.isHolstering &&
+      this.equipBlend > 0.78 &&
+      !movement.isSprinting;
+
+    const wantsContinuousAuto = isAuto && this.triggerDown;
+    const hadSinglePull = this.queuedSingleShot;
+    this.queuedSingleShot = false;
+
+    if (canOperateWeapon && (wantsContinuousAuto || hadSinglePull)) {
+      this.fireCooldown -= dt;
+      const currentAmmo = this.ammoByWeapon[this.weaponType];
+
+      if (currentAmmo > 0) {
+        if (isAuto) {
+          // Fixed-step accumulator preserves sub-frame remainder for exact 700 RPM
+          while (this.fireCooldown <= 0 && this.ammoByWeapon[this.weaponType] > 0) {
+            this.fireSingleShot(movement, shots, recoilKick);
+            this.fireCooldown += CARBINE_FIRE_INTERVAL;
+            if (shots.length >= 2) {
+              this.fireCooldown = Math.max(0, this.fireCooldown);
+              break;
+            }
+          }
+        } else if (hadSinglePull && this.fireCooldown <= 0) {
+          this.fireSingleShot(movement, shots, recoilKick);
+          this.fireCooldown =
+            this.weaponType === 'pistol' ? PISTOL_FIRE_INTERVAL : CARBINE_FIRE_INTERVAL;
+        } else if (this.fireCooldown < 0) {
+          this.fireCooldown = 0;
+        }
+      } else if (hadSinglePull || (wantsContinuousAuto && this.fireCooldown <= 0)) {
+        // Empty chamber dry-fire: emit dryFireEvent and schedule delayed auto-reload
+        this.fireCooldown = Math.max(0, this.fireCooldown);
+        if (this.dryFireCooldown <= 0) {
+          dryFireEvent = true;
+          this.dryFireCooldown = 0.28;
+          this.recoilZVel += 0.12;
+          if (this.emptyAutoReloadTimer <= 0) {
+            this.emptyAutoReloadTimer = EMPTY_AUTO_RELOAD_DELAY;
+          }
+        }
+      }
+    } else {
+      this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    }
+
+    // 5. Update Flashlight & Laser Sight
+    this.updateAttachments(dt, shootableMeshes);
+
+    // 6. Update Muzzle Flash, Brass Casings & Gunsmoke
+    this.updateMuzzleFlash(dt);
+    this.updateCasings(dt);
+    this.updateSmokePuffs(dt);
+
+    return {
+      state: this.getState(),
+      recoilKick,
+      firedHit: null,
+      shots,
+      dryFireEvent,
+      reloadEvent,
+      toggleLightEvent,
+    };
+  }
+
+  public dispose(): void {
+    this.camera.remove(this.rigRoot);
+    this.scene.remove(this.fxGroup);
+
+    for (const geo of this.geometries) geo.dispose();
+    for (const mat of this.materials) mat.dispose();
+    for (const tex of this.textures) tex.dispose();
+  }
+
+  private getMaxAmmo(): number {
+    return this.weaponType === 'pistol' ? PISTOL_MAX_AMMO : CARBINE_MAX_AMMO;
+  }
+
+  private getActiveFireMode(): 'auto' | 'semi' {
+    return this.weaponType === 'carbine' ? this.carbineFireMode : 'semi';
+  }
+
+  private getActiveAnchors(): WeaponAnchors {
+    return this.weaponType === 'pistol'
+      ? this.pistolParts.anchors
+      : this.carbineParts.anchors;
+  }
+
+  private applyActiveWeaponVisibility(): void {
+    const isPistol = this.weaponType === 'pistol';
+    this.pistolGroup.visible = isPistol;
+    this.carbineGroup.visible = !isPistol;
+
+    const anchors = this.getActiveAnchors();
+    this.flashlight.position.copy(anchors.light.position);
+    this.flashlightTarget.position.set(anchors.light.position.x, anchors.light.position.y, -14);
+    this.lightConeMesh.position.copy(anchors.light.position);
+
+    this.muzzleLight.position.copy(anchors.muzzle.position);
+    this.muzzleFlashGroup.position.copy(anchors.muzzle.position);
+    this.muzzleFlashGroup.position.z -= 0.03;
+  }
+
+  private updateWallProximity(dt: number, shootableMeshes: THREE.Object3D[]): void {
+    let targetProx = 0;
+    if (shootableMeshes.length > 0) {
+      const probeDist = this.weaponType === 'carbine' ? 0.72 : 0.62;
+      this.camera.getWorldPosition(this.tempOrigin);
+      this.camera.getWorldDirection(this.tempDir);
+
+      this.raycaster.set(this.tempOrigin, this.tempDir);
+      this.raycaster.near = 0.04;
+      this.raycaster.far = probeDist;
+
+      const hits = this.raycaster.intersectObjects(shootableMeshes, true);
+      if (hits.length > 0) {
+        const d = hits[0].distance;
+        targetProx = THREE.MathUtils.clamp((probeDist - d) / (probeDist - 0.18), 0, 1);
+      }
+    }
+
+    const alpha = 1 - Math.exp(-15 * dt);
+    this.wallProximity += (targetProx - this.wallProximity) * alpha;
+    if (this.wallProximity < 0.0005 && targetProx === 0) {
+      this.wallProximity = 0;
+    }
+  }
+
+  private updateBloom(dt: number, movement: MovementState): void {
+    this.timeSinceLastShot += dt;
+    if (this.timeSinceLastShot > 0.28) {
+      this.burstShotCount = 0;
+    }
+
+    // Stance & locomotion bloom target
+    const moveRatio = THREE.MathUtils.clamp(movement.speed / 2.6, 0, 1.4);
+    let targetStance = 0.004 + moveRatio * 0.014 + this.sprintBlend * 0.032;
+    targetStance *= THREE.MathUtils.lerp(1.0, 0.35, this.aimBlend);
+    if (movement.isCrouching) {
+      targetStance *= 0.68;
+    }
+
+    this.stanceBloom += (targetStance - this.stanceBloom) * (1 - Math.exp(-11 * dt));
+
+    // Smooth dynamic bloom recovery
+    const recoveryRate = this.isAiming ? 7.5 : 5.5;
+    this.dynamicBloom *= Math.exp(-recoveryRate * dt);
+    this.dynamicBloom = Math.max(0, this.dynamicBloom - 0.006 * dt);
+  }
+
+  private fireSingleShot(
+    movement: MovementState,
+    shots: WeaponShotEvent[],
+    recoilKick: { pitch: number; yaw: number; roll: number }
+  ): void {
+    const weapon = this.weaponType;
+    this.ammoByWeapon[weapon] -= 1;
+    this.justFired = true;
+
+    if (this.ammoByWeapon[weapon] <= 0) {
+      this.ammoByWeapon[weapon] = 0;
+      this.chamberedByWeapon[weapon] = false;
+      this.slideLockedByWeapon[weapon] = true;
+    } else {
+      this.chamberedByWeapon[weapon] = true;
+    }
+
+    // Compute world-space muzzle origin & bloom-applied shot direction
+    const anchors = this.getActiveAnchors();
+    const origin = new THREE.Vector3();
+    anchors.muzzle.getWorldPosition(origin);
+
+    this.weaponPivot.getWorldQuaternion(this.tempQuat);
+    const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
+
+    const bloomRad = this.getBloomRadians();
+    if (bloomRad > 1e-6) {
+      const refUp = Math.abs(direction.y) < 0.99 ? this.tempUp : this.tempAltUp;
+      this.tempRight.crossVectors(direction, refUp).normalize();
+      this.tempBasisUp.crossVectors(this.tempRight, direction).normalize();
+
+      const radius = bloomRad * Math.sqrt(Math.random());
+      const angle = Math.random() * Math.PI * 2;
+      const tanR = Math.tan(radius);
+      direction
+        .addScaledVector(this.tempRight, Math.cos(angle) * tanR)
+        .addScaledVector(this.tempBasisUp, Math.sin(angle) * tanR)
+        .normalize();
+    }
+
+    shots.push({ origin, direction, weaponType: weapon });
+
+    // Grow bloom per shot
+    const aimBloomScale = this.isAiming ? 0.65 : 1.0;
+    const crouchBloomScale = movement.isCrouching ? 0.78 : 1.0;
+    const bloomStep = (weapon === 'pistol' ? 0.0085 : 0.0055) * aimBloomScale * crouchBloomScale;
+    const maxDynamicBloom = weapon === 'pistol' ? 0.065 : 0.075;
+    this.dynamicBloom = Math.min(maxDynamicBloom, this.dynamicBloom + bloomStep);
+
+    // Pitch-dominant recoil climb with deterministic drift + organic randomness
+    const aimScale = this.isAiming ? 0.72 : 1.0;
+    const crouchScale = movement.isCrouching ? 0.78 : 1.0;
+    const stanceScale = aimScale * crouchScale;
+    const burstIndex = this.burstShotCount;
+    this.burstShotCount += 1;
+    this.timeSinceLastShot = 0;
+
+    if (weapon === 'pistol') {
+      const drift = PISTOL_YAW_PATTERN[burstIndex % PISTOL_YAW_PATTERN.length];
+      const climbBoost = 1 + Math.min(burstIndex, 3) * 0.06;
+      recoilKick.pitch += (0.036 * climbBoost + (Math.random() - 0.35) * 0.007) * stanceScale;
+      recoilKick.yaw += (drift + (Math.random() - 0.5) * 0.007) * stanceScale;
+      recoilKick.roll += (Math.random() - 0.5) * 0.028 * stanceScale;
+
+      this.recoilZVel += 1.45 * stanceScale;
+      this.recoilPitchVel += 4.2 * stanceScale;
+      this.recoilRollVel += (Math.random() - 0.5) * 4.8 * stanceScale;
+    } else {
+      const drift = CARBINE_YAW_PATTERN[burstIndex % CARBINE_YAW_PATTERN.length];
+      const climbBoost = 1 + Math.min(burstIndex, 4) * 0.05;
+      recoilKick.pitch += (0.028 * climbBoost + (Math.random() - 0.35) * 0.006) * stanceScale;
+      recoilKick.yaw += (drift + (Math.random() - 0.5) * 0.0065) * stanceScale;
+      recoilKick.roll += (drift * 3.2 + (Math.random() - 0.5) * 0.026) * stanceScale;
+
+      this.recoilZVel += 1.25 * stanceScale;
+      this.recoilPitchVel += 3.1 * stanceScale;
+      this.recoilRollVel += (Math.random() - 0.5) * 4.2 * stanceScale;
+    }
+
+    this.slideKick = 1.0;
+    this.triggerMuzzleFX();
+  }
+
+  private updateWeaponPose(
+    dt: number,
+    _elapsed: number,
+    movement: MovementState,
+    freeAimAngles: { yaw: number; pitch: number },
+    settings: BodycamSettings
+  ): void {
+    // Handle holster -> swap -> draw transitions
+    if (this.isHolstering) {
+      this.holsterProgress = Math.min(1, this.holsterProgress + dt / HOLSTER_DURATION);
+      if (this.holsterProgress >= 1 && this.pendingWeaponType) {
+        this.weaponType = this.pendingWeaponType;
+        this.pendingWeaponType = null;
+        this.isHolstering = false;
+        this.holsterProgress = 0;
+        this.equipBlend = 0;
+        this.fireCooldown = 0.12;
+        this.applyActiveWeaponVisibility();
+      }
+    } else {
+      this.equipBlend = Math.min(1, this.equipBlend + dt / DRAW_DURATION);
+    }
+
+    // Blends
+    const aimingActive =
+      this.isAiming &&
+      !this.isReloading &&
+      !this.isHolstering &&
+      !movement.isSprinting &&
+      this.wallProximity < 0.7;
+    this.aimBlend += ((aimingActive ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-13 * dt));
+    this.sprintBlend += ((movement.isSprinting ? 1 : 0) - this.sprintBlend) * (1 - Math.exp(-8.5 * dt));
+
+    // Weapon inertia following free-aim angles
+    const followRate = aimingActive ? 26 : 20;
+    const followAlpha = 1 - Math.exp(-followRate * dt);
+    this.smoothFreeYaw += (freeAimAngles.yaw - this.smoothFreeYaw) * followAlpha;
+    this.smoothFreePitch += (freeAimAngles.pitch - this.smoothFreePitch) * followAlpha;
+
+    // Turn lag inertia
+    const targetLagX = THREE.MathUtils.clamp(-movement.turnVelocityX * 0.012, -0.045, 0.045);
+    const targetLagY = THREE.MathUtils.clamp(movement.turnVelocityY * 0.01, -0.035, 0.035);
+    const lagAlpha = 1 - Math.exp(-11 * dt);
+    this.swayLagX += (targetLagX - this.swayLagX) * lagAlpha;
+    this.swayLagY += (targetLagY - this.swayLagY) * lagAlpha;
+
+    // Recoil spring-damper recovery
+    this.recoilZVel += (-180 * this.recoilZ - 21 * this.recoilZVel) * dt;
+    this.recoilZ += this.recoilZVel * dt;
+    this.recoilPitchVel += (-165 * this.recoilPitch - 19 * this.recoilPitchVel) * dt;
+    this.recoilPitch += this.recoilPitchVel * dt;
+    this.recoilRollVel += (-150 * this.recoilRoll - 18 * this.recoilRollVel) * dt;
+    this.recoilRoll += this.recoilRollVel * dt;
+
+    // Slide / bolt snap back
+    this.slideKick = Math.max(0, this.slideKick - dt * 15);
+
+    // Base hipfire vs RMB canted CQB point-aim pose
+    const isPistol = this.weaponType === 'pistol';
+    const hipX = isPistol ? 0.055 : 0.072;
+    const hipY = isPistol ? -0.145 : -0.155;
+    const hipZ = isPistol ? -0.34 : -0.31;
+
+    const aimX = isPistol ? 0.014 : 0.022;
+    const aimY = isPistol ? -0.092 : -0.102;
+    const aimZ = isPistol ? -0.365 : -0.335;
+    const aimCantRoll = isPistol ? 0.42 : 0.44; // ~24-25 deg inward CQB cant
+
+    let posX = THREE.MathUtils.lerp(hipX, aimX, this.aimBlend);
+    let posY = THREE.MathUtils.lerp(hipY, aimY, this.aimBlend);
+    let posZ = THREE.MathUtils.lerp(hipZ, aimZ, this.aimBlend);
+
+    let rotX = 0;
+    let rotY = 0;
+    let rotZ = THREE.MathUtils.lerp(0.05, aimCantRoll, this.aimBlend);
+
+    // Holster / draw drop & tilt
+    const switchDrop = this.isHolstering
+      ? this.holsterProgress * this.holsterProgress
+      : (1 - this.equipBlend) * (1 - this.equipBlend);
+    posY -= switchDrop * 0.24;
+    posZ += switchDrop * 0.06;
+    rotX -= switchDrop * 0.62;
+    rotZ += switchDrop * 0.18;
+
+    // Decoupled free-aim pivot (slight positional shift + crisp angular rotation)
+    posX += -this.smoothFreeYaw * 0.11 + this.swayLagX;
+    posY += this.smoothFreePitch * 0.075 + this.swayLagY;
+    rotY += this.smoothFreeYaw;
+    rotX += this.smoothFreePitch;
+
+    // Breathing & locomotion figure-8 weapon sway
+    const shake = Math.max(0.25, settings.cameraShakeScale);
+    const swayDamp = THREE.MathUtils.lerp(1.0, 0.42, this.aimBlend);
+    const breathSwayX = Math.sin(movement.breathPhase * 0.5) * 0.004 * shake * swayDamp;
+    const breathSwayY = Math.sin(movement.breathPhase) * 0.005 * shake * swayDamp;
+
+    const moveFactor = THREE.MathUtils.clamp(movement.speed / 2.35, 0, 1.8) * shake * swayDamp;
+    const walkSwayX = Math.sin(movement.stridePhase) * 0.011 * moveFactor;
+    const walkSwayY = -Math.abs(Math.cos(movement.stridePhase)) * 0.01 * moveFactor;
+    const walkRoll = Math.sin(movement.stridePhase) * 0.028 * moveFactor;
+
+    posX += breathSwayX + walkSwayX;
+    posY += breathSwayY + walkSwayY;
+    rotZ += walkRoll;
+
+    // Subtle chest plate carrier breathing shift (stays near bottom edge, never blocks sightlines)
+    this.plateCarrierGroup.position.y = -0.225 + Math.sin(movement.breathPhase) * 0.0018;
+
+    // Sprint tactical low/canted ready posture
+    if (this.sprintBlend > 0.001) {
+      const sp = this.sprintBlend;
+      const sprintBobX = Math.sin(movement.stridePhase) * 0.022 * shake * sp;
+      const sprintBobY = Math.sin(movement.stridePhase * 2) * 0.016 * shake * sp;
+      posX += (-0.065 + sprintBobX) * sp;
+      posY += (-0.055 + sprintBobY) * sp;
+      posZ += 0.03 * sp;
+      rotY += 0.42 * sp;
+      rotX += -0.18 * sp;
+      rotZ += 0.46 * sp;
+    }
+
+    // Tactical lean canting
+    rotZ += -movement.leanAmount * 0.16;
+    posX += movement.leanAmount * 0.018;
+
+    // Wall-proximity weapon pullback & high-ready/side tilt so barrel never clips walls
+    if (this.wallProximity > 0.001) {
+      const wp = this.wallProximity;
+      posX += wp * 0.035;
+      posY -= wp * 0.045;
+      posZ += wp * (isPistol ? 0.16 : 0.24);
+      rotX += wp * 0.56;
+      rotY += wp * 0.38;
+      rotZ += wp * 0.28;
+    }
+
+    // Multi-stage Reload Animation (tactical 1.55s vs empty 2.15s)
+    let magDropY = 0;
+    let magDropZ = 0;
+    let chargingPull = 0;
+    if (this.isReloading) {
+      const t = this.reloadTimer;
+      const dur = this.reloadDuration;
+      const tiltIn = THREE.MathUtils.smoothstep(t, 0.0, 0.26);
+      const tiltOut = 1 - THREE.MathUtils.smoothstep(t, dur - 0.28, dur);
+      const reloadEnv = tiltIn * tiltOut;
+
+      posX += -0.045 * reloadEnv;
+      posY += 0.03 * reloadEnv;
+      posZ += 0.035 * reloadEnv;
+      rotX += 0.22 * reloadEnv;
+      rotY += 0.18 * reloadEnv;
+      rotZ += 0.62 * reloadEnv;
+
+      const magOutStart = this.reloadIsEmpty ? 0.35 : 0.3;
+      const magOutEnd = this.reloadIsEmpty ? 0.72 : 0.64;
+      const magInStart = this.reloadIsEmpty ? 0.96 : 0.84;
+      const magInEnd = this.reloadIsEmpty ? 1.18 : 1.06;
+
+      if (t >= magOutStart && t < magOutEnd) {
+        const p = (t - magOutStart) / (magOutEnd - magOutStart);
+        magDropY = -0.22 * p * p;
+        magDropZ = 0.04 * p;
+      } else if (t >= magOutEnd && t < magInStart) {
+        magDropY = -0.26;
+        magDropZ = 0.04;
+      } else if (t >= magInStart && t < magInEnd) {
+        const p = 1 - (t - magInStart) / (magInEnd - magInStart);
+        magDropY = -0.22 * p * p;
+        magDropZ = 0.04 * p;
+      }
+
+      if (this.reloadIsEmpty && !isPistol && t >= 1.48 && t <= 1.76) {
+        // Charging handle pull-back and snap forward during empty carbine reload
+        const mid = 1.65;
+        if (t < mid) {
+          chargingPull = (t - 1.48) / (mid - 1.48);
+        } else {
+          chargingPull = 1 - (t - mid) / (1.76 - mid);
+        }
+      }
+    }
+
+    // Apply recoil to weapon pivot
+    posZ += this.recoilZ;
+    rotX += this.recoilPitch;
+    rotZ += this.recoilRoll;
+
+    this.weaponPivot.position.set(posX, posY, posZ);
+    this.weaponPivot.rotation.set(rotX, rotY, rotZ, 'YXZ');
+
+    // Animate moving weapon sub-parts (slide/bolt, lock-open, trigger, selector, charging handle, mags)
+    if (isPistol) {
+      const locked = this.slideLockedByWeapon.pistol;
+      const slideFrac = locked ? 1.0 : this.slideKick;
+      this.pistolSlide.position.z = slideFrac * this.pistolParts.slideTravel;
+      this.pistolParts.slideStopMesh.rotation.x = locked ? -0.18 : 0;
+      this.pistolParts.trigger.position.z =
+        this.pistolParts.triggerBaseZ + (this.triggerDown ? 0.0038 : 0);
+      // Pistol mag is child of tilted grip group, so -Y drops along grip axis
+      this.pistolMag.position.set(0, magDropY, 0);
+    } else {
+      const locked = this.slideLockedByWeapon.carbine;
+      const boltFrac = locked ? 1.0 : Math.max(this.slideKick, chargingPull);
+      this.carbineBolt.position.z = boltFrac * this.carbineParts.boltTravel;
+      this.carbineParts.boltCatch.rotation.z = locked ? 0.22 : 0;
+      this.carbineParts.chargingHandle.position.z = chargingPull * 0.045;
+      this.carbineParts.trigger.position.z =
+        this.carbineParts.triggerBaseZ + (this.triggerDown ? 0.0038 : 0);
+      this.carbineParts.selector.rotation.x = this.carbineFireMode === 'auto' ? -Math.PI / 2 : 0;
+      this.carbineMag.position.set(0, magDropY, magDropZ);
+    }
+  }
+
+  private updateAttachments(_dt: number, shootableMeshes: THREE.Object3D[]): void {
+    // Flashlight toggle
+    this.flashlight.visible = this.flashlightOn;
+    this.lightConeMesh.visible = this.flashlightOn;
+
+    // Laser sight raycast + beam + dot
+    if (!this.laserOn) {
+      this.laserBeamMesh.visible = false;
+      this.laserDotGroup.visible = false;
+      return;
+    }
+
+    const anchors = this.getActiveAnchors();
+    anchors.laser.getWorldPosition(this.tempOrigin);
+    this.weaponPivot.getWorldQuaternion(this.tempQuat);
+    this.tempDir.set(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
+
+    this.raycaster.set(this.tempOrigin, this.tempDir);
+    this.raycaster.near = 0.05;
+    this.raycaster.far = 65;
+
+    const hits = this.raycaster.intersectObjects(shootableMeshes, true);
+    let dist = 45;
+    let hasHit = false;
+
+    if (hits.length > 0) {
+      const h = hits[0];
+      dist = h.distance;
+      hasHit = true;
+      this.tempEnd.copy(h.point);
+      if (h.face) {
+        this.tempNormalMat.getNormalMatrix(h.object.matrixWorld);
+        this.tempNormal.copy(h.face.normal).applyMatrix3(this.tempNormalMat).normalize();
+      } else {
+        this.tempNormal.copy(this.tempDir).negate();
+      }
+    } else {
+      this.tempEnd.copy(this.tempOrigin).addScaledVector(this.tempDir, dist);
+    }
+
+    // Position & orient thin laser beam cylinder between emitter and hit point
+    this.laserBeamMesh.visible = true;
+    this.tempMid.copy(this.tempOrigin).add(this.tempEnd).multiplyScalar(0.5);
+    this.laserBeamMesh.position.copy(this.tempMid);
+    this.laserBeamMesh.scale.set(1, dist, 1);
+    this.laserBeamMesh.quaternion.setFromUnitVectors(this.tempUp, this.tempDir);
+
+    // Position glowing laser dot on surface
+    if (hasHit) {
+      this.laserDotGroup.visible = true;
+      this.laserDotGroup.position
+        .copy(this.tempEnd)
+        .addScaledVector(this.tempNormal, 0.008);
+      const dotScale = THREE.MathUtils.clamp(0.75 + dist * 0.045, 0.75, 2.4);
+      this.laserDotGroup.scale.setScalar(dotScale);
+    } else {
+      this.laserDotGroup.visible = false;
+    }
+  }
+
+  private triggerMuzzleFX(): void {
+    // Muzzle flash spike
+    this.muzzleFlashIntensity = 1.0;
+    this.muzzleFlashTimer = 0.048;
+    this.muzzleLight.intensity = this.weaponType === 'carbine' ? 42 : 30;
+    this.muzzleFlashGroup.visible = true;
+    this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
+    const flashScale = this.weaponType === 'carbine' ? 1.18 : 0.85;
+    this.muzzleFlashGroup.scale.setScalar(flashScale * (0.85 + Math.random() * 0.35));
+
+    // Spawn spinning 3D brass shell casing in world space
+    this.spawnBrassCasing();
+
+    // Emit 2-3 drifting translucent gunsmoke puffs from muzzle
+    const puffCount = this.weaponType === 'carbine' ? 3 : 2;
+    for (let i = 0; i < puffCount; i++) {
+      this.spawnSmokePuff(i);
+    }
+  }
+
+  private updateMuzzleFlash(dt: number): void {
+    if (this.muzzleFlashTimer > 0) {
+      this.muzzleFlashTimer -= dt;
+      const frac = Math.max(0, this.muzzleFlashTimer / 0.048);
+      this.muzzleLight.intensity = (this.weaponType === 'carbine' ? 42 : 30) * frac;
+      if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashGroup.visible = false;
+        this.muzzleLight.intensity = 0;
+      }
+    }
+    this.muzzleFlashIntensity = Math.max(0, this.muzzleFlashIntensity - dt * 16);
+  }
+
+  private initBrassCasingPool(): void {
+    const casingGeo = this.trackGeo(new THREE.CylinderGeometry(0.0046, 0.0048, 0.022, 8));
+    casingGeo.rotateZ(Math.PI / 2);
+    const casingMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8aa42,
+        roughness: 0.25,
+        metalness: 0.92,
+      })
+    );
+
+    for (let i = 0; i < 24; i++) {
+      const mesh = new THREE.Mesh(casingGeo, casingMat);
+      mesh.visible = false;
+      this.fxGroup.add(mesh);
+      this.casings.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        angVel: new THREE.Vector3(),
+        age: 0,
+        lifetime: 3.5,
+        active: false,
+        bounced: false,
+      });
+    }
+  }
+
+  private spawnBrassCasing(): void {
+    const c = this.casings[this.casingCursor];
+    this.casingCursor = (this.casingCursor + 1) % this.casings.length;
+
+    const anchors = this.getActiveAnchors();
+    anchors.ejection.getWorldPosition(c.mesh.position);
+    this.weaponPivot.getWorldQuaternion(this.tempQuat);
+    c.mesh.quaternion.copy(this.tempQuat);
+
+    // Eject to the right, slightly up and slightly rearward
+    const ejectLocal = new THREE.Vector3(
+      1.9 + Math.random() * 0.9,
+      1.1 + Math.random() * 0.65,
+      0.35 + Math.random() * 0.45
+    );
+    ejectLocal.applyQuaternion(this.tempQuat);
+
+    c.vel.copy(ejectLocal);
+    c.angVel.set(
+      (Math.random() - 0.5) * 34,
+      (Math.random() - 0.5) * 34,
+      (Math.random() - 0.5) * 34
+    );
+    c.age = 0;
+    c.lifetime = 3.2;
+    c.active = true;
+    c.bounced = false;
+    c.mesh.scale.setScalar(this.weaponType === 'carbine' ? 1.25 : 0.95);
+    c.mesh.visible = true;
+  }
+
+  private updateCasings(dt: number): void {
+    for (let i = 0; i < this.casings.length; i++) {
+      const c = this.casings[i];
+      if (!c.active) continue;
+
+      c.age += dt;
+      if (c.age >= c.lifetime) {
+        c.active = false;
+        c.mesh.visible = false;
+        continue;
+      }
+
+      c.vel.y -= 9.8 * dt;
+      c.mesh.position.addScaledVector(c.vel, dt);
+      c.mesh.rotation.x += c.angVel.x * dt;
+      c.mesh.rotation.y += c.angVel.y * dt;
+      c.mesh.rotation.z += c.angVel.z * dt;
+
+      if (c.mesh.position.y <= 0.012) {
+        c.mesh.position.y = 0.012;
+        if (!c.bounced) {
+          c.bounced = true;
+          c.vel.y = Math.abs(c.vel.y) * 0.34;
+          c.vel.x *= 0.45;
+          c.vel.z *= 0.45;
+          c.angVel.multiplyScalar(0.4);
+        } else {
+          c.vel.set(0, 0, 0);
+          c.angVel.multiplyScalar(0.85);
+        }
+      }
+    }
+  }
+
+  private initSmokePool(): void {
+    const smokeTex = this.createSmokeTexture();
+    for (let i = 0; i < 24; i++) {
+      const material = this.trackMat(
+        new THREE.SpriteMaterial({
+          map: smokeTex,
+          color: 0xc8cfd6,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        })
+      );
+      const sprite = new THREE.Sprite(material);
+      sprite.visible = false;
+      this.fxGroup.add(sprite);
+      this.smokePuffs.push({
+        sprite,
+        material,
+        vel: new THREE.Vector3(),
+        age: 0,
+        lifetime: 1.0,
+        startScale: 0.08,
+        endScale: 0.42,
+        maxOpacity: 0.24,
+        active: false,
+      });
+    }
+  }
+
+  private spawnSmokePuff(index: number): void {
+    const p = this.smokePuffs[this.smokeCursor];
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokePuffs.length;
+
+    const anchors = this.getActiveAnchors();
+    anchors.muzzle.getWorldPosition(p.sprite.position);
+    this.weaponPivot.getWorldQuaternion(this.tempQuat);
+    this.tempDir.set(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
+
+    p.sprite.position.addScaledVector(this.tempDir, 0.04 + index * 0.04);
+    p.vel
+      .copy(this.tempDir)
+      .multiplyScalar(0.45 + Math.random() * 0.55)
+      .add(
+        new THREE.Vector3(
+          (Math.random() - 0.5) * 0.22,
+          0.22 + Math.random() * 0.25,
+          (Math.random() - 0.5) * 0.22
+        )
+      );
+
+    p.age = 0;
+    p.lifetime = 0.75 + Math.random() * 0.45;
+    p.startScale = 0.07 + Math.random() * 0.04;
+    p.endScale = 0.36 + Math.random() * 0.22;
+    p.maxOpacity = 0.16 + Math.random() * 0.1;
+    p.material.rotation = Math.random() * Math.PI * 2;
+    p.material.opacity = p.maxOpacity;
+    p.sprite.scale.setScalar(p.startScale);
+    p.sprite.visible = true;
+    p.active = true;
+  }
+
+  private updateSmokePuffs(dt: number): void {
+    for (let i = 0; i < this.smokePuffs.length; i++) {
+      const p = this.smokePuffs[i];
+      if (!p.active) continue;
+
+      p.age += dt;
+      if (p.age >= p.lifetime) {
+        p.active = false;
+        p.sprite.visible = false;
+        continue;
+      }
+
+      const t = p.age / p.lifetime;
+      p.vel.multiplyScalar(Math.exp(-2.4 * dt));
+      p.vel.y += 0.18 * dt;
+      p.sprite.position.addScaledVector(p.vel, dt);
+
+      const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, Math.sqrt(t));
+      p.sprite.scale.setScalar(scale);
+      p.material.opacity = p.maxOpacity * (1 - t) * (1 - t);
+    }
+  }
+
+  private trackGeo<T extends THREE.BufferGeometry>(geo: T): T {
+    this.geometries.push(geo);
+    return geo;
+  }
+
+  private trackMat<T extends THREE.Material>(mat: T): T {
+    this.materials.push(mat);
+    return mat;
+  }
+
+  private trackTex<T extends THREE.Texture>(tex: T): T {
+    this.textures.push(tex);
+    return tex;
+  }
+
+  private createRadialGlowTexture(innerColor: string, outerColor: string): THREE.Texture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.25, innerColor);
+      grad.addColorStop(0.6, outerColor);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    return this.trackTex(new THREE.CanvasTexture(canvas));
+  }
+
+  private createMuzzleFlashTexture(): THREE.Texture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 128, 128);
+      const cx = 64;
+      const cy = 64;
+      // Bright core
+      const core = ctx.createRadialGradient(cx, cy, 2, cx, cy, 44);
+      core.addColorStop(0, 'rgba(255,255,255,1)');
+      core.addColorStop(0.25, 'rgba(255,235,170,0.95)');
+      core.addColorStop(0.6, 'rgba(255,155,45,0.45)');
+      core.addColorStop(1, 'rgba(255,100,0,0)');
+      ctx.fillStyle = core;
+      ctx.fillRect(0, 0, 128, 128);
+
+      // Sharp star spikes
+      ctx.save();
+      ctx.translate(cx, cy);
+      for (let i = 0; i < 6; i++) {
+        ctx.rotate(Math.PI / 3);
+        const spike = ctx.createLinearGradient(0, -60, 0, 60);
+        spike.addColorStop(0, 'rgba(255,180,60,0)');
+        spike.addColorStop(0.5, 'rgba(255,248,220,0.95)');
+        spike.addColorStop(1, 'rgba(255,180,60,0)');
+        ctx.fillStyle = spike;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 5.5, 58, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    return this.trackTex(new THREE.CanvasTexture(canvas));
+  }
+
+  private createSmokeTexture(): THREE.Texture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(230,235,240,0.85)');
+      grad.addColorStop(0.45, 'rgba(180,188,196,0.42)');
+      grad.addColorStop(1, 'rgba(140,148,156,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 64, 64);
+    }
+    return this.trackTex(new THREE.CanvasTexture(canvas));
+  }
+}
