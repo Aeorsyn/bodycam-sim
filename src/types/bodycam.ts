@@ -73,6 +73,23 @@ export interface MovementState {
   freeAimY: number;             // normalized -1..1 within deadzone
 }
 
+export type OpticType = 'iron' | 'red_dot' | 'holo' | 'scope';
+
+export const OPTIC_ORDER: readonly OpticType[] = ['iron', 'red_dot', 'holo', 'scope'];
+
+export const OPTIC_LABELS: Record<OpticType, string> = {
+  iron: 'IRON',
+  red_dot: 'RED DOT',
+  holo: 'HOLO',
+  scope: 'SCOPE 3X',
+};
+
+export interface AdsRenderState {
+  adsBlend: number;        // 0 = hip / canted point-aim, 1 = full focused ADS down optic
+  opticType: OpticType;
+  focusAdsActive: boolean;
+}
+
 export interface WeaponState {
   weaponType: 'pistol' | 'carbine';
   ammo: number;
@@ -85,6 +102,9 @@ export interface WeaponState {
   justFired: boolean;
   fireMode?: 'auto' | 'semi';
   chambered?: boolean;
+  opticType: OpticType;
+  focusAdsActive: boolean;
+  adsBlend: number;
 }
 
 export interface LevelContext {

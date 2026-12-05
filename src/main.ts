@@ -37,9 +37,10 @@ function bootstrap(): void {
     ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '')
     : String(gl.getParameter(gl.RENDERER) || '');
   const isSoftwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
-  const maxDpr = isSoftwareGL ? 0.55 : 1.5;
+  const getTargetDpr = (): number =>
+    isSoftwareGL ? 0.55 : Math.min(window.devicePixelRatio || 1, 2.0);
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+  renderer.setPixelRatio(getTargetDpr());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = !isSoftwareGL;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -60,6 +61,21 @@ function bootstrap(): void {
   // Build CQB derelict concrete warehouse & killhouse
   const level = createCQBLevel(scene);
   level.setLightingPreset(settings.lightingPreset);
+
+  // Upgrade sun shadow map to 4096x4096 on hardware GL (keep 2048 fallback / disabled on software GL)
+  if (!isSoftwareGL) {
+    const maxTexSize = renderer.capabilities.maxTextureSize || 2048;
+    const sunShadowSize = maxTexSize >= 4096 ? 4096 : 2048;
+    scene.traverse((obj) => {
+      if (obj instanceof THREE.DirectionalLight && obj.castShadow) {
+        obj.shadow.mapSize.set(sunShadowSize, sunShadowSize);
+        if (obj.shadow.map) {
+          obj.shadow.map.dispose();
+          obj.shadow.map = null;
+        }
+      }
+    });
+  }
 
   // Player chest-mounted controller & decoupled weapon rig
   const controller = new BodycamController(
@@ -111,6 +127,20 @@ function bootstrap(): void {
   );
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+  osd.setAdsCallbacks({
+    onToggleFocusAds: () => {
+      if (playerCombat.dead) return;
+      weaponRig.toggleFocusAds();
+    },
+    onCycleOptic: () => {
+      if (playerCombat.dead) return;
+      weaponRig.cycleOptic(1);
+    },
+    onSelectOptic: (optic) => {
+      if (playerCombat.dead) return;
+      weaponRig.setOptic(optic);
+    },
+  });
 
   const respawnPlayer = (): void => {
     playerCombat.health = 100;
@@ -234,13 +264,19 @@ function bootstrap(): void {
         weaponRig.triggerReload();
         break;
       case 'KeyF':
-        weaponRig.toggleFlashlight();
+        if (!e.repeat) weaponRig.toggleFlashlight();
         break;
       case 'KeyL':
-        weaponRig.toggleLaser();
+        if (!e.repeat) weaponRig.toggleLaser();
         break;
       case 'KeyB':
-        weaponRig.toggleFireMode();
+        if (!e.repeat) weaponRig.toggleFireMode();
+        break;
+      case 'KeyV':
+        if (!e.repeat) weaponRig.toggleFocusAds();
+        break;
+      case 'KeyT':
+        if (!e.repeat) weaponRig.cycleOptic(1);
         break;
       case 'Digit1':
         weaponRig.switchWeapon('pistol');
@@ -259,7 +295,7 @@ function bootstrap(): void {
     const height = Math.max(1, window.innerHeight);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    renderer.setPixelRatio(getTargetDpr());
     renderer.setSize(width, height, false);
     postProcess.resize(width, height);
   };
@@ -355,6 +391,8 @@ function bootstrap(): void {
           if (gp.flashlightPressed) weaponRig.toggleFlashlight();
           if (gp.laserPressed) weaponRig.toggleLaser();
           if (gp.fireModePressed) weaponRig.toggleFireMode();
+          if (gp.focusAdsTogglePressed) weaponRig.toggleFocusAds();
+          if (gp.opticCyclePressed) weaponRig.cycleOptic(1);
           if (gp.switchWeaponPressed) {
             const nextWeapon =
               weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
@@ -370,6 +408,7 @@ function bootstrap(): void {
     }
 
     const currentWeaponState = weaponRig.getState();
+    const preAdsState = weaponRig.getAdsRenderState();
 
     // 1. Update chest-mounted bodycam controller & free-aim deadzone
     const movement = controller.update(
@@ -379,7 +418,8 @@ function bootstrap(): void {
       settings,
       currentWeaponState.isAiming,
       pendingRecoil,
-      gp
+      gp,
+      preAdsState
     );
     pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
 
@@ -529,6 +569,7 @@ function bootstrap(): void {
               playerCombat.dead = true;
               weaponRig.setTriggerDown(false);
               weaponRig.setAiming(false);
+              weaponRig.setFocusAds(false);
               document.exitPointerLock?.();
               osd.showDeathScreen(true, respawnPlayer);
             }
@@ -561,6 +602,8 @@ function bootstrap(): void {
     audio.setPlayerHealth(playerCombat.health / 100);
     audio.update(dt, movement, settings);
 
+    const adsRenderState = weaponRig.getAdsRenderState();
+
     // 9. Render HDR scene through Bodycam Optics Post-Processing pipeline
     postProcess.render(
       scene,
@@ -569,7 +612,8 @@ function bootstrap(): void {
       elapsed,
       settings,
       movement.turnVelocityX,
-      weaponResult.state.muzzleFlashIntensity
+      weaponResult.state.muzzleFlashIntensity,
+      adsRenderState
     );
 
     // 10. Update Axon Body 4 OSD, combat indicators & bloom reticle
@@ -583,7 +627,8 @@ function bootstrap(): void {
       movement,
       audio.getAudioLevel(),
       level.targetsHitCount,
-      level.totalTargets
+      level.totalTargets,
+      adsRenderState
     );
   };
 

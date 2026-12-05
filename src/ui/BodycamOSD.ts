@@ -1,4 +1,12 @@
-import type { BodycamSettings, MovementState, WeaponState } from '../types/bodycam';
+import {
+  OPTIC_LABELS,
+  OPTIC_ORDER,
+  type AdsRenderState,
+  type BodycamSettings,
+  type MovementState,
+  type OpticType,
+  type WeaponState,
+} from '../types/bodycam';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -568,6 +576,17 @@ export class BodycamOSD {
   private readonly laserEl: HTMLSpanElement;
   private readonly targetsEl: HTMLSpanElement;
 
+  // ADS Focus & Optic quick-access HUD pill
+  private readonly adsPillEl: HTMLDivElement;
+  private readonly adsFocusBtn: HTMLButtonElement;
+  private readonly opticCycleBtn: HTMLButtonElement;
+  private readonly opticChips = new Map<OpticType, HTMLButtonElement>();
+  private onToggleFocusAdsCb: (() => void) | null = null;
+  private onCycleOpticCb: (() => void) | null = null;
+  private onSelectOpticCb: ((optic: OpticType) => void) | null = null;
+  private lastFocusAdsActive: boolean | null = null;
+  private lastOpticType: OpticType | null = null;
+
   // Overlay & drawer elements
   private readonly topLeftBtn: HTMLButtonElement;
   private readonly pauseOverlayEl: HTMLDivElement;
@@ -775,6 +794,61 @@ export class BodycamOSD {
       this.toggleSettingsDrawer();
     });
 
+    // 3b. Bottom-Right Axon-styled ADS Focus & Optic Quick-Access Pill
+    this.adsPillEl = document.createElement('div');
+    this.adsPillEl.className = 'bc-ads-pill';
+    this.adsPillEl.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.adsPillEl.addEventListener('click', (e) => e.stopPropagation());
+
+    this.adsFocusBtn = document.createElement('button');
+    this.adsFocusBtn.type = 'button';
+    this.adsFocusBtn.className = 'bc-ads-btn';
+    this.adsFocusBtn.setAttribute('aria-pressed', 'false');
+    const adsDot = document.createElement('span');
+    adsDot.className = 'bc-ads-dot';
+    this.adsFocusBtn.append(adsDot, document.createTextNode('[V] ADS FOCUS'));
+    this.adsFocusBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onToggleFocusAdsCb?.();
+    });
+
+    const opticGroup = document.createElement('div');
+    opticGroup.className = 'bc-optic-group';
+
+    this.opticCycleBtn = document.createElement('button');
+    this.opticCycleBtn.type = 'button';
+    this.opticCycleBtn.className = 'bc-optic-cycle-btn';
+    this.opticCycleBtn.textContent = `[T] ${OPTIC_LABELS.iron}`;
+    this.opticCycleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onCycleOpticCb?.();
+    });
+
+    const opticChipsWrap = document.createElement('div');
+    opticChipsWrap.className = 'bc-optic-chips';
+    const shortLabels: Record<OpticType, string> = {
+      iron: 'IRON',
+      red_dot: 'DOT',
+      holo: 'HOLO',
+      scope: '3X',
+    };
+    for (const optic of OPTIC_ORDER) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `bc-optic-chip${optic === 'iron' ? ' bc-active' : ''}`;
+      chip.textContent = shortLabels[optic];
+      chip.title = OPTIC_LABELS[optic];
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectOpticCb?.(optic);
+      });
+      this.opticChips.set(optic, chip);
+      opticChipsWrap.appendChild(chip);
+    }
+
+    opticGroup.append(this.opticCycleBtn, opticChipsWrap);
+    this.adsPillEl.append(this.adsFocusBtn, this.makeSep(), opticGroup);
+
     // 4. Start / Pause Overlay
     this.pauseOverlayEl = this.buildPauseOverlay();
 
@@ -792,11 +866,22 @@ export class BodycamOSD {
       this.topLeftBtn,
       this.pauseOverlayEl,
       this.drawerEl,
+      this.adsPillEl,
       this.deathEl,
     );
     this.container.appendChild(this.rootEl);
 
     this.syncOverlayVisibility();
+  }
+
+  public setAdsCallbacks(callbacks: {
+    onToggleFocusAds?: () => void;
+    onCycleOptic?: () => void;
+    onSelectOptic?: (optic: OpticType) => void;
+  }): void {
+    this.onToggleFocusAdsCb = callbacks.onToggleFocusAds ?? null;
+    this.onCycleOpticCb = callbacks.onCycleOptic ?? null;
+    this.onSelectOpticCb = callbacks.onSelectOptic ?? null;
   }
 
   public update(
@@ -807,6 +892,7 @@ export class BodycamOSD {
     audioLevel: number,
     targetsHit: number,
     totalTargets: number,
+    adsState?: AdsRenderState,
   ): void {
     if (this.disposed) return;
 
@@ -865,8 +951,27 @@ export class BodycamOSD {
 
     const fm = (weaponState as WeaponState & { fireMode?: string }).fireMode;
     if (fm) this.fireModeEl.textContent = fm.toUpperCase() === 'AUTO' ? 'AUTO' : 'SEMI';
-    this.aiming = weaponState.isAiming;
+
+    const adsBlend = adsState?.adsBlend ?? weaponState.adsBlend ?? 0;
+    const focusAdsActive = adsState?.focusAdsActive ?? weaponState.focusAdsActive ?? false;
+    const opticType: OpticType = adsState?.opticType ?? weaponState.opticType ?? 'iron';
+
+    this.aiming = weaponState.isAiming || adsBlend > 0.12;
     this.bloomEl.style.opacity = this.aiming || this.deathVisible ? '0' : '1';
+
+    if (focusAdsActive !== this.lastFocusAdsActive) {
+      this.lastFocusAdsActive = focusAdsActive;
+      this.adsFocusBtn.classList.toggle('bc-ads-active', focusAdsActive);
+      this.adsFocusBtn.setAttribute('aria-pressed', focusAdsActive ? 'true' : 'false');
+    }
+
+    if (opticType !== this.lastOpticType) {
+      this.lastOpticType = opticType;
+      this.opticCycleBtn.textContent = `[T] ${OPTIC_LABELS[opticType]}`;
+      this.opticChips.forEach((chip, id) => {
+        chip.classList.toggle('bc-active', id === opticType);
+      });
+    }
 
     this.lightEl.classList.toggle('bc-on', weaponState.flashlightOn);
     this.laserEl.classList.toggle('bc-laser-on', weaponState.laserOn);
@@ -1097,7 +1202,7 @@ export class BodycamOSD {
   private renderKeybinds(): void {
     if (!this.keybindsEl) return;
     this.keybindsEl.innerHTML = '';
-    const bindings: Array<[string, string]> =
+    const bindings: Array<[string, string, boolean?]> =
       this.settings.inputMode === 'ps5'
         ? [
             ['L-STICK', 'Move'],
@@ -1107,12 +1212,14 @@ export class BodycamOSD {
             ['L1 / R1', 'Lean'],
             ['R2', 'Fire'],
             ['L2', 'Point-Aim'],
+            ['D-LEFT', 'Toggle Focus ADS'],
             ['□', 'Reload'],
             ['△', 'Switch Weapon'],
             ['D-UP', 'Light'],
             ['D-RIGHT', 'Laser'],
             ['D-DOWN', 'Fire Mode'],
             ['OPTIONS', 'Optics Menu'],
+            ['SHARE', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],
           ]
         : [
             ['WASD', 'Move'],
@@ -1121,6 +1228,7 @@ export class BodycamOSD {
             ['Q / E', 'Lean'],
             ['LMB', 'Fire'],
             ['RMB', 'Point-Aim'],
+            ['V', 'Toggle Focus ADS'],
             ['R', 'Reload'],
             ['B', 'Fire Mode'],
             ['F', 'Light'],
@@ -1128,11 +1236,12 @@ export class BodycamOSD {
             ['1 / 2', 'Weapon'],
             ['TAB', 'Optics Settings'],
             ['ESC', 'Pause Feed'],
+            ['T', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],
           ];
 
-    for (const [key, label] of bindings) {
+    for (const [key, label, wide] of bindings) {
       const item = document.createElement('div');
-      item.className = 'bc-kb-item';
+      item.className = wide ? 'bc-kb-item bc-kb-wide' : 'bc-kb-item';
       const kbd = document.createElement('span');
       kbd.className = 'bc-kb-key';
       kbd.textContent = key;

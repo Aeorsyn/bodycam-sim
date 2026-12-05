@@ -52,3 +52,129 @@ body,
 #osd-root ::-webkit-scrollbar-thumb:hover {
   background: rgba(210, 225, 240, 0.48);
 }
+
+/* Axon-styled ADS Focus & Optic Quick-Access Tactical Pill (bottom-right) */
+.bc-ads-pill {
+  position: absolute;
+  bottom: 20px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  font-size: 11px;
+  letter-spacing: 0.07em;
+  color: rgba(235, 242, 246, 0.85);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  background: rgba(7, 10, 14, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 5px 8px;
+  border-radius: 3px;
+  backdrop-filter: blur(4px);
+}
+
+.bc-ads-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(232, 240, 246, 0.86);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 4px 9px;
+  border-radius: 2px;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.bc-ads-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.bc-ads-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(210, 224, 234, 0.35);
+  transition: background 0.14s ease, box-shadow 0.14s ease;
+}
+
+.bc-ads-btn.bc-ads-active {
+  background: rgba(76, 198, 255, 0.22);
+  border-color: rgba(120, 218, 255, 0.82);
+  color: #eef9ff;
+  box-shadow: 0 0 10px rgba(76, 198, 255, 0.28);
+}
+
+.bc-ads-btn.bc-ads-active .bc-ads-dot {
+  background: #5ce1ff;
+  box-shadow: 0 0 6px rgba(92, 225, 255, 0.95);
+}
+
+.bc-optic-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bc-optic-cycle-btn {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(236, 244, 250, 0.92);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  padding: 4px 8px;
+  border-radius: 2px;
+  min-width: 104px;
+  text-align: center;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.bc-optic-cycle-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.bc-optic-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.bc-optic-chip {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(206, 218, 228, 0.62);
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  padding: 4px 6px;
+  border-radius: 2px;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.bc-optic-chip:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(238, 246, 252, 0.9);
+}
+
+.bc-optic-chip.bc-active {
+  background: rgba(234, 244, 250, 0.88);
+  border-color: #ffffff;
+  color: #090d12;
+  text-shadow: none;
+}
+
+.bc-kb-item.bc-kb-wide {
+  grid-column: span 2;
+}
+

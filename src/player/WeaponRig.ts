@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import type {
-  BodycamSettings,
-  MovementState,
-  TargetHitResult,
-  WeaponState,
+import {
+  OPTIC_ORDER,
+  type AdsRenderState,
+  type BodycamSettings,
+  type MovementState,
+  type OpticType,
+  type TargetHitResult,
+  type WeaponState,
 } from '../types/bodycam';
 import {
   buildCarbine,
@@ -132,6 +135,8 @@ export class WeaponRig {
     carbine: false,
   };
   private isAiming = false;
+  private opticType: OpticType = 'iron';
+  private focusAdsActive = false;
   private flashlightOn = true;
   private laserOn = true;
   private triggerDown = false;
@@ -167,6 +172,7 @@ export class WeaponRig {
 
   // Smooth rig pose & recoil springs
   private aimBlend = 0;
+  private adsBlend = 0;
   private sprintBlend = 0;
   private smoothFreeYaw = 0;
   private smoothFreePitch = 0;
@@ -342,6 +348,7 @@ export class WeaponRig {
     this.initSmokePool();
 
     this.applyActiveWeaponVisibility();
+    this.applyActiveOpticVisibility();
   }
 
   public triggerFire(): void {
@@ -359,13 +366,53 @@ export class WeaponRig {
     this.isAiming = aiming;
   }
 
+  public toggleFocusAds(): boolean {
+    this.focusAdsActive = !this.focusAdsActive;
+    return this.focusAdsActive;
+  }
+
+  public setFocusAds(active: boolean): void {
+    this.focusAdsActive = active;
+  }
+
+  public cycleOptic(dir: 1 | -1 = 1): OpticType {
+    const idx = OPTIC_ORDER.indexOf(this.opticType);
+    const nextIdx = (idx + dir + OPTIC_ORDER.length) % OPTIC_ORDER.length;
+    this.opticType = OPTIC_ORDER[nextIdx];
+    this.applyActiveOpticVisibility();
+    return this.opticType;
+  }
+
+  public setOptic(optic: OpticType): void {
+    this.opticType = optic;
+    this.applyActiveOpticVisibility();
+  }
+
+  public getOptic(): OpticType {
+    return this.opticType;
+  }
+
+  public isFocusAdsActive(): boolean {
+    return this.focusAdsActive;
+  }
+
+  public getAdsRenderState(): AdsRenderState {
+    return {
+      adsBlend: this.adsBlend,
+      opticType: this.opticType,
+      focusAdsActive: this.focusAdsActive,
+    };
+  }
+
   public toggleFireMode(): void {
     if (this.weaponType !== 'carbine') return;
     this.carbineFireMode = this.carbineFireMode === 'auto' ? 'semi' : 'auto';
   }
 
   public getBloomRadians(): number {
-    const baseSpread = this.weaponType === 'pistol' ? 0.0035 : 0.0022;
+    const baseSpread =
+      (this.weaponType === 'pistol' ? 0.0035 : 0.0022) *
+      THREE.MathUtils.lerp(1.0, 0.22, this.adsBlend);
     return baseSpread + this.stanceBloom + this.dynamicBloom;
   }
 
@@ -395,6 +442,9 @@ export class WeaponRig {
     this.holsterProgress = 0;
     this.equipBlend = 1;
 
+    this.focusAdsActive = false;
+    this.adsBlend = 0;
+
     this.triggerDown = false;
     this.queuedSingleShot = false;
     this.fireCooldown = 0;
@@ -417,7 +467,9 @@ export class WeaponRig {
     this.recoilRollVel = 0;
     this.slideKick = 0;
 
+    this.plateCarrierGroup.visible = true;
     this.applyActiveWeaponVisibility();
+    this.applyActiveOpticVisibility();
   }
 
   public triggerReload(): void {
@@ -492,6 +544,9 @@ export class WeaponRig {
       justFired: this.justFired,
       fireMode: this.getActiveFireMode(),
       chambered: this.chamberedByWeapon[this.weaponType],
+      opticType: this.opticType,
+      focusAdsActive: this.focusAdsActive,
+      adsBlend: this.adsBlend,
     };
   }
 
@@ -677,8 +732,10 @@ export class WeaponRig {
 
   private applyActiveWeaponVisibility(): void {
     const isPistol = this.weaponType === 'pistol';
-    this.pistolGroup.visible = isPistol;
-    this.carbineGroup.visible = !isPistol;
+    const hideForScope = this.isScopeMeshHidden();
+    this.pistolGroup.visible = !hideForScope && isPistol;
+    this.carbineGroup.visible = !hideForScope && !isPistol;
+    this.plateCarrierGroup.visible = !hideForScope;
 
     const anchors = this.getActiveAnchors();
     this.flashlight.position.copy(anchors.light.position);
@@ -688,6 +745,18 @@ export class WeaponRig {
     this.muzzleLight.position.copy(anchors.muzzle.position);
     this.muzzleFlashGroup.position.copy(anchors.muzzle.position);
     this.muzzleFlashGroup.position.z -= 0.03;
+  }
+
+  private applyActiveOpticVisibility(): void {
+    for (const key of OPTIC_ORDER) {
+      const visible = key === this.opticType;
+      this.pistolParts.optics[key].visible = visible;
+      this.carbineParts.optics[key].visible = visible;
+    }
+  }
+
+  private isScopeMeshHidden(): boolean {
+    return this.opticType === 'scope' && this.adsBlend > 0.72;
   }
 
   private updateWallProximity(dt: number, shootableMeshes: THREE.Object3D[]): void {
@@ -724,7 +793,8 @@ export class WeaponRig {
     // Stance & locomotion bloom target
     const moveRatio = THREE.MathUtils.clamp(movement.speed / 2.6, 0, 1.4);
     let targetStance = 0.004 + moveRatio * 0.014 + this.sprintBlend * 0.032;
-    targetStance *= THREE.MathUtils.lerp(1.0, 0.35, this.aimBlend);
+    const cantAimScale = THREE.MathUtils.lerp(1.0, 0.35, this.aimBlend);
+    targetStance *= THREE.MathUtils.lerp(cantAimScale, 0.12, this.adsBlend);
     if (movement.isCrouching) {
       targetStance *= 0.68;
     }
@@ -732,7 +802,7 @@ export class WeaponRig {
     this.stanceBloom += (targetStance - this.stanceBloom) * (1 - Math.exp(-11 * dt));
 
     // Smooth dynamic bloom recovery
-    const recoveryRate = this.isAiming ? 7.5 : 5.5;
+    const recoveryRate = this.adsBlend > 0.5 ? 9.5 : this.isAiming ? 7.5 : 5.5;
     this.dynamicBloom *= Math.exp(-recoveryRate * dt);
     this.dynamicBloom = Math.max(0, this.dynamicBloom - 0.006 * dt);
   }
@@ -779,17 +849,20 @@ export class WeaponRig {
 
     shots.push({ origin, direction, weaponType: weapon });
 
-    // Grow bloom per shot
-    const aimBloomScale = this.isAiming ? 0.65 : 1.0;
+    // Grow bloom per shot (tightened further under focused ADS)
+    const baseAimBloomScale = this.isAiming ? 0.65 : 1.0;
+    const aimBloomScale = THREE.MathUtils.lerp(baseAimBloomScale, 0.38, this.adsBlend);
     const crouchBloomScale = movement.isCrouching ? 0.78 : 1.0;
     const bloomStep = (weapon === 'pistol' ? 0.0085 : 0.0055) * aimBloomScale * crouchBloomScale;
     const maxDynamicBloom = weapon === 'pistol' ? 0.065 : 0.075;
     this.dynamicBloom = Math.min(maxDynamicBloom, this.dynamicBloom + bloomStep);
 
     // Pitch-dominant recoil climb with deterministic drift + organic randomness
-    const aimScale = this.isAiming ? 0.72 : 1.0;
+    const baseAimScale = this.isAiming ? 0.72 : 1.0;
+    const aimScale = THREE.MathUtils.lerp(baseAimScale, 0.52, this.adsBlend);
     const crouchScale = movement.isCrouching ? 0.78 : 1.0;
     const stanceScale = aimScale * crouchScale;
+    const visualAdsScale = THREE.MathUtils.lerp(1.0, 0.62, this.adsBlend);
     const burstIndex = this.burstShotCount;
     this.burstShotCount += 1;
     this.timeSinceLastShot = 0;
@@ -801,9 +874,9 @@ export class WeaponRig {
       recoilKick.yaw += (drift + (Math.random() - 0.5) * 0.007) * stanceScale;
       recoilKick.roll += (Math.random() - 0.5) * 0.028 * stanceScale;
 
-      this.recoilZVel += 1.45 * stanceScale;
-      this.recoilPitchVel += 4.2 * stanceScale;
-      this.recoilRollVel += (Math.random() - 0.5) * 4.8 * stanceScale;
+      this.recoilZVel += 1.45 * stanceScale * visualAdsScale;
+      this.recoilPitchVel += 4.2 * stanceScale * visualAdsScale;
+      this.recoilRollVel += (Math.random() - 0.5) * 4.8 * stanceScale * visualAdsScale;
     } else {
       const drift = CARBINE_YAW_PATTERN[burstIndex % CARBINE_YAW_PATTERN.length];
       const climbBoost = 1 + Math.min(burstIndex, 4) * 0.05;
@@ -811,9 +884,9 @@ export class WeaponRig {
       recoilKick.yaw += (drift + (Math.random() - 0.5) * 0.0065) * stanceScale;
       recoilKick.roll += (drift * 3.2 + (Math.random() - 0.5) * 0.026) * stanceScale;
 
-      this.recoilZVel += 1.25 * stanceScale;
-      this.recoilPitchVel += 3.1 * stanceScale;
-      this.recoilRollVel += (Math.random() - 0.5) * 4.2 * stanceScale;
+      this.recoilZVel += 1.25 * stanceScale * visualAdsScale;
+      this.recoilPitchVel += 3.1 * stanceScale * visualAdsScale;
+      this.recoilRollVel += (Math.random() - 0.5) * 4.2 * stanceScale * visualAdsScale;
     }
 
     this.slideKick = 1.0;
@@ -843,7 +916,7 @@ export class WeaponRig {
       this.equipBlend = Math.min(1, this.equipBlend + dt / DRAW_DURATION);
     }
 
-    // Blends
+    // Blends: RMB canted point-aim (aimBlend), focused ADS down optic (adsBlend), and sprint
     const aimingActive =
       this.isAiming &&
       !this.isReloading &&
@@ -851,10 +924,24 @@ export class WeaponRig {
       !movement.isSprinting &&
       this.wallProximity < 0.7;
     this.aimBlend += ((aimingActive ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-13 * dt));
+
+    const focusActive =
+      this.focusAdsActive &&
+      !movement.isSprinting &&
+      !this.isReloading &&
+      !this.isHolstering &&
+      this.wallProximity < 0.7;
+    this.adsBlend += ((focusActive ? 1 : 0) - this.adsBlend) * (1 - Math.exp(-14 * dt));
+    if (this.adsBlend < 0.0005 && !focusActive) {
+      this.adsBlend = 0;
+    } else if (this.adsBlend > 0.9995 && focusActive) {
+      this.adsBlend = 1;
+    }
+
     this.sprintBlend += ((movement.isSprinting ? 1 : 0) - this.sprintBlend) * (1 - Math.exp(-8.5 * dt));
 
     // Weapon inertia following free-aim angles
-    const followRate = aimingActive ? 26 : 20;
+    const followRate = aimingActive || focusActive ? 26 : 20;
     const followAlpha = 1 - Math.exp(-followRate * dt);
     this.smoothFreeYaw += (freeAimAngles.yaw - this.smoothFreeYaw) * followAlpha;
     this.smoothFreePitch += (freeAimAngles.pitch - this.smoothFreePitch) * followAlpha;
@@ -896,6 +983,23 @@ export class WeaponRig {
     let rotY = 0;
     let rotZ = THREE.MathUtils.lerp(0.05, aimCantRoll, this.aimBlend);
 
+    // Focused ADS down active optic: blend directly into eye-line adsOffsets with zero cant roll
+    if (this.adsBlend > 0.0005) {
+      const adsOffset = isPistol
+        ? this.pistolParts.adsOffsets[this.opticType]
+        : this.carbineParts.adsOffsets[this.opticType];
+      posX = THREE.MathUtils.lerp(posX, adsOffset.x, this.adsBlend);
+      posY = THREE.MathUtils.lerp(posY, adsOffset.y, this.adsBlend);
+      posZ = THREE.MathUtils.lerp(posZ, adsOffset.z, this.adsBlend);
+      rotZ = THREE.MathUtils.lerp(rotZ, 0, this.adsBlend);
+    }
+
+    // For magnified scope, hide weapon & carrier mesh once ocular approaches eye so post-process lens takes over cleanly
+    const hideForScope = this.isScopeMeshHidden();
+    this.pistolGroup.visible = !hideForScope && isPistol;
+    this.carbineGroup.visible = !hideForScope && !isPistol;
+    this.plateCarrierGroup.visible = !hideForScope;
+
     // Holster / draw drop & tilt
     const switchDrop = this.isHolstering
       ? this.holsterProgress * this.holsterProgress
@@ -905,15 +1009,18 @@ export class WeaponRig {
     rotX -= switchDrop * 0.62;
     rotZ += switchDrop * 0.18;
 
-    // Decoupled free-aim pivot (slight positional shift + crisp angular rotation)
-    posX += -this.smoothFreeYaw * 0.11 + this.swayLagX;
-    posY += this.smoothFreePitch * 0.075 + this.swayLagY;
-    rotY += this.smoothFreeYaw;
-    rotX += this.smoothFreePitch;
+    // Decoupled free-aim pivot (damped to dead-center during focused ADS so optic aligns with camera axis)
+    const freeAimScale = 1 - this.adsBlend;
+    const lagScale = THREE.MathUtils.lerp(1.0, 0.18, this.adsBlend);
+    posX += -this.smoothFreeYaw * 0.11 * freeAimScale + this.swayLagX * lagScale;
+    posY += this.smoothFreePitch * 0.075 * freeAimScale + this.swayLagY * lagScale;
+    rotY += this.smoothFreeYaw * freeAimScale;
+    rotX += this.smoothFreePitch * freeAimScale;
 
-    // Breathing & locomotion figure-8 weapon sway
+    // Breathing & locomotion figure-8 weapon sway (heavily stabilized under focused ADS)
     const shake = Math.max(0.25, settings.cameraShakeScale);
-    const swayDamp = THREE.MathUtils.lerp(1.0, 0.42, this.aimBlend);
+    const cantSwayDamp = THREE.MathUtils.lerp(1.0, 0.42, this.aimBlend);
+    const swayDamp = THREE.MathUtils.lerp(cantSwayDamp, 0.14, this.adsBlend);
     const breathSwayX = Math.sin(movement.breathPhase * 0.5) * 0.004 * shake * swayDamp;
     const breathSwayY = Math.sin(movement.breathPhase) * 0.005 * shake * swayDamp;
 
@@ -942,9 +1049,10 @@ export class WeaponRig {
       rotZ += 0.46 * sp;
     }
 
-    // Tactical lean canting
-    rotZ += -movement.leanAmount * 0.16;
-    posX += movement.leanAmount * 0.018;
+    // Tactical lean canting (softened slightly under focused ADS to keep sight picture centered)
+    const leanScale = THREE.MathUtils.lerp(1.0, 0.35, this.adsBlend);
+    rotZ += -movement.leanAmount * 0.16 * leanScale;
+    posX += movement.leanAmount * 0.018 * leanScale;
 
     // Wall-proximity weapon pullback & high-ready/side tilt so barrel never clips walls
     if (this.wallProximity > 0.001) {
@@ -1036,9 +1144,9 @@ export class WeaponRig {
   }
 
   private updateAttachments(_dt: number, shootableMeshes: THREE.Object3D[]): void {
-    // Flashlight toggle
+    // Flashlight toggle (hide volumetric cone mesh while zoomed in scope overlay)
     this.flashlight.visible = this.flashlightOn;
-    this.lightConeMesh.visible = this.flashlightOn;
+    this.lightConeMesh.visible = this.flashlightOn && !this.isScopeMeshHidden();
 
     // Laser sight raycast + beam + dot
     if (!this.laserOn) {

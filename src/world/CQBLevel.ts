@@ -36,45 +36,122 @@ function createTiledBox(w: number, h: number, d: number, tileSize = 2.6): THREE.
   return geo;
 }
 
-/** Procedural radial bullet hole decal texture (dark charred center + chipped rim) */
+/** Procedural 256x256 radial bullet hole decal texture (chipped crater + powder scorch + radial cracks) */
 function createBulletHoleTexture(): THREE.CanvasTexture {
-  const size = 64;
+  const size = 256;
   const c = document.createElement('canvas');
   c.width = size;
   c.height = size;
   const ctx = c.getContext('2d')!;
 
-  const cx = size / 2;
-  const cy = size / 2;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
 
-  // Outer dusty concrete chip ring
-  const outer = ctx.createRadialGradient(cx, cy, 4, cx, cy, 28);
-  outer.addColorStop(0, 'rgba(10, 10, 10, 0.96)');
-  outer.addColorStop(0.35, 'rgba(26, 26, 24, 0.88)');
-  outer.addColorStop(0.58, 'rgba(115, 112, 105, 0.48)');
-  outer.addColorStop(1, 'rgba(90, 88, 84, 0)');
-  ctx.fillStyle = outer;
+  // Deterministic PRNG for consistent crisp crater detail
+  let s = 0x7b31a5;
+  const rnd = (): number => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  // 1. Outer dusty concrete powder / spall halo
+  const dust = ctx.createRadialGradient(cx, cy, 18, cx, cy, 118);
+  dust.addColorStop(0, 'rgba(14, 14, 14, 0.96)');
+  dust.addColorStop(0.28, 'rgba(32, 31, 29, 0.88)');
+  dust.addColorStop(0.46, 'rgba(138, 134, 126, 0.62)');
+  dust.addColorStop(0.68, 'rgba(105, 102, 96, 0.24)');
+  dust.addColorStop(1, 'rgba(80, 78, 74, 0)');
+  ctx.fillStyle = dust;
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle star cracks
-  ctx.strokeStyle = 'rgba(18, 18, 18, 0.65)';
-  ctx.lineWidth = 1.4;
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.3;
+  // 2. Irregular chipped concrete spall ring (jagged polygon)
+  const spallPts = 22;
+  ctx.beginPath();
+  for (let i = 0; i < spallPts; i++) {
+    const a = (i / spallPts) * Math.PI * 2;
+    const r = 42 + (rnd() - 0.5) * 26;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  const spallGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, 58);
+  spallGrad.addColorStop(0, 'rgba(24, 24, 22, 0.92)');
+  spallGrad.addColorStop(0.55, 'rgba(98, 95, 88, 0.78)');
+  spallGrad.addColorStop(0.88, 'rgba(162, 158, 148, 0.56)');
+  spallGrad.addColorStop(1, 'rgba(120, 118, 112, 0.15)');
+  ctx.fillStyle = spallGrad;
+  ctx.fill();
+
+  // 3. Dark gunpowder scorch smudge slightly off-center
+  const scorch = ctx.createRadialGradient(cx, cy, 8, cx, cy, 48);
+  scorch.addColorStop(0, 'rgba(8, 8, 9, 0.96)');
+  scorch.addColorStop(0.5, 'rgba(18, 18, 19, 0.78)');
+  scorch.addColorStop(1, 'rgba(18, 18, 19, 0)');
+  ctx.fillStyle = scorch;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 4. Branched hairline radial cracks
+  for (let i = 0; i < 9; i++) {
+    let ang = (i / 9) * Math.PI * 2 + (rnd() - 0.5) * 0.42;
+    let x = cx + Math.cos(ang) * 22;
+    let y = cy + Math.sin(ang) * 22;
+    const segs = 4 + ((rnd() * 4) | 0);
+    ctx.strokeStyle = `rgba(14, 14, 14, ${(0.55 + rnd() * 0.35).toFixed(2)})`;
+    ctx.lineWidth = 1.4 + rnd() * 1.4;
     ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(a) * 5, cy + Math.sin(a) * 5);
-    ctx.lineTo(cx + Math.cos(a) * 20, cy + Math.sin(a) * 20);
+    ctx.moveTo(x, y);
+    for (let k = 0; k < segs; k++) {
+      ang += (rnd() - 0.5) * 0.55;
+      const step = 10 + rnd() * 14;
+      x += Math.cos(ang) * step;
+      y += Math.sin(ang) * step;
+      ctx.lineTo(x, y);
+      if (k === 1 && rnd() > 0.45) {
+        const bAng = ang + (rnd() > 0.5 ? 0.55 : -0.55);
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(bAng) * (12 + rnd() * 14), y + Math.sin(bAng) * (12 + rnd() * 14));
+        ctx.moveTo(x, y);
+      }
+    }
     ctx.stroke();
   }
 
-  // Deep black entry hole
-  ctx.fillStyle = '#080808';
+  // 5. Fine concrete chip flecks around rim
+  for (let i = 0; i < 65; i++) {
+    const a = rnd() * Math.PI * 2;
+    const dist = 26 + rnd() * 68;
+    const px = cx + Math.cos(a) * dist;
+    const py = cy + Math.sin(a) * dist;
+    const sz = 1.2 + rnd() * 2.8;
+    ctx.fillStyle =
+      rnd() > 0.45
+        ? `rgba(175, 170, 160, ${(0.22 + rnd() * 0.38).toFixed(2)})`
+        : `rgba(20, 20, 18, ${(0.35 + rnd() * 0.4).toFixed(2)})`;
+    ctx.fillRect(px, py, sz, sz);
+  }
+
+  // 6. Deep black jagged entry core
+  ctx.fillStyle = '#060606';
   ctx.beginPath();
-  ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const r = 22 + (rnd() - 0.5) * 7;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
   ctx.fill();
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -283,10 +360,28 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
 
   // Overhead exposed steel I-beam roof girders spanning X across Central Bay
   for (const gz of [4.2, -1.5, -7.2, -11.8]) {
-    addBox(17.2, 0.28, 0.24, -1.0, CEIL_H - 0.14, gz, mats.darkSteel, {
+    // Central steel web
+    addBox(17.2, 0.28, 0.10, -1.0, CEIL_H - 0.14, gz, mats.darkSteel, {
+      tileSize: 1.8,
       collide: false,
       shootable: true,
       castShadow: true,
+      receiveShadow: true,
+    });
+    // Lower flange plate
+    addBox(17.2, 0.035, 0.30, -1.0, CEIL_H - 0.27, gz, mats.darkSteel, {
+      tileSize: 1.8,
+      collide: false,
+      shootable: false,
+      castShadow: true,
+      receiveShadow: true,
+    });
+    // Upper ceiling flange plate
+    addBox(17.2, 0.035, 0.30, -1.0, CEIL_H - 0.02, gz, mats.darkSteel, {
+      tileSize: 1.8,
+      collide: false,
+      shootable: false,
+      castShadow: false,
       receiveShadow: true,
     });
   }
@@ -571,6 +666,147 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
   addBox(1.4, 1.15, 1.2, -14.2, 0.575, 1.2, mats.woodCrate, { tileSize: 1.1, tag: 'crate' });
   addBox(1.2, 0.95, 1.3, -13.8, 0.475, -6.2, mats.woodCrate, { tileSize: 1.1, tag: 'crate' });
   addBox(1.0, 0.85, 1.0, -14.0, 1.375, -6.1, mats.woodCrate, { tileSize: 0.95, tag: 'crate' });
+
+  // ==========================================================================
+  // 6B. ARCHITECTURAL MICRO-DETAIL (NON-COLLIDING CLOSE-UP VISUAL RICHNESS)
+  // ==========================================================================
+  const addTrim = (
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    material: THREE.Material = mats.darkSteel,
+    castShadow = false
+  ): THREE.Mesh =>
+    addBox(w, h, d, x, y, z, material, {
+      tileSize: 1.2,
+      collide: false,
+      shootable: false,
+      castShadow,
+      receiveShadow: true,
+    });
+
+  // 1. Column steel floor baseplates, hex anchor bolts & ceiling capital collars
+  const boltGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.045, 6);
+  for (const [cx, cz] of columnPositions) {
+    // Floor steel flange plate
+    addTrim(0.86, 0.04, 0.86, cx, 0.02, cz, mats.darkSteel, true);
+    // 4 corner anchor bolts
+    for (const bx of [-0.37, 0.37]) {
+      for (const bz of [-0.37, 0.37]) {
+        const bolt = new THREE.Mesh(boltGeo, mats.darkSteel);
+        bolt.position.set(cx + bx, 0.052, cz + bz);
+        bolt.receiveShadow = true;
+        group.add(bolt);
+      }
+    }
+    // Ceiling structural collar
+    addTrim(0.80, 0.14, 0.80, cx, CEIL_H - 0.07, cz, mats.darkSteel, false);
+  }
+
+  // 2. Wall baseboards / steel kickplates (flush against walls, clear of all doorways)
+  const baseH = 0.13;
+  const baseY = baseH * 0.5;
+  // Entry corridor inner west & east baseboards
+  addTrim(0.03, baseH, 7.2, -3.055, baseY, 10.25);
+  addTrim(0.03, baseH, 7.2, 3.055, baseY, 10.25);
+  // Corridor south interior baseboard
+  addTrim(6.1, baseH, 0.03, 0, baseY, 13.805);
+  // North exterior interior baseboard across Central Bay
+  addTrim(16.8, baseH, 0.03, -1.0, baseY, -13.805);
+  // East partition west-facing baseboards (between doorways)
+  addTrim(0.03, baseH, 9.8, 7.355, baseY, 8.95);
+  addTrim(0.03, baseH, 4.9, 7.355, baseY, -0.5);
+  addTrim(0.03, baseH, 2.9, 7.355, baseY, -4.5);
+  addTrim(0.03, baseH, 5.8, 7.355, baseY, -11.0);
+
+  // 3. Metal wall electrical conduits, mounting straps & junction boxes
+  const addConduitRunZ = (x: number, z1: number, z2: number, y: number, sideDir: number): void => {
+    const len = Math.abs(z2 - z1);
+    const zMid = (z1 + z2) * 0.5;
+    addTrim(0.032, 0.032, len, x, y, zMid);
+    // Junction box near midpoint + vertical drop pipe
+    addTrim(0.07, 0.20, 0.14, x + sideDir * 0.015, y, zMid, mats.darkSteel, true);
+    addTrim(0.028, CEIL_H - y, 0.028, x, y + (CEIL_H - y) * 0.5, zMid);
+    // Mounting straps every ~1.8m
+    const straps = Math.max(2, Math.floor(len / 1.8));
+    for (let i = 0; i <= straps; i++) {
+      const sz = z1 + ((z2 - z1) * i) / straps;
+      addTrim(0.042, 0.055, 0.03, x, y, sz);
+    }
+  };
+  const addConduitRunX = (x1: number, x2: number, z: number, y: number, sideDir: number): void => {
+    const len = Math.abs(x2 - x1);
+    const xMid = (x1 + x2) * 0.5;
+    addTrim(len, 0.032, 0.032, xMid, y, z);
+    addTrim(0.14, 0.20, 0.07, xMid, y, z + sideDir * 0.015, mats.darkSteel, true);
+    addTrim(0.028, CEIL_H - y, 0.028, xMid, y + (CEIL_H - y) * 0.5, z);
+    const straps = Math.max(2, Math.floor(len / 2.2));
+    for (let i = 0; i <= straps; i++) {
+      const sx = x1 + ((x2 - x1) * i) / straps;
+      addTrim(0.03, 0.055, 0.042, sx, y, z);
+    }
+  };
+
+  // Corridor electrical conduits
+  addConduitRunZ(-3.045, 7.0, 13.4, 2.35, 1);
+  addConduitRunZ(3.045, 7.0, 13.4, 2.35, -1);
+  // Central Bay North wall conduit below clerestory windows
+  addConduitRunX(-8.6, 6.8, -13.79, 1.92, 1);
+  // East partition wall conduit (Central Bay side)
+  addConduitRunZ(7.345, -13.2, -8.3, 2.45, -1);
+  addConduitRunZ(7.345, 4.3, 12.6, 2.45, -1);
+
+  // 4. Floor drain grates (recessed dark pit + slotted steel grate bars, flush with floor)
+  const drainPitMat = new THREE.MeshStandardMaterial({
+    color: 0x0b0c0d,
+    roughness: 0.95,
+    metalness: 0.1,
+  });
+  const drainCoords: Array<[number, number]> = [
+    [0.0, 10.6],
+    [-0.8, 0.2],
+    [1.2, -8.8],
+    [-13.5, 4.2],
+  ];
+  for (const [dx, dz] of drainCoords) {
+    // Outer steel frame
+    addTrim(0.56, 0.012, 0.56, dx, 0.004, dz, mats.darkSteel, false);
+    // Inner dark pit recess
+    addTrim(0.46, 0.014, 0.46, dx, 0.005, dz, drainPitMat, false);
+    // Slotted grate bars
+    for (let b = -3; b <= 3; b++) {
+      addTrim(0.46, 0.016, 0.024, dx, 0.006, dz + b * 0.062, mats.darkSteel, false);
+    }
+  }
+
+  // 5. Doorway expansion-joint steel threshold strips (flush on floor)
+  addTrim(2.24, 0.010, 0.28, 0, 0.004, 6.5); // Corridor breach doorway
+  addTrim(0.28, 0.010, 2.04, 7.5, 0.004, 3.0); // East south doorway
+  addTrim(0.28, 0.010, 2.04, 7.5, 0.004, -7.0); // East north doorway
+  addTrim(0.28, 0.010, 2.44, -9.5, 0.004, 2.5); // West south passage
+  addTrim(0.28, 0.010, 2.44, -9.5, 0.004, -8.0); // West north passage
+
+  // 6. Steel corner reinforcement brackets on key wooden cover crates
+  const bracketedCrates: Array<[number, number, number, number, number, number]> = [
+    [0.95, 0.85, 0.95, 2.35, 0.425, 8.2],
+    [1.35, 1.05, 1.15, -2.0, 0.525, 2.1],
+    [1.4, 0.95, 1.0, 1.8, 0.475, -1.6],
+    [1.5, 1.2, 1.2, -3.2, 0.6, -8.6],
+    [1.3, 1.05, 1.3, 4.9, 0.525, -9.2],
+  ];
+  for (const [w, h, d, cx, cy, cz] of bracketedCrates) {
+    const hw = w * 0.5 + 0.006;
+    const hd = d * 0.5 + 0.006;
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        // Vertical corner steel angle post
+        addTrim(0.055, h + 0.01, 0.055, cx + sx * (hw - 0.022), cy, cz + sz * (hd - 0.022));
+      }
+    }
+  }
 
   // ==========================================================================
   // 7. LIGHTING, FLICKERING FLUORESCENTS, VOLUMETRIC SUNBEAMS & DUST MOTES

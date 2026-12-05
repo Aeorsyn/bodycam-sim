@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { BodycamSettings, ColliderBox, MovementState } from '../types/bodycam';
+import type {
+  AdsRenderState,
+  BodycamSettings,
+  ColliderBox,
+  MovementState,
+  OpticType,
+} from '../types/bodycam';
 import type { GamepadSnapshot } from './GamepadInput';
 
 const STANDING_CAMERA_HEIGHT = 1.46;
@@ -17,6 +23,15 @@ const AIM_SPEED = 1.55;
 
 const BASE_FOV = 106;
 const AIM_FOV = 96;
+
+const OPTIC_ADS_FOV: Record<OpticType, number> = {
+  iron: 78,
+  red_dot: 74,
+  holo: 72,
+  scope: 34,
+};
+
+const BASE_HALF_FOV_TAN = Math.tan(THREE.MathUtils.degToRad(BASE_FOV * 0.5));
 
 const MAX_PITCH = THREE.MathUtils.degToRad(72);
 const LEAN_MAX_OFFSET = 0.34;
@@ -240,11 +255,17 @@ export class BodycamController {
     settings: BodycamSettings,
     isAiming: boolean,
     recoilKick: { pitch: number; yaw: number; roll: number },
-    gamepad?: GamepadSnapshot | null
+    gamepad?: GamepadSnapshot | null,
+    adsState?: AdsRenderState
   ): MovementState {
     const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
     const controlActive = this.isActive();
     const usePs5 = settings.inputMode === 'ps5' && !!gamepad?.connected;
+
+    const adsBlend = THREE.MathUtils.clamp(adsState?.adsBlend ?? 0, 0, 1);
+    const opticType: OpticType = adsState?.opticType ?? 'iron';
+    const focusAdsActive = Boolean(adsState?.focusAdsActive);
+    const isAnyAim = isAiming || focusAdsActive || adsBlend > 0.15;
 
     // 1. Apply incoming recoil impulse to camera recoil spring
     if (recoilKick.pitch !== 0 || recoilKick.yaw !== 0 || recoilKick.roll !== 0) {
@@ -277,7 +298,10 @@ export class BodycamController {
     const prevBodyYaw = this.bodyYaw;
     const prevBodyPitch = this.bodyPitch;
 
-    const sens = MOUSE_RAD_PER_PX * settings.mouseSensitivity * (isAiming ? 0.78 : 1.0);
+    // Scale look sensitivity smoothly with FOV ratio tan(fov/2)/tan(BASE_FOV/2) during focused ADS
+    const fovSensScale = Math.tan(THREE.MathUtils.degToRad(this.currentFov * 0.5)) / BASE_HALF_FOV_TAN;
+    const mouseAimScale = THREE.MathUtils.lerp(isAiming ? 0.78 : 1.0, fovSensScale, adsBlend);
+    const sens = MOUSE_RAD_PER_PX * settings.mouseSensitivity * mouseAimScale;
     let dx = this.pendingMouseX * sens;
     let dy = this.pendingMouseY * sens;
     this.pendingMouseX = 0;
@@ -285,7 +309,10 @@ export class BodycamController {
 
     // PS5 DualSense Right Stick look feeds directly into free-aim deadzone + torso turn
     if (controlActive && usePs5 && gamepad) {
-      const stickAimScale = (isAiming ? 1.55 : 2.65) * settings.mouseSensitivity;
+      const baseStickScale = isAiming ? 1.55 : 2.65;
+      const stickAimScale =
+        THREE.MathUtils.lerp(baseStickScale, 2.65 * fovSensScale, adsBlend) *
+        settings.mouseSensitivity;
       dx += gamepad.lookX * stickAimScale * dt;
       dy += gamepad.lookY * (stickAimScale * 0.78) * dt;
       if (gamepad.crouchPressed) {
@@ -294,7 +321,9 @@ export class BodycamController {
     }
 
     const baseDeadzoneRad = THREE.MathUtils.degToRad(Math.max(0, settings.freeAimDeadzone));
-    const deadzoneRad = isAiming ? baseDeadzoneRad * 0.45 : baseDeadzoneRad;
+    const unfocusedDeadzoneRad = isAiming ? baseDeadzoneRad * 0.45 : baseDeadzoneRad;
+    // Shrink free-aim deadzone smoothly toward 0 as adsBlend -> 1 so shots track optic reticle
+    const deadzoneRad = unfocusedDeadzoneRad * (1 - adsBlend);
     const vertScale = 1.15; // Slightly tighter vertical cone feels natural on a chest mount
 
     if (deadzoneRad > 0.001) {
@@ -315,7 +344,7 @@ export class BodycamController {
       }
 
       // Gentle rubber-band pull so torso naturally squares up toward aim direction
-      const pullRate = isAiming ? 3.2 : 1.45;
+      const pullRate = THREE.MathUtils.lerp(isAiming ? 3.2 : 1.45, 14.0, adsBlend);
       const pullFactor = 1 - Math.exp(-pullRate * dt);
       const yawPull = this.freeAimYaw * pullFactor;
       const pitchPull = this.freeAimPitch * pullFactor;
@@ -366,7 +395,7 @@ export class BodycamController {
     const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
 
     // Cancel toggle-crouch if player initiates sprint
-    if (shiftHeld && forwardInput > 0.45 && !isAiming) {
+    if (shiftHeld && forwardInput > 0.45 && !isAnyAim) {
       this.crouchToggled = false;
     }
 
@@ -380,22 +409,25 @@ export class BodycamController {
 
     // Optional fallback look (edge-turn + arrow keys) when active without browser pointer lock
     if (controlActive && !this.pointerLocked) {
+      const fallbackSensScale = THREE.MathUtils.lerp(1.0, fovSensScale, adsBlend);
       const edgeDead = 0.74;
       if (Math.abs(this.cursorNormX) > edgeDead) {
         const edgeFrac = (Math.abs(this.cursorNormX) - edgeDead) / (1 - edgeDead);
         const sign = this.cursorNormX > 0 ? -1 : 1;
-        this.targetBodyYaw += sign * edgeFrac * edgeFrac * 2.1 * dt * settings.mouseSensitivity;
+        this.targetBodyYaw +=
+          sign * edgeFrac * edgeFrac * 2.1 * dt * settings.mouseSensitivity * fallbackSensScale;
       }
       const arrowYaw =
         (this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('ArrowRight') ? 1 : 0);
       const arrowPitch =
         (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
       if (arrowYaw !== 0) {
-        this.targetBodyYaw += arrowYaw * 2.0 * dt * settings.mouseSensitivity;
+        this.targetBodyYaw += arrowYaw * 2.0 * dt * settings.mouseSensitivity * fallbackSensScale;
       }
       if (arrowPitch !== 0) {
         this.targetBodyPitch = THREE.MathUtils.clamp(
-          this.targetBodyPitch + arrowPitch * 1.4 * dt * settings.mouseSensitivity,
+          this.targetBodyPitch +
+            arrowPitch * 1.4 * dt * settings.mouseSensitivity * fallbackSensScale,
           -MAX_PITCH,
           MAX_PITCH
         );
@@ -403,7 +435,7 @@ export class BodycamController {
     }
 
     const isCrouching = wantsCrouch;
-    const canSprint = shiftHeld && forwardInput > 0 && !isCrouching && !isAiming && controlActive;
+    const canSprint = shiftHeld && forwardInput > 0 && !isCrouching && !isAnyAim && controlActive;
 
     // Compute desired world movement direction from bodyYaw
     this.tempForward.set(-Math.sin(this.bodyYaw), 0, -Math.cos(this.bodyYaw));
@@ -423,8 +455,8 @@ export class BodycamController {
 
     let maxSpeed = WALK_SPEED;
     if (isCrouching) {
-      maxSpeed = isAiming ? CROUCH_SPEED * 0.85 : CROUCH_SPEED;
-    } else if (isAiming) {
+      maxSpeed = isAnyAim ? CROUCH_SPEED * 0.85 : CROUCH_SPEED;
+    } else if (isAnyAim) {
       maxSpeed = AIM_SPEED;
     } else if (canSprint) {
       maxSpeed = SPRINT_SPEED;
@@ -508,9 +540,12 @@ export class BodycamController {
     );
     const effectiveLeanNorm = LEAN_MAX_OFFSET > 0 ? safeLeanOffset / LEAN_MAX_OFFSET : 0;
 
-    // 7. FOV smooth transition (106° wide chest-cam -> 96° point-aim)
-    const targetFov = isAiming ? AIM_FOV : BASE_FOV;
-    const fovLerp = 1 - Math.exp(-10 * dt);
+    // 7. FOV smooth transition (106° wide chest-cam -> 96° point-aim, or optic-specific focused ADS)
+    const baseTargetFov = isAiming ? AIM_FOV : BASE_FOV;
+    const focusedTargetFov = OPTIC_ADS_FOV[opticType];
+    const targetFov = THREE.MathUtils.lerp(baseTargetFov, focusedTargetFov, adsBlend);
+    const fovRate = adsBlend > 0.01 ? 14 : 10;
+    const fovLerp = 1 - Math.exp(-fovRate * dt);
     if (Math.abs(targetFov - this.currentFov) > 0.01) {
       this.currentFov += (targetFov - this.currentFov) * fovLerp;
       this.camera.fov = this.currentFov;
@@ -569,10 +604,12 @@ export class BodycamController {
     const breathPitch = Math.cos(this.breathPhase) * 0.0028 * breathAmp;
     const breathRoll = Math.sin(this.breathPhase * 0.5 + 0.7) * 0.0018 * breathAmp;
 
-    const bobY = heelDip * stepAmpY + breathY;
-    const bobX = Math.sin(p) * stepAmpX + breathX;
-    const bobPitch = stepPitch + breathPitch;
-    const bobRoll = stepRoll + breathRoll;
+    // Dampen chest-bob during focused ADS so aimed shots feel steady and precise
+    const adsBobDamp = THREE.MathUtils.lerp(1.0, opticType === 'scope' ? 0.14 : 0.28, adsBlend);
+    const bobY = (heelDip * stepAmpY + breathY) * adsBobDamp;
+    const bobX = (Math.sin(p) * stepAmpX + breathX) * adsBobDamp;
+    const bobPitch = (stepPitch + breathPitch) * adsBobDamp;
+    const bobRoll = (stepRoll + breathRoll) * adsBobDamp;
 
     // 9. Apply final transform to chest-mounted camera
     this.syncCameraTransform(

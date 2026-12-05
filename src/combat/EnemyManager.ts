@@ -206,14 +206,19 @@ function solveArm(
 }
 
 // ---------------------------------------------------------------------------
-// Procedural tactical fabric, cordura & ballistic composite textures
+// Procedural tactical fabric, cordura & ballistic composite PBR textures
 // ---------------------------------------------------------------------------
 interface TacticalTextures {
   ripstopMap: THREE.CanvasTexture | null;
-  ripstopBump: THREE.CanvasTexture | null;
+  ripstopNormal: THREE.CanvasTexture | null;
+  ripstopRough: THREE.CanvasTexture | null;
   corduraMap: THREE.CanvasTexture | null;
-  corduraBump: THREE.CanvasTexture | null;
-  helmetBump: THREE.CanvasTexture | null;
+  corduraNormal: THREE.CanvasTexture | null;
+  corduraRough: THREE.CanvasTexture | null;
+  helmetNormal: THREE.CanvasTexture | null;
+  helmetRough: THREE.CanvasTexture | null;
+  gearNormal: THREE.CanvasTexture | null;
+  gearRough: THREE.CanvasTexture | null;
   dispose: () => void;
 }
 
@@ -221,10 +226,15 @@ function createTacticalTextures(): TacticalTextures {
   if (typeof document === 'undefined') {
     return {
       ripstopMap: null,
-      ripstopBump: null,
+      ripstopNormal: null,
+      ripstopRough: null,
       corduraMap: null,
-      corduraBump: null,
-      helmetBump: null,
+      corduraNormal: null,
+      corduraRough: null,
+      helmetNormal: null,
+      helmetRough: null,
+      gearNormal: null,
+      gearRough: null,
       dispose: () => {},
     };
   }
@@ -235,37 +245,97 @@ function createTacticalTextures(): TacticalTextures {
     return seed / 4294967296;
   };
 
-  const makeTex = (canvas: HTMLCanvasElement, repeatX: number, repeatY: number, isColor: boolean): THREE.CanvasTexture => {
+  const makeTex = (
+    canvas: HTMLCanvasElement,
+    repeatX: number,
+    repeatY: number,
+    isColor: boolean
+  ): THREE.CanvasTexture => {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
-    if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
     return tex;
   };
 
-  // 1. Ripstop / subtle tactical camo cloth albedo (256x256, neutral grayscale-olive so material.color tints cleanly)
+  /** Tileable 3x3 Scharr heightfield -> OpenGL tangent-space normalMap */
+  const heightToNormal = (
+    heightCanvas: HTMLCanvasElement,
+    strength: number,
+    repeatX: number,
+    repeatY: number
+  ): THREE.CanvasTexture => {
+    const w = heightCanvas.width;
+    const h = heightCanvas.height;
+    const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const outCtx = out.getContext('2d')!;
+    const outImg = outCtx.createImageData(w, h);
+    const dst = outImg.data;
+    const wMask = w - 1;
+    const hMask = h - 1;
+    const scale = strength / (32 * 255);
+
+    for (let y = 0; y < h; y++) {
+      const ym = ((y - 1) & hMask) * w;
+      const y0 = y * w;
+      const yp = ((y + 1) & hMask) * w;
+      for (let x = 0; x < w; x++) {
+        const xm = (x - 1) & wMask;
+        const xp = (x + 1) & wMask;
+        const tl = src[(ym + xm) << 2];
+        const tc = src[(ym + x) << 2];
+        const tr = src[(ym + xp) << 2];
+        const ml = src[(y0 + xm) << 2];
+        const mr = src[(y0 + xp) << 2];
+        const bl = src[(yp + xm) << 2];
+        const bc = src[(yp + x) << 2];
+        const br = src[(yp + xp) << 2];
+
+        const gx = (3 * (tr - tl) + 10 * (mr - ml) + 3 * (br - bl)) * scale;
+        const gy = (3 * (bl - tl) + 10 * (bc - tc) + 3 * (br - tr)) * scale;
+        const nx = -gx;
+        const ny = gy;
+        const nz = 1.0;
+        const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+        const idx = (y0 + x) << 2;
+        dst[idx] = Math.max(0, Math.min(255, ((nx * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+        dst[idx + 1] = Math.max(0, Math.min(255, ((ny * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+        dst[idx + 2] = Math.max(0, Math.min(255, ((nz * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+        dst[idx + 3] = 255;
+      }
+    }
+    outCtx.putImageData(outImg, 0, 0);
+    return makeTex(out, repeatX, repeatY, false);
+  };
+
+  // 1. Ripstop tactical combat cloth (512x512 albedo + height->normal + roughness)
+  const RS = 512;
   const rsColC = document.createElement('canvas');
-  rsColC.width = 256;
-  rsColC.height = 256;
+  rsColC.width = RS;
+  rsColC.height = RS;
   const rsCtx = rsColC.getContext('2d')!;
   rsCtx.fillStyle = '#cfd1cc';
-  rsCtx.fillRect(0, 0, 256, 256);
+  rsCtx.fillRect(0, 0, RS, RS);
 
   // Soft seamless organic tactical camo blotches
   const tones = ['#aeb1aa', '#bec1b9', '#999c95', '#dde0d9', '#8c9088'];
-  for (let i = 0; i < 46; i++) {
-    const cx = rnd() * 256;
-    const cy = rnd() * 256;
-    const rx = 14 + rnd() * 34;
-    const ry = 9 + rnd() * 22;
+  for (let i = 0; i < 64; i++) {
+    const cx = rnd() * RS;
+    const cy = rnd() * RS;
+    const rx = 24 + rnd() * 68;
+    const ry = 16 + rnd() * 44;
     const rot = rnd() * Math.PI;
     rsCtx.fillStyle = tones[i % tones.length];
-    rsCtx.globalAlpha = 0.24 + rnd() * 0.2;
-    for (let ox = -256; ox <= 256; ox += 256) {
-      for (let oy = -256; oy <= 256; oy += 256) {
-        if (cx + ox + rx < 0 || cx + ox - rx > 256 || cy + oy + ry < 0 || cy + oy - ry > 256) continue;
+    rsCtx.globalAlpha = 0.22 + rnd() * 0.2;
+    for (let ox = -RS; ox <= RS; ox += RS) {
+      for (let oy = -RS; oy <= RS; oy += RS) {
+        if (cx + ox + rx < 0 || cx + ox - rx > RS || cy + oy + ry < 0 || cy + oy - ry > RS) continue;
         rsCtx.save();
         rsCtx.translate(cx + ox, cy + oy);
         rsCtx.rotate(rot);
@@ -279,130 +349,243 @@ function createTacticalTextures(): TacticalTextures {
   rsCtx.globalAlpha = 1;
 
   // Fine ripstop reinforcement grid + micro-weave grain
+  const rsStep = 12;
   rsCtx.fillStyle = 'rgba(0,0,0,0.09)';
-  for (let p = 0; p < 256; p += 8) {
-    rsCtx.fillRect(p, 0, 1, 256);
-    rsCtx.fillRect(0, p, 256, 1);
+  for (let p = 0; p < RS; p += rsStep) {
+    rsCtx.fillRect(p, 0, 1, RS);
+    rsCtx.fillRect(0, p, RS, 1);
   }
-  rsCtx.fillStyle = 'rgba(255,255,255,0.05)';
-  for (let p = 1; p < 256; p += 8) {
-    rsCtx.fillRect(p, 0, 1, 256);
-    rsCtx.fillRect(0, p, 256, 1);
+  rsCtx.fillStyle = 'rgba(255,255,255,0.06)';
+  for (let p = 1; p < RS; p += rsStep) {
+    rsCtx.fillRect(p, 0, 1, RS);
+    rsCtx.fillRect(0, p, RS, 1);
   }
-  for (let i = 0; i < 1800; i++) {
-    const x = (rnd() * 256) | 0;
-    const y = (rnd() * 256) | 0;
+  for (let i = 0; i < 5500; i++) {
+    const x = (rnd() * RS) | 0;
+    const y = (rnd() * RS) | 0;
     rsCtx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.055)';
     rsCtx.fillRect(x, y, 2, 1);
   }
 
-  // 2. Ripstop bump map (256x256)
-  const rsBumpC = document.createElement('canvas');
-  rsBumpC.width = 256;
-  rsBumpC.height = 256;
-  const rbCtx = rsBumpC.getContext('2d')!;
-  rbCtx.fillStyle = '#808080';
-  rbCtx.fillRect(0, 0, 256, 256);
-  // Subtle cloth fold shading
-  for (let i = 0; i < 14; i++) {
-    const x = rnd() * 256;
-    const y = rnd() * 256;
-    const g = rbCtx.createLinearGradient(x, y, x + (rnd() - 0.5) * 90, y + 35 + rnd() * 55);
+  // Ripstop heightfield & roughness (512x512)
+  const rsHeightC = document.createElement('canvas');
+  rsHeightC.width = RS;
+  rsHeightC.height = RS;
+  const rhCtx = rsHeightC.getContext('2d')!;
+  rhCtx.fillStyle = '#808080';
+  rhCtx.fillRect(0, 0, RS, RS);
+
+  const rsRoughC = document.createElement('canvas');
+  rsRoughC.width = RS;
+  rsRoughC.height = RS;
+  const rrCtx = rsRoughC.getContext('2d')!;
+  rrCtx.fillStyle = '#e8e8e8'; // ~0.91 matte fabric
+  rrCtx.fillRect(0, 0, RS, RS);
+
+  // Subtle cloth fold shading in height & roughness
+  for (let i = 0; i < 18; i++) {
+    const x = rnd() * RS;
+    const y = rnd() * RS;
+    const dx = (rnd() - 0.5) * 160;
+    const dy = 60 + rnd() * 110;
+    const g = rhCtx.createLinearGradient(x, y, x + dx, y + dy);
     g.addColorStop(0, 'rgba(128,128,128,0)');
-    g.addColorStop(0.5, i % 2 === 0 ? 'rgba(175,175,175,0.22)' : 'rgba(80,80,80,0.22)');
+    g.addColorStop(0.5, i % 2 === 0 ? 'rgba(178,178,178,0.22)' : 'rgba(78,78,78,0.22)');
     g.addColorStop(1, 'rgba(128,128,128,0)');
-    rbCtx.fillStyle = g;
-    rbCtx.fillRect(0, 0, 256, 256);
-  }
-  // Twill weave + ripstop threads
-  rbCtx.fillStyle = 'rgba(255,255,255,0.12)';
-  for (let p = 0; p < 256; p += 2) rbCtx.fillRect(0, p, 256, 1);
-  rbCtx.fillStyle = 'rgba(255,255,255,0.28)';
-  for (let p = 0; p < 256; p += 8) {
-    rbCtx.fillRect(p, 0, 1, 256);
-    rbCtx.fillRect(0, p, 256, 1);
-  }
-  rbCtx.fillStyle = 'rgba(0,0,0,0.2)';
-  for (let p = 7; p < 256; p += 8) {
-    rbCtx.fillRect(p, 0, 1, 256);
-    rbCtx.fillRect(0, p, 256, 1);
+    rhCtx.fillStyle = g;
+    rhCtx.fillRect(0, 0, RS, RS);
+
+    const rg = rrCtx.createLinearGradient(x, y, x + dx, y + dy);
+    rg.addColorStop(0, 'rgba(232,232,232,0)');
+    rg.addColorStop(0.5, 'rgba(205,205,205,0.24)');
+    rg.addColorStop(1, 'rgba(232,232,232,0)');
+    rrCtx.fillStyle = rg;
+    rrCtx.fillRect(0, 0, RS, RS);
   }
 
-  // 3. Cordura 1000D ballistic nylon albedo + bump (128x128)
+  // Fine diagonal twill weave + raised ripstop reinforcement threads
+  rhCtx.fillStyle = 'rgba(255,255,255,0.14)';
+  for (let y = 0; y < RS; y += 3) {
+    rhCtx.fillRect(0, y, RS, 1);
+  }
+  rhCtx.fillStyle = 'rgba(0,0,0,0.10)';
+  for (let x = 0; x < RS; x += 3) {
+    rhCtx.fillRect(x, 0, 1, RS);
+  }
+  rhCtx.fillStyle = 'rgba(255,255,255,0.34)';
+  rrCtx.fillStyle = 'rgba(195,195,195,0.35)';
+  for (let p = 0; p < RS; p += rsStep) {
+    rhCtx.fillRect(p, 0, 2, RS);
+    rhCtx.fillRect(0, p, RS, 2);
+    rrCtx.fillRect(p, 0, 2, RS);
+    rrCtx.fillRect(0, p, RS, 2);
+  }
+  rhCtx.fillStyle = 'rgba(0,0,0,0.24)';
+  for (let p = rsStep - 1; p < RS; p += rsStep) {
+    rhCtx.fillRect(p, 0, 1, RS);
+    rhCtx.fillRect(0, p, RS, 1);
+  }
+
+  // 2. Cordura 1000D ballistic nylon (256x256 albedo + height->normal + roughness)
+  const CS = 256;
   const cordColC = document.createElement('canvas');
-  cordColC.width = 128;
-  cordColC.height = 128;
+  cordColC.width = CS;
+  cordColC.height = CS;
   const ccCtx = cordColC.getContext('2d')!;
   ccCtx.fillStyle = '#c8c8c6';
-  ccCtx.fillRect(0, 0, 128, 128);
+  ccCtx.fillRect(0, 0, CS, CS);
 
-  const cordBumpC = document.createElement('canvas');
-  cordBumpC.width = 128;
-  cordBumpC.height = 128;
-  const cbCtx = cordBumpC.getContext('2d')!;
-  cbCtx.fillStyle = '#787878';
-  cbCtx.fillRect(0, 0, 128, 128);
+  const cordHeightC = document.createElement('canvas');
+  cordHeightC.width = CS;
+  cordHeightC.height = CS;
+  const chCtx = cordHeightC.getContext('2d')!;
+  chCtx.fillStyle = '#787878';
+  chCtx.fillRect(0, 0, CS, CS);
 
-  // Coarse Cordura basket-weave + subtle horizontal MOLLE PALS webbing stripes
-  for (let y = 0; y < 128; y += 4) {
-    const isMolleBand = (y % 32) < 14;
+  const cordRoughC = document.createElement('canvas');
+  cordRoughC.width = CS;
+  cordRoughC.height = CS;
+  const crCtx = cordRoughC.getContext('2d')!;
+  crCtx.fillStyle = '#dcdcdc'; // ~0.86 ballistic nylon
+  crCtx.fillRect(0, 0, CS, CS);
+
+  // Coarse Cordura 1000D basket-weave + horizontal MOLLE PALS webbing stripes
+  for (let y = 0; y < CS; y += 4) {
+    const isMolleBand = (y % 64) < 28;
     if (isMolleBand) {
       ccCtx.fillStyle = 'rgba(0,0,0,0.06)';
-      ccCtx.fillRect(0, y, 128, 4);
-      cbCtx.fillStyle = 'rgba(215,215,215,0.28)';
-      cbCtx.fillRect(0, y, 128, 3);
+      ccCtx.fillRect(0, y, CS, 4);
+      chCtx.fillStyle = 'rgba(218,218,218,0.32)';
+      chCtx.fillRect(0, y, CS, 3);
+      crCtx.fillStyle = 'rgba(188,188,188,0.35)';
+      crCtx.fillRect(0, y, CS, 4);
     }
-    for (let x = 0; x < 128; x += 4) {
+    for (let x = 0; x < CS; x += 4) {
       const alt = ((x + y) >> 2) & 1;
-      ccCtx.fillStyle = alt ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
+      ccCtx.fillStyle = alt ? 'rgba(255,255,255,0.065)' : 'rgba(0,0,0,0.085)';
       ccCtx.fillRect(x, y, 3, 2);
-      cbCtx.fillStyle = alt ? 'rgba(230,230,230,0.28)' : 'rgba(40,40,40,0.25)';
-      cbCtx.fillRect(x, y, 3, 2);
+      chCtx.fillStyle = alt ? 'rgba(232,232,232,0.32)' : 'rgba(38,38,38,0.28)';
+      chCtx.fillRect(x, y, 3, 2);
     }
   }
   // Vertical bar-tack stitches across MOLLE bands
-  ccCtx.fillStyle = 'rgba(0,0,0,0.16)';
-  cbCtx.fillStyle = 'rgba(255,255,255,0.35)';
-  for (let y = 0; y < 128; y += 32) {
-    for (let x = 0; x < 128; x += 24) {
-      ccCtx.fillRect(x, y, 2, 14);
-      cbCtx.fillRect(x, y, 2, 14);
+  ccCtx.fillStyle = 'rgba(0,0,0,0.18)';
+  chCtx.fillStyle = 'rgba(255,255,255,0.42)';
+  crCtx.fillStyle = '#c8c8c8';
+  for (let y = 0; y < CS; y += 64) {
+    for (let x = 0; x < CS; x += 48) {
+      ccCtx.fillRect(x, y, 3, 28);
+      chCtx.fillRect(x, y, 3, 28);
+      crCtx.fillRect(x, y, 3, 28);
     }
   }
 
-  // 4. Helmet matte stipple composite bump (128x128)
-  const helmBumpC = document.createElement('canvas');
-  helmBumpC.width = 128;
-  helmBumpC.height = 128;
-  const hbCtx = helmBumpC.getContext('2d')!;
-  hbCtx.fillStyle = '#808080';
-  hbCtx.fillRect(0, 0, 128, 128);
-  for (let i = 0; i < 2400; i++) {
-    const x = (rnd() * 128) | 0;
-    const y = (rnd() * 128) | 0;
-    const v = 90 + ((rnd() * 75) | 0);
-    hbCtx.fillStyle = `rgb(${v},${v},${v})`;
-    hbCtx.fillRect(x, y, 2, 2);
+  // 3. Ballistic helmet matte stipple composite (256x256 height->normal + roughness)
+  const HS = 256;
+  const helmHeightC = document.createElement('canvas');
+  helmHeightC.width = HS;
+  helmHeightC.height = HS;
+  const hhCtx = helmHeightC.getContext('2d')!;
+  hhCtx.fillStyle = '#808080';
+  hhCtx.fillRect(0, 0, HS, HS);
+
+  const helmRoughC = document.createElement('canvas');
+  helmRoughC.width = HS;
+  helmRoughC.height = HS;
+  const hrCtx = helmRoughC.getContext('2d')!;
+  hrCtx.fillStyle = '#bababa'; // ~0.73 matte Kevlar coating
+  hrCtx.fillRect(0, 0, HS, HS);
+
+  // Fine sand-blasted composite stipple grain
+  for (let i = 0; i < 9500; i++) {
+    const x = (rnd() * HS) | 0;
+    const y = (rnd() * HS) | 0;
+    const v = 88 + ((rnd() * 82) | 0);
+    hhCtx.fillStyle = `rgb(${v},${v},${v})`;
+    hhCtx.fillRect(x, y, 2, 2);
+  }
+  // Subtle matte handling scuffs on helmet shell
+  for (let i = 0; i < 28; i++) {
+    const sx = rnd() * HS;
+    const sy = rnd() * HS;
+    const len = 10 + rnd() * 28;
+    const ang = rnd() * Math.PI * 2;
+    hrCtx.strokeStyle = 'rgba(145,145,145,0.45)';
+    hrCtx.lineWidth = 1.5 + rnd() * 2;
+    hrCtx.beginPath();
+    hrCtx.moveTo(sx, sy);
+    hrCtx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    hrCtx.stroke();
+  }
+
+  // 4. Anodized / polymer tactical hardware micro-detail (256x256)
+  const gearHeightC = document.createElement('canvas');
+  gearHeightC.width = HS;
+  gearHeightC.height = HS;
+  const ghCtx = gearHeightC.getContext('2d')!;
+  ghCtx.fillStyle = '#808080';
+  ghCtx.fillRect(0, 0, HS, HS);
+
+  const gearRoughC = document.createElement('canvas');
+  gearRoughC.width = HS;
+  gearRoughC.height = HS;
+  const grCtx = gearRoughC.getContext('2d')!;
+  grCtx.fillStyle = '#9a9a9a';
+  grCtx.fillRect(0, 0, HS, HS);
+
+  for (let i = 0; i < 4200; i++) {
+    const x = (rnd() * HS) | 0;
+    const y = (rnd() * HS) | 0;
+    const v = 105 + ((rnd() * 46) | 0);
+    ghCtx.fillStyle = `rgb(${v},${v},${v})`;
+    ghCtx.fillRect(x, y, 2, 1);
+  }
+  for (let i = 0; i < 36; i++) {
+    const sx = rnd() * HS;
+    const sy = rnd() * HS;
+    const len = 8 + rnd() * 26;
+    const ang = (rnd() - 0.5) * 0.6;
+    grCtx.strokeStyle = 'rgba(90,90,90,0.48)';
+    grCtx.lineWidth = 1.2;
+    grCtx.beginPath();
+    grCtx.moveTo(sx, sy);
+    grCtx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+    grCtx.stroke();
   }
 
   const ripstopMap = makeTex(rsColC, 2.2, 2.2, true);
-  const ripstopBump = makeTex(rsBumpC, 2.2, 2.2, false);
+  const ripstopNormal = heightToNormal(rsHeightC, 2.2, 2.2, 2.2);
+  const ripstopRough = makeTex(rsRoughC, 2.2, 2.2, false);
   const corduraMap = makeTex(cordColC, 2.0, 2.0, true);
-  const corduraBump = makeTex(cordBumpC, 2.0, 2.0, false);
-  const helmetBump = makeTex(helmBumpC, 3.0, 3.0, false);
+  const corduraNormal = heightToNormal(cordHeightC, 2.6, 2.0, 2.0);
+  const corduraRough = makeTex(cordRoughC, 2.0, 2.0, false);
+  const helmetNormal = heightToNormal(helmHeightC, 1.5, 3.0, 3.0);
+  const helmetRough = makeTex(helmRoughC, 3.0, 3.0, false);
+  const gearNormal = heightToNormal(gearHeightC, 1.2, 2.5, 2.5);
+  const gearRough = makeTex(gearRoughC, 2.5, 2.5, false);
 
   return {
     ripstopMap,
-    ripstopBump,
+    ripstopNormal,
+    ripstopRough,
     corduraMap,
-    corduraBump,
-    helmetBump,
+    corduraNormal,
+    corduraRough,
+    helmetNormal,
+    helmetRough,
+    gearNormal,
+    gearRough,
     dispose: () => {
       ripstopMap.dispose();
-      ripstopBump.dispose();
+      ripstopNormal.dispose();
+      ripstopRough.dispose();
       corduraMap.dispose();
-      corduraBump.dispose();
-      helmetBump.dispose();
+      corduraNormal.dispose();
+      corduraRough.dispose();
+      helmetNormal.dispose();
+      helmetRough.dispose();
+      gearNormal.dispose();
+      gearRough.dispose();
     },
   };
 }
@@ -753,67 +936,89 @@ export class EnemyManager {
       metal = 0.0,
       opts?: {
         map?: THREE.Texture | null;
-        bumpMap?: THREE.Texture | null;
-        bumpScale?: number;
+        normalMap?: THREE.Texture | null;
+        normalScale?: number;
+        roughnessMap?: THREE.Texture | null;
         side?: THREE.Side;
       }
     ): THREE.MeshStandardMaterial => {
+      const ns = opts?.normalScale ?? 0.85;
       const m = new THREE.MeshStandardMaterial({
         color,
         roughness: rough,
         metalness: metal,
         map: opts?.map ?? null,
-        bumpMap: opts?.bumpMap ?? null,
-        bumpScale: opts?.bumpScale ?? 0.01,
+        normalMap: opts?.normalMap ?? null,
+        normalScale: new THREE.Vector2(ns, ns),
+        roughnessMap: opts?.roughnessMap ?? null,
         side: opts?.side ?? THREE.FrontSide,
       });
       mats.push(m);
       return m;
     };
 
-    const mUniform = mk(pal.uniform, 0.92, 0.0, {
+    const mUniform = mk(pal.uniform, 1.0, 0.0, {
       map: tex.ripstopMap,
-      bumpMap: tex.ripstopBump,
-      bumpScale: 0.014,
+      normalMap: tex.ripstopNormal,
+      normalScale: 0.95,
+      roughnessMap: tex.ripstopRough,
     });
-    const mPants = mk(pal.pants, 0.93, 0.0, {
+    const mPants = mk(pal.pants, 1.0, 0.0, {
       map: tex.ripstopMap,
-      bumpMap: tex.ripstopBump,
-      bumpScale: 0.014,
+      normalMap: tex.ripstopNormal,
+      normalScale: 0.95,
+      roughnessMap: tex.ripstopRough,
     });
-    const mVest = mk(pal.vest, 0.88, 0.02, {
+    const mVest = mk(pal.vest, 1.0, 0.02, {
       map: tex.corduraMap,
-      bumpMap: tex.corduraBump,
-      bumpScale: 0.018,
+      normalMap: tex.corduraNormal,
+      normalScale: 1.05,
+      roughnessMap: tex.corduraRough,
     });
-    const mPlate = mk(pal.plate, 0.84, 0.04, {
+    const mPlate = mk(pal.plate, 0.98, 0.04, {
       map: tex.corduraMap,
-      bumpMap: tex.corduraBump,
-      bumpScale: 0.016,
+      normalMap: tex.corduraNormal,
+      normalScale: 1.0,
+      roughnessMap: tex.corduraRough,
     });
-    const mHelmet = mk(pal.helmet, 0.72, 0.05, {
-      bumpMap: tex.helmetBump,
-      bumpScale: 0.008,
+    const mHelmet = mk(pal.helmet, 1.0, 0.05, {
+      normalMap: tex.helmetNormal,
+      normalScale: 0.72,
+      roughnessMap: tex.helmetRough,
       side: THREE.DoubleSide,
     });
-    const mMask = mk(pal.mask, 0.96, 0.0, {
-      bumpMap: tex.ripstopBump,
-      bumpScale: 0.008,
+    const mMask = mk(pal.mask, 1.0, 0.0, {
+      normalMap: tex.ripstopNormal,
+      normalScale: 0.65,
+      roughnessMap: tex.ripstopRough,
     });
-    const mGlove = mk(pal.glove, 0.82, 0.04, {
-      bumpMap: tex.corduraBump,
-      bumpScale: 0.01,
+    const mGlove = mk(pal.glove, 0.95, 0.04, {
+      normalMap: tex.corduraNormal,
+      normalScale: 0.75,
+      roughnessMap: tex.corduraRough,
     });
-    const mBoot = mk(0x1b1814, 0.78, 0.04, {
-      bumpMap: tex.corduraBump,
-      bumpScale: 0.012,
+    const mBoot = mk(0x1b1814, 0.92, 0.04, {
+      normalMap: tex.corduraNormal,
+      normalScale: 0.85,
+      roughnessMap: tex.corduraRough,
     });
     const mRubber = mk(0x111112, 0.9, 0.02);
     const mSkin = mk(0x9a755a, 0.78, 0.0);
-    const mMetal = mk(0x1a1c1f, 0.36, 0.78);
+    const mMetal = mk(0x1a1c1f, 0.62, 0.78, {
+      normalMap: tex.gearNormal,
+      normalScale: 0.45,
+      roughnessMap: tex.gearRough,
+    });
     const mBrass = mk(0x6b5c3e, 0.42, 0.7);
-    const mPoly = mk(0x212327, 0.62, 0.14);
-    const mPatch = mk(0x46483e, 0.9, 0.0);
+    const mPoly = mk(0x212327, 1.0, 0.14, {
+      normalMap: tex.gearNormal,
+      normalScale: 0.55,
+      roughnessMap: tex.gearRough,
+    });
+    const mPatch = mk(0x46483e, 0.9, 0.0, {
+      normalMap: tex.corduraNormal,
+      normalScale: 0.7,
+    });
     const mLens = new THREE.MeshStandardMaterial({
       color: pal.lens,
       roughness: 0.12,

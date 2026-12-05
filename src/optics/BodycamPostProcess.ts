@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BodycamSettings } from '../types/bodycam';
+import type { AdsRenderState, BodycamSettings } from '../types/bodycam';
 
 const FULLSCREEN_VERT = /* glsl */ `
 varying vec2 vUv;
@@ -102,6 +102,9 @@ uniform float uSharpenStrength;
 uniform float uRollingShutter;
 uniform float uTurnVelX;
 uniform float uMuzzleFlash;
+uniform float uAdsBlend;
+uniform float uScopeBlend;
+uniform float uFocusVignetteBlend;
 
 varying vec2 vUv;
 
@@ -130,6 +133,18 @@ float valueNoise(vec2 p) {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Perceptual compressed luminance [0, 1) for HDR-safe FXAA edge detection
+float hdrPerceptualLuma(vec3 c) {
+  float l = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+  return l / (1.0 + l);
+}
+
+// Reinhard-compressed HDR -> [0, 1) for halo-free Contrast-Adaptive Sharpening
+vec3 hdrCompress(vec3 c) {
+  vec3 pos = max(c, vec3(0.0));
+  return pos / (vec3(1.0) + pos);
+}
+
 // Brown-Conrady barrel fisheye warp
 vec2 distortUv(vec2 uv, float strength, float aspect, out float r2Out) {
   vec2 centered = (uv - 0.5) * vec2(aspect, 1.0);
@@ -156,24 +171,103 @@ vec3 bodycamToneMap(vec3 x) {
   return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// Etched tactical BDC / mil-dot reticle with illuminated red center dot
+void applyScopeReticle(inout vec3 col, vec2 p, float aa, float lensMask, float scopeBlend) {
+  float thinW = max(0.0022, aa * 0.85);
+  float thickW = max(0.0085, aa * 2.5);
+  float r = length(p);
+  float ax = abs(p.x);
+
+  // Fine center crosshairs (leaving a tiny gap around the illuminated center dot)
+  float hFine = (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(p.y)))
+              * smoothstep(0.024, 0.030, ax)
+              * (1.0 - smoothstep(0.92, 0.95, ax));
+  float vFineDown = (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, ax))
+                  * smoothstep(0.024, 0.030, -p.y)
+                  * (1.0 - smoothstep(0.92, 0.95, -p.y));
+  float vFineUp = (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, ax))
+                * smoothstep(0.024, 0.030, p.y)
+                * (1.0 - smoothstep(0.46, 0.49, p.y));
+
+  // Outer thick duplex stadia posts
+  float hPost = (1.0 - smoothstep(thickW * 0.5, thickW * 1.25, abs(p.y)))
+              * smoothstep(0.55, 0.565, ax)
+              * (1.0 - smoothstep(0.97, 0.995, ax));
+  float vPostDown = (1.0 - smoothstep(thickW * 0.5, thickW * 1.25, ax))
+                  * smoothstep(0.55, 0.565, -p.y)
+                  * (1.0 - smoothstep(0.97, 0.995, -p.y));
+  float vPostUp = (1.0 - smoothstep(thickW * 0.45, thickW * 1.1, ax))
+                * smoothstep(0.70, 0.715, p.y)
+                * (1.0 - smoothstep(0.97, 0.995, p.y));
+
+  // Horizontal windage mil ticks at +-0.14, +-0.28, +-0.42
+  float windTick = 0.0;
+  windTick = max(windTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(ax - 0.14))) * (1.0 - smoothstep(0.014, 0.018, abs(p.y))));
+  windTick = max(windTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(ax - 0.28))) * (1.0 - smoothstep(0.022, 0.026, abs(p.y))));
+  windTick = max(windTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(ax - 0.42))) * (1.0 - smoothstep(0.014, 0.018, abs(p.y))));
+
+  // Vertical BDC holdover stadia bars below center (narrowing with target distance)
+  float bdcTick = 0.0;
+  bdcTick = max(bdcTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(p.y + 0.11))) * (1.0 - smoothstep(0.056, 0.060, ax)));
+  bdcTick = max(bdcTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(p.y + 0.22))) * (1.0 - smoothstep(0.044, 0.048, ax)));
+  bdcTick = max(bdcTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(p.y + 0.34))) * (1.0 - smoothstep(0.034, 0.038, ax)));
+  bdcTick = max(bdcTick, (1.0 - smoothstep(thinW * 0.5, thinW * 1.4, abs(p.y + 0.46))) * (1.0 - smoothstep(0.025, 0.029, ax)));
+
+  float etchedMask = clamp(
+    max(max(hFine, max(vFineDown, vFineUp)), max(max(hPost, max(vPostDown, vPostUp)), max(windTick, bdcTick))),
+    0.0,
+    1.0
+  );
+  col = mix(col, vec3(0.015, 0.018, 0.020), etchedMask * 0.92 * lensMask * scopeBlend);
+
+  // Crisp glowing red center dot + subtle illuminated inner holdover ticks
+  float dotR = max(0.0072, aa * 2.1);
+  float centerDot = 1.0 - smoothstep(dotR * 0.45, dotR * 1.25, r);
+  float centerGlow = exp(-(r * r) / max(dotR * dotR * 6.5, 1e-6)) * 0.42;
+  float innerTickGlow = max(
+    (1.0 - smoothstep(thinW * 0.6, thinW * 1.8, abs(p.y + 0.11))) * (1.0 - smoothstep(0.052, 0.058, ax)),
+    (1.0 - smoothstep(thinW * 0.6, thinW * 1.8, abs(ax - 0.14))) * (1.0 - smoothstep(0.012, 0.017, abs(p.y)))
+  ) * 0.42;
+
+  vec3 redCore = vec3(1.0, 0.15, 0.09);
+  vec3 redHalo = vec3(0.95, 0.08, 0.05);
+  col = mix(col, redCore, centerDot * 0.96 * lensMask * scopeBlend);
+  col += redHalo * (centerGlow + innerTickGlow) * lensMask * scopeBlend;
+}
+
 void main() {
   float aspect = uResolution.x / max(uResolution.y, 1.0);
+  vec2 texel = 1.0 / max(uResolution, vec2(1.0));
+
+  // Scope ocular geometry (active when uScopeBlend > 0)
+  vec2 scopeCoord = (vUv - 0.5) * vec2(aspect, 1.0);
+  float scopeRadius = mix(0.68, 0.425, uScopeBlend);
+  float scopeR = length(scopeCoord) / max(scopeRadius, 0.001);
 
   // 1. Rolling shutter horizontal skew proportional to scanline Y & horizontal turn velocity
   vec2 scanUv = vUv;
   float clampedTurn = clamp(uTurnVelX, -8.0, 8.0);
-  float skew = (vUv.y - 0.5) * clampedTurn * uRollingShutter * 0.009;
+  float effectiveRolling = uRollingShutter * mix(1.0, 0.35, uAdsBlend);
+  float skew = (vUv.y - 0.5) * clampedTurn * effectiveRolling * 0.009;
   scanUv.x += skew;
 
-  // 2. Axon wide-angle fisheye / barrel distortion
+  // 2. Axon wide-angle fisheye / barrel distortion (dampened during focused ADS)
+  float effectiveFisheye = uFisheyeStrength * mix(1.0, 0.22, uAdsBlend) * mix(1.0, 0.15, uScopeBlend);
   float r2 = 0.0;
-  vec2 baseUv = distortUv(scanUv, uFisheyeStrength, aspect, r2);
+  vec2 baseUv = distortUv(scanUv, effectiveFisheye, aspect, r2);
+
+  // Subtle spherical glass edge refraction near outer rim of magnified scope lens
+  if (uScopeBlend > 0.001) {
+    float lensEdge = smoothstep(0.64, 1.02, scopeR);
+    vec2 scopeRefract = scopeCoord * (lensEdge * lensEdge * 0.052 * uScopeBlend);
+    baseUv -= scopeRefract / vec2(aspect, 1.0);
+  }
 
   // Rounded housing corner mask for wide-angle lens look
   vec2 edgeDist = abs(baseUv - 0.5) * 2.0;
   float maxEdge = max(edgeDist.x, edgeDist.y);
   float cornerRadius = length(max(edgeDist - vec2(0.84), vec2(0.0)));
-  float housingMask = 1.0 - smoothstep(0.14, 0.22, cornerRadius * mix(0.0, 1.0, smoothstep(0.05, 0.35, uFisheyeStrength)));
+  float housingMask = 1.0 - smoothstep(0.14, 0.22, cornerRadius * mix(0.0, 1.0, smoothstep(0.05, 0.35, effectiveFisheye)));
   float outOfBounds = 1.0 - smoothstep(0.992, 1.005, maxEdge);
   float frameMask = housingMask * outOfBounds;
 
@@ -182,30 +276,106 @@ void main() {
     return;
   }
 
-  // 3. Radial Chromatic Aberration (quadratic from center)
+  // 3. Radial Chromatic Aberration (dampened near screen center during focused ADS)
   vec2 fromCenter = baseUv - 0.5;
-  vec2 caDir = fromCenter * r2 * uChromaticAberration * 0.018;
-  vec2 uvR = clamp(baseUv + caDir, vec2(0.001), vec2(0.999));
+  float caCenterDamp = mix(1.0, smoothstep(0.04, 0.42, r2) * 0.45, uAdsBlend);
+  vec2 caDir = fromCenter * r2 * uChromaticAberration * 0.018 * caCenterDamp;
+
+  // Thin optical rim chromatic aberration near outer edge of magnified scope glass
+  if (uScopeBlend > 0.001) {
+    float rimCaWeight = smoothstep(0.74, 1.02, scopeR) * 0.0042 * uScopeBlend;
+    vec2 radialDir = scopeCoord / max(length(scopeCoord), 1e-4);
+    caDir += (radialDir * rimCaWeight) / vec2(aspect, 1.0);
+  }
+
   vec2 uvG = clamp(baseUv, vec2(0.001), vec2(0.999));
+  vec2 uvR = clamp(baseUv + caDir, vec2(0.001), vec2(0.999));
   vec2 uvB = clamp(baseUv - caDir * 1.12, vec2(0.001), vec2(0.999));
 
-  vec3 sceneCol;
-  sceneCol.r = texture2D(tScene, uvR).r;
-  sceneCol.g = texture2D(tScene, uvG).g;
-  sceneCol.b = texture2D(tScene, uvB).b;
+  // Sample 3x3 neighborhood once for both edge-aware FXAA and 8-tap CAS
+  vec3 cRaw = clamp(texture2D(tScene, uvG).rgb, vec3(0.0), vec3(16.0));
+  vec3 cN  = clamp(texture2D(tScene, clamp(uvG + vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cS  = clamp(texture2D(tScene, clamp(uvG + vec2(0.0, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cE  = clamp(texture2D(tScene, clamp(uvG + vec2( texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cW  = clamp(texture2D(tScene, clamp(uvG + vec2(-texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cNW = clamp(texture2D(tScene, clamp(uvG + vec2(-texel.x,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cNE = clamp(texture2D(tScene, clamp(uvG + vec2( texel.x,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cSW = clamp(texture2D(tScene, clamp(uvG + vec2(-texel.x, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 cSE = clamp(texture2D(tScene, clamp(uvG + vec2( texel.x, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
 
-  // 4. Unsharp mask / digital bodycam encoder sharpening (4-tap luminance cross)
+  // 3b. Lightweight edge-aware FXAA / subpixel anti-aliasing
+  float lM  = hdrPerceptualLuma(cRaw);
+  float lNW = hdrPerceptualLuma(cNW);
+  float lNE = hdrPerceptualLuma(cNE);
+  float lSW = hdrPerceptualLuma(cSW);
+  float lSE = hdrPerceptualLuma(cSE);
+
+  float lumaMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+  float lumaMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  float lumaRange = lumaMax - lumaMin;
+
+  vec3 aaCol = cRaw;
+  if (lumaRange > max(0.024, lumaMax * 0.11)) {
+    vec2 fxaaDir;
+    fxaaDir.x = -((lNW + lNE) - (lSW + lSE));
+    fxaaDir.y =  ((lNW + lSW) - (lNE + lSE));
+
+    float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(fxaaDir.x), abs(fxaaDir.y)) + dirReduce);
+    fxaaDir = clamp(fxaaDir * rcpDirMin, vec2(-6.0), vec2(6.0)) * texel;
+
+    vec3 rgbA = 0.5 * (
+      clamp(texture2D(tScene, clamp(uvG + fxaaDir * (1.0 / 3.0 - 0.5), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0)) +
+      clamp(texture2D(tScene, clamp(uvG + fxaaDir * (2.0 / 3.0 - 0.5), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0))
+    );
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+      clamp(texture2D(tScene, clamp(uvG + fxaaDir * -0.5, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0)) +
+      clamp(texture2D(tScene, clamp(uvG + fxaaDir *  0.5, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0))
+    );
+
+    float lumaB = hdrPerceptualLuma(rgbB);
+    vec3 fxaaCol = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+    aaCol = mix(cRaw, fxaaCol, 0.88);
+  }
+
+  // Apply radial chromatic aberration offsets cleanly on top of the anti-aliased sample
+  vec3 sceneCol = aaCol;
+  if (dot(caDir, caDir) > 1e-10) {
+    float rSample = clamp(texture2D(tScene, uvR).r, 0.0, 16.0);
+    float bSample = clamp(texture2D(tScene, uvB).b, 0.0, 16.0);
+    sceneCol.r = max(sceneCol.r + (rSample - cRaw.r), 0.0);
+    sceneCol.b = max(sceneCol.b + (bSample - cRaw.b), 0.0);
+  }
+
+  // 4. 8-tap Contrast-Adaptive Sharpening (CAS) in HDR-compressed space (zero haloing)
   if (uSharpenStrength > 0.001) {
-    vec2 texel = 1.0 / max(uResolution, vec2(1.0));
-    vec3 cG = texture2D(tScene, uvG).rgb;
-    vec3 n = texture2D(tScene, clamp(uvG + vec2(0.0, texel.y), vec2(0.001), vec2(0.999))).rgb;
-    vec3 s = texture2D(tScene, clamp(uvG - vec2(0.0, texel.y), vec2(0.001), vec2(0.999))).rgb;
-    vec3 e = texture2D(tScene, clamp(uvG + vec2(texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb;
-    vec3 w = texture2D(tScene, clamp(uvG - vec2(texel.x, 0.0), vec2(0.001), vec2(0.999))).rgb;
-    float lC = dot(cG, vec3(0.2126, 0.7152, 0.0722));
-    float lAvg = 0.25 * dot(n + s + e + w, vec3(0.2126, 0.7152, 0.0722));
-    float sharpDelta = clamp(lC - lAvg, -0.35, 0.35);
-    sceneCol = max(sceneCol + vec3(sharpDelta * (uSharpenStrength * 0.52)), vec3(0.0));
+    vec3 cR  = hdrCompress(aaCol);
+    vec3 nR  = hdrCompress(cN);
+    vec3 sR  = hdrCompress(cS);
+    vec3 eR  = hdrCompress(cE);
+    vec3 wR  = hdrCompress(cW);
+    vec3 nwR = hdrCompress(cNW);
+    vec3 neR = hdrCompress(cNE);
+    vec3 swR = hdrCompress(cSW);
+    vec3 seR = hdrCompress(cSE);
+
+    vec3 mn5 = min(min(min(wR, cR), min(eR, nR)), sR);
+    vec3 mn9 = min(mn5, min(min(nwR, neR), min(swR, seR)));
+    vec3 mn = 0.5 * (mn5 + mn9);
+
+    vec3 mx5 = max(max(max(wR, cR), max(eR, nR)), sR);
+    vec3 mx9 = max(mx5, max(max(nwR, neR), max(swR, seR)));
+    vec3 mx = 0.5 * (mx5 + mx9);
+
+    vec3 amp = sqrt(clamp(min(mn, vec3(1.0) - mx) / max(mx, vec3(1e-4)), vec3(0.0), vec3(1.0)));
+    float sharpAmt = clamp(uSharpenStrength, 0.0, 1.0);
+    float peak = -1.0 / mix(9.0, 4.8, sharpAmt);
+    vec3 wCas = amp * peak;
+
+    vec3 ring = (nR + sR + eR + wR) * 0.8 + (nwR + neR + swR + seR) * 0.2;
+    vec3 casR = clamp((cR + wCas * ring) / max(vec3(1.0) + 4.0 * wCas, vec3(0.15)), vec3(0.0), vec3(0.999));
+    vec3 casGain = clamp((casR + vec3(0.004)) / (cR + vec3(0.004)), vec3(0.65), vec3(1.45));
+    sceneCol = max(sceneCol * casGain, vec3(0.0));
   }
 
   // 5. Add 1/4-res highlight bloom & halation + muzzle flash bloom boost
@@ -218,7 +388,7 @@ void main() {
                + valueNoise(vUv * vec2(21.0 * aspect, 21.0) + vec2(8.1, 2.4)) * 0.35;
   float dustSpecks = smoothstep(0.965, 0.995, hash12(floor(vUv * uResolution * 0.25)));
   float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.09 + dustSpecks * 0.06) * clamp(bloomLuma * 0.85 + uMuzzleFlash * 0.4, 0.0, 1.0);
-  sceneCol += vec3(0.95, 0.97, 1.02) * dirtyLens;
+  sceneCol += vec3(0.95, 0.97, 1.02) * dirtyLens * mix(1.0, 0.45, uScopeBlend);
 
   // 6. Apply auto-exposure + subtle muzzle flash overexposure pulse
   float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42);
@@ -244,7 +414,7 @@ void main() {
   // Linear -> sRGB encoding
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
 
-  // 7. Luminance-dependent High-ISO Sensor Noise (strong in shadows, near-zero in clipped highlights)
+  // 7. Fine-grained Luminance-dependent High-ISO Sensor Noise (quasi-Gaussian, preserves texture crispness)
   if (uIsoNoise > 0.001) {
     float srgbLuma = dot(col, vec3(0.299, 0.587, 0.114));
     float shadowMask = pow(1.0 - smoothstep(0.04, 0.86, srgbLuma), 1.75);
@@ -253,17 +423,52 @@ void main() {
 
     vec2 pixelCoord = floor(gl_FragCoord.xy);
     float timeSeed = fract(uTime * 23.976) * 517.3;
-    float lumaGrain = (hash12(pixelCoord + timeSeed) - 0.5) * 2.0;
-    vec3 chromaGrain = (hash32(floor(pixelCoord * 0.5) + timeSeed * 1.37) - 0.5) * 2.0;
+    // Triangular distribution for finer, less blotchy CMOS grain
+    float lumaGrain = (hash12(pixelCoord + timeSeed) + hash12(pixelCoord + timeSeed * 1.61 + 19.7) - 1.0) * 1.35;
+    vec3 fineChroma = (hash32(pixelCoord + timeSeed * 1.37) - 0.5) * 2.0;
+    vec3 coarseChroma = (hash32(floor(pixelCoord * 0.5) + timeSeed * 1.37) - 0.5) * 2.0;
+    vec3 chromaGrain = mix(fineChroma, coarseChroma, 0.25);
 
-    float noiseAmp = uIsoNoise * 0.125 * shadowMask * isoGain;
+    float adsGrainScale = mix(1.0, 0.74, uAdsBlend);
+    float noiseAmp = uIsoNoise * 0.115 * shadowMask * isoGain * adsGrainScale;
     col += vec3(lumaGrain) * noiseAmp;
-    col += chromaGrain * (noiseAmp * 0.38);
+    col += chromaGrain * (noiseAmp * 0.34);
   }
 
-  // 8. Optical lens vignette
+  // 8. Optical lens vignette (bodycam housing)
   float vig = 1.0 - smoothstep(0.28, 1.38, r2 * (0.65 + uVignetteStrength * 0.95));
-  col *= mix(1.0, vig, uVignetteStrength * 0.88);
+  col *= mix(1.0, vig, uVignetteStrength * 0.88 * mix(1.0, 0.55, uScopeBlend));
+
+  // 8b. Subtle eye-focus peripheral vignette for iron / red_dot / holo ADS (outer ~25% edges only)
+  if (uFocusVignetteBlend > 0.001) {
+    float edgeR = length((vUv - 0.5) * 2.0);
+    float focusVig = 1.0 - smoothstep(0.72, 1.32, edgeR) * 0.38 * uFocusVignetteBlend;
+    col *= focusVig;
+  }
+
+  // 8c. Magnified Optical Scope overlay (circular aperture, eye-relief shadow, glass tint, BDC reticle)
+  if (uScopeBlend > 0.001) {
+    float pxWidth = 1.25 / max(uResolution.y * scopeRadius, 1.0);
+    float lensMask = 1.0 - smoothstep(1.0 - pxWidth * 2.2, 1.0 + pxWidth * 1.4, scopeR);
+
+    // Subtle multi-coated optical glass tint + eye-relief shadow near ocular rim
+    float eyeRelief = 1.0 - smoothstep(0.78, 1.0, scopeR) * 0.52;
+    vec3 glassCol = col * mix(vec3(1.0), vec3(0.97, 1.01, 0.99), 0.18 * uScopeBlend);
+    glassCol *= mix(1.0, eyeRelief, uScopeBlend);
+
+    // Etched tactical BDC / mil-dot reticle dead-center in the scope lens
+    vec2 scopeNorm = scopeCoord / max(scopeRadius, 0.001);
+    applyScopeReticle(glassCol, scopeNorm, pxWidth, lensMask, uScopeBlend);
+
+    // Matte black anodized scope tube housing + subtle inner bezel rim outside the lens
+    float bezelBand = smoothstep(0.995, 1.015, scopeR) * (1.0 - smoothstep(1.045, 1.085, scopeR));
+    vec2 bezelDir = scopeCoord / max(length(scopeCoord), 1e-4);
+    float bezelHighlight = clamp(dot(bezelDir, normalize(vec2(-0.55, 0.83))) * 0.5 + 0.5, 0.0, 1.0);
+    vec3 housingCol = vec3(0.006, 0.007, 0.008) + vec3(0.022, 0.024, 0.028) * bezelBand * (0.45 + 0.55 * bezelHighlight);
+
+    vec3 scopedFrame = mix(housingCol, glassCol, lensMask);
+    col = mix(col, scopedFrame, uScopeBlend);
+  }
 
   // Apply housing corner mask
   col *= frameMask;
@@ -402,6 +607,9 @@ export class BodycamPostProcess {
         uRollingShutter: { value: 0.28 },
         uTurnVelX: { value: 0 },
         uMuzzleFlash: { value: 0 },
+        uAdsBlend: { value: 0 },
+        uScopeBlend: { value: 0 },
+        uFocusVignetteBlend: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -442,6 +650,7 @@ export class BodycamPostProcess {
     settings: BodycamSettings,
     turnVelocityX: number,
     muzzleFlashIntensity: number,
+    adsState: AdsRenderState = { adsBlend: 0, opticType: 'iron', focusAdsActive: false },
   ): void {
     if (this.disposed) return;
 
@@ -493,6 +702,12 @@ export class BodycamPostProcess {
     const alpha = 1 - Math.exp(-adaptRate * safeDt);
     this.currentExposure += (desiredExposure - this.currentExposure) * alpha;
 
+    // Derive ADS & magnified scope shader weights
+    const adsBlend = THREE.MathUtils.clamp(adsState.adsBlend, 0, 1);
+    const isScope = adsState.opticType === 'scope';
+    const scopeBlend = isScope ? THREE.MathUtils.smoothstep(adsBlend, 0.35, 0.92) : 0;
+    const focusVignetteBlend = isScope ? 0 : adsBlend;
+
     // Pass 3: Final Bodycam Optics & Sensor Composite to screen
     const u = this.compositeMat.uniforms;
     u.tScene.value = this.sceneTarget.texture;
@@ -507,6 +722,9 @@ export class BodycamPostProcess {
     u.uRollingShutter.value = settings.rollingShutter;
     u.uTurnVelX.value = turnVelocityX;
     u.uMuzzleFlash.value = muzzleFlashIntensity;
+    u.uAdsBlend.value = adsBlend;
+    u.uScopeBlend.value = scopeBlend;
+    u.uFocusVignetteBlend.value = focusVignetteBlend;
 
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(prevTarget);

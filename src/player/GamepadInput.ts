@@ -19,6 +19,8 @@ export interface GamepadSnapshot {
   flashlightPressed: boolean; // D-Pad Up (12)
   laserPressed: boolean;      // D-Pad Right (15)
   fireModePressed: boolean;   // D-Pad Down (13)
+  focusAdsTogglePressed: boolean; // D-Pad Left (14)
+  opticCyclePressed: boolean; // Share / Create (8)
   menuPressed: boolean;       // Options (9) or Touchpad (17)
   confirmPressed: boolean;    // Cross (0)
 }
@@ -41,6 +43,8 @@ const EMPTY_SNAPSHOT: GamepadSnapshot = {
   flashlightPressed: false,
   laserPressed: false,
   fireModePressed: false,
+  focusAdsTogglePressed: false,
+  opticCyclePressed: false,
   menuPressed: false,
   confirmPressed: false,
 };
@@ -150,6 +154,8 @@ export class GamepadInput {
       flashlightPressed: edge(12),        // D-Pad Up
       laserPressed: edge(15),             // D-Pad Right
       fireModePressed: edge(13),          // D-Pad Down
+      focusAdsTogglePressed: edge(14),    // D-Pad Left
+      opticCyclePressed: edge(8),         // Share / Create
       menuPressed: edge(9) || edge(17),   // Options or Touchpad
       confirmPressed: edge(0),            // Cross
     };
