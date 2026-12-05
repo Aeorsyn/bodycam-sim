@@ -7,6 +7,7 @@ import type {
   TargetHitResult,
 } from '../types/bodycam';
 import { createHotelMaterialLibrary, type HotelMaterialLibrary } from './HotelTextures';
+import { createAtmosphericLife } from './AtmosphericLife';
 
 // ============================================================================
 // Geometry & Procedural Accent Helpers
@@ -355,23 +356,6 @@ function createHazardStripeTexture(redWhite = false): THREE.CanvasTexture {
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
-  return tex;
-}
-
-/** Soft circular particle texture for outdoor mist / indoor dust motes */
-function createSoftParticleTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const ctx = c.getContext('2d')!;
-  const grad = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-  grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
-  grad.addColorStop(0.45, 'rgba(255, 255, 255, 0.55)');
-  grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 32, 32);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -1462,7 +1446,7 @@ export function buildHotelLevel(
   addStreetlamp(-29.5, 11.0, 1);
   addStreetlamp(29.5, 15.0, -1);
 
-  // Concrete Planters with Evergreen Shrubs
+  // Concrete Planters (populated with wind-swaying shrubs via AtmosphericLife)
   const addPlanter = (px: number, pz: number, w: number, d: number): void => {
     addBox(w, 0.72, d, px, 0.36, pz, mats.sidewalkConcrete, {
       tileSize: 1.6,
@@ -1472,7 +1456,7 @@ export function buildHotelLevel(
       tileSize: 1.4,
       collide: false,
     });
-    addBox(w - 0.24, 0.62, d - 0.24, px, 1.04, pz, mats.foliage, {
+    addBox(w - 0.18, 0.08, d - 0.18, px, 0.73, pz, mats.wetAsphalt, {
       tileSize: 1.0,
       collide: false,
       shootable: false,
@@ -1902,10 +1886,10 @@ export function buildHotelLevel(
   addBox(0.42, 0.24, 0.42, 5.95, 1.14, -8.25, towelMat, { collide: false });
   addBox(0.32, 0.72, 0.52, 6.4, 0.56, -8.25, mats.sofaFabric, { collide: false });
 
-  // 5. Indoor Potted Planters (Lobby, Lounge, Conference)
+  // 5. Indoor Potted Planters (Lobby, Lounge, Conference — populated with ferns via AtmosphericLife)
   const addIndoorPlanter = (px: number, pz: number): void => {
     addBox(0.58, 0.58, 0.58, px, 0.29, pz, mats.lobbyMarble, { tag: 'indoor-planter' });
-    addBox(0.46, 0.85, 0.46, px, 0.95, pz, mats.foliage, { collide: false, shootable: false });
+    addBox(0.48, 0.06, 0.48, px, 0.56, pz, mats.wetAsphalt, { collide: false, shootable: false });
   };
   addIndoorPlanter(-3.2, 2.2);
   addIndoorPlanter(3.2, 2.2);
@@ -2081,39 +2065,129 @@ export function buildHotelLevel(
     }
   }
 
-  // Atmospheric Drifting Dust / Courtyard Mist Motes across full 64m x 56m compound
-  const DUST_COUNT = 460;
-  const dustPositions = new Float32Array(DUST_COUNT * 3);
-  const dustBase = new Float32Array(DUST_COUNT * 3);
-  const dustPhases = new Float32Array(DUST_COUNT);
-  for (let i = 0; i < DUST_COUNT; i++) {
-    const x = (Math.random() - 0.5) * 60;
-    const y = 0.25 + Math.random() * 5.2;
-    const z = -22 + Math.random() * 52;
-    dustBase[i * 3] = x;
-    dustBase[i * 3 + 1] = y;
-    dustBase[i * 3 + 2] = z;
-    dustPositions[i * 3] = x;
-    dustPositions[i * 3 + 1] = y;
-    dustPositions[i * 3 + 2] = z;
-    dustPhases[i] = Math.random() * Math.PI * 2;
-  }
-  const dustGeo = new THREE.BufferGeometry();
-  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
-  const softParticleTex = trackTex(createSoftParticleTexture());
-  const dustMat = trackMat(
-    new THREE.PointsMaterial({
-      map: softParticleTex,
-      color: 0xdce2e8,
-      size: 0.055,
-      transparent: true,
-      opacity: 0.3,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    })
-  );
-  const dustPoints = new THREE.Points(dustGeo, dustMat);
-  group.add(dustPoints);
+  // Atmospheric Particles & Biological Life (dust, pollen, pool/courtyard mist, lamp moths,
+  // startle-reactive urban birds, loading-alley rats, and wind-swaying palms/shrubs/ferns/weeds/ivy)
+  const life = createAtmosphericLife({
+    bounds: { minX: -31, maxX: 31, minY: 0, maxY: 6.0, minZ: -23.5, maxZ: 31 },
+    dustCount: 420,
+    pollenCount: 160,
+    mistZones: [
+      // Humid vapor wisps drifting over the East swimming pool water
+      { position: [26.25, 0.04, -2.5], radius: 3.4, count: 10, color: 0xcbeaf2 },
+      { position: [26.25, 0.04, -10.5], radius: 3.4, count: 10, color: 0xcbeaf2 },
+      // Low mist over wet courtyard asphalt & porte-cochère approach
+      { position: [0.0, 0.02, 16.5], radius: 6.5, count: 10, color: 0xd6e0ea },
+      { position: [-14.0, 0.02, 22.0], radius: 5.5, count: 8, color: 0xd6e0ea },
+      { position: [14.0, 0.02, 20.0], radius: 5.5, count: 8, color: 0xd6e0ea },
+      // Damp mist in West Loading Alley
+      { position: [-27.5, 0.02, -13.0], radius: 4.5, count: 7, color: 0xcdd6de },
+    ],
+    lampSwarms: [
+      // 6 Courtyard Streetlamps
+      { position: [-28.25, 5.05, 29.0], count: 8, radius: 0.95, color: 0xffe4b8 },
+      { position: [-9.75, 5.05, 29.5], count: 8, radius: 0.95, color: 0xffe4b8 },
+      { position: [9.75, 5.05, 29.5], count: 8, radius: 0.95, color: 0xffe4b8 },
+      { position: [28.25, 5.05, 29.0], count: 8, radius: 0.95, color: 0xffe4b8 },
+      { position: [-28.25, 5.05, 11.0], count: 7, radius: 0.9, color: 0xffe4b8 },
+      { position: [28.25, 5.05, 15.0], count: 7, radius: 0.9, color: 0xffe4b8 },
+      // Backlit "DREADVIEW HOTEL" facade sign
+      { position: [-2.8, 5.6, 3.88], count: 7, radius: 0.85, color: 0xffd792 },
+      { position: [2.8, 5.6, 3.88], count: 7, radius: 0.85, color: 0xffd792 },
+      // Porte-cochère & facade sconces
+      { position: [0.0, 3.48, 6.2], count: 7, radius: 0.78, color: 0xffdca8 },
+      { position: [-14.0, 3.36, 4.25], count: 6, radius: 0.72, color: 0xffe0ad },
+      { position: [14.0, 3.36, 4.25], count: 6, radius: 0.72, color: 0xffe0ad },
+      // Pool, cabana & patio bar lights
+      { position: [26.25, 0.55, -6.5], count: 6, radius: 1.25, color: 0x9ceeff },
+      { position: [26.2, 2.75, -19.5], count: 6, radius: 0.8, color: 0xffd89c },
+      { position: [21.4, 2.48, 6.8], count: 6, radius: 0.75, color: 0xffd594 },
+    ],
+    birdPerches: [
+      // Courtyard concrete planter rims
+      { position: [-9.9, 0.79, 4.95], roamRadius: 12, circleHeight: 8.0 },
+      { position: [9.7, 0.79, 4.95], roamRadius: 12, circleHeight: 8.5 },
+      { position: [-16.1, 0.79, 28.8], roamRadius: 11, circleHeight: 7.5 },
+      { position: [23.5, 0.79, 18.6], roamRadius: 11, circleHeight: 8.0 },
+      // Guard shack roof overhang (top Y = 3.17)
+      { position: [-21.2, 3.17, 22.0], roamRadius: 13, circleHeight: 7.0 },
+      { position: [-24.0, 3.17, 24.6], roamRadius: 12, circleHeight: 7.5 },
+      // North cabana pergola rafters (top Y = 3.23)
+      { position: [23.5, 3.23, -17.3], roamRadius: 11, circleHeight: 7.5 },
+      { position: [28.9, 3.23, -21.9], roamRadius: 12, circleHeight: 8.0 },
+      // Compound perimeter security walls (top rail Y = 2.99 / pillars Y = 3.10)
+      { position: [-6.0, 2.99, 32.0], roamRadius: 13, circleHeight: 7.5 },
+      { position: [14.0, 2.99, 32.0], roamRadius: 12, circleHeight: 8.0 },
+      { position: [-32.0, 2.99, 2.0], roamRadius: 11, circleHeight: 7.5 },
+      { position: [32.0, 2.99, -4.0], roamRadius: 11, circleHeight: 7.5 },
+    ],
+    critterRuns: [
+      // West Loading Alley & dumpster baseboard runs
+      { start: [-31.35, 0.0, -21.2], end: [-31.35, 0.0, -7.8] },
+      { start: [-25.1, 0.0, -20.2], end: [-25.1, 0.0, -11.4] },
+      { start: [-22.45, 0.0, 1.8], end: [-22.45, 0.0, 8.8] },
+      { start: [-31.35, 0.0, -4.2], end: [-31.35, 0.0, 6.0] },
+    ],
+    foliage: [
+      // Lush wind-swaying palm trees framing pool deck & courtyard flanks
+      { position: [30.7, 0, -22.5], kind: 'palm', scale: 1.08 },
+      { position: [30.7, 0, -13.6], kind: 'palm', scale: 0.96 },
+      { position: [30.7, 0, 2.4], kind: 'palm', scale: 1.04 },
+      { position: [30.7, 0, 9.8], kind: 'palm', scale: 0.92 },
+      { position: [-27.6, 0, 29.8], kind: 'palm', scale: 1.1 },
+      { position: [27.6, 0, 29.8], kind: 'palm', scale: 1.06 },
+      { position: [-19.6, 0, 7.2], kind: 'palm', scale: 0.95 },
+      { position: [19.2, 0, 14.4], kind: 'palm', scale: 0.98 },
+
+      // Courtyard concrete planter shrubs (3 layered clusters per planter)
+      { position: [-9.5, 0.75, 4.7], kind: 'shrub', scale: 1.0 },
+      { position: [-8.8, 0.75, 4.7], kind: 'shrub', scale: 1.15 },
+      { position: [-8.1, 0.75, 4.7], kind: 'shrub', scale: 0.95 },
+      { position: [7.9, 0.75, 4.7], kind: 'shrub', scale: 0.95 },
+      { position: [8.6, 0.75, 4.7], kind: 'shrub', scale: 1.15 },
+      { position: [9.3, 0.75, 4.7], kind: 'shrub', scale: 1.0 },
+      { position: [-15.8, 0.75, 28.5], kind: 'shrub', scale: 1.05 },
+      { position: [-15.0, 0.75, 28.5], kind: 'shrub', scale: 1.18 },
+      { position: [-14.2, 0.75, 28.5], kind: 'shrub', scale: 1.0 },
+      { position: [21.8, 0.75, 18.2], kind: 'shrub', scale: 1.0 },
+      { position: [22.5, 0.75, 18.2], kind: 'shrub', scale: 1.16 },
+      { position: [23.2, 0.75, 18.2], kind: 'shrub', scale: 0.98 },
+
+      // Perimeter & pool-deck ground shrubs
+      { position: [21.2, 0, -22.6], kind: 'shrub', scale: 1.25 },
+      { position: [30.8, 0, -17.6], kind: 'shrub', scale: 1.18 },
+      { position: [-26.2, 0, 24.4], kind: 'shrub', scale: 1.2 },
+
+      // Indoor marble-pot ferns (Lobby, Lounge, Conference)
+      { position: [-3.2, 0.57, 2.2], kind: 'fern', scale: 1.05 },
+      { position: [3.2, 0.57, 2.2], kind: 'fern', scale: 1.05 },
+      { position: [6.8, 0.57, 2.2], kind: 'fern', scale: 1.0 },
+      { position: [19.0, 0.57, 2.1], kind: 'fern', scale: 1.0 },
+      { position: [-3.3, 0.57, -23.1], kind: 'fern', scale: 1.05 },
+      { position: [-13.7, 0.57, -23.1], kind: 'fern', scale: 1.05 },
+
+      // Pool-deck accent ferns & trailing cabana pergola ivy
+      { position: [21.3, 0, -17.2], kind: 'fern', scale: 1.2 },
+      { position: [21.3, 0, -22.0], kind: 'fern', scale: 1.15 },
+      { position: [30.6, 0, -6.5], kind: 'fern', scale: 1.25 },
+      { position: [21.1, 0, 3.2], kind: 'fern', scale: 1.15 },
+      { position: [23.2, 3.05, -22.0], kind: 'ivy', scale: 1.1 },
+      { position: [29.2, 3.05, -22.0], kind: 'ivy', scale: 1.1 },
+      { position: [23.2, 3.05, -17.2], kind: 'ivy', scale: 1.05 },
+      { position: [29.2, 3.05, -17.2], kind: 'ivy', scale: 1.05 },
+
+      // Concrete-crack weeds along perimeter baseboards, guard shack & loading alley
+      { position: [-31.4, 0, -22.2], kind: 'weed', scale: 1.1 },
+      { position: [-31.4, 0, -14.2], kind: 'weed', scale: 1.0 },
+      { position: [-31.4, 0, -2.5], kind: 'weed', scale: 1.15 },
+      { position: [-31.4, 0, 8.2], kind: 'weed', scale: 0.95 },
+      { position: [-25.4, 0, 25.6], kind: 'weed', scale: 1.05 },
+      { position: [-22.3, 0, -6.4], kind: 'weed', scale: 0.9 },
+      { position: [31.4, 0, 22.0], kind: 'weed', scale: 1.05 },
+      { position: [12.5, 0, 31.4], kind: 'weed', scale: 1.0 },
+      { position: [-8.5, 0, 31.4], kind: 'weed', scale: 1.1 },
+    ],
+  });
+  group.add(life.group);
 
   // ==========================================================================
   // 12. 14 REACTIVE HINGED STEEL SILHOUETTE TARGETS
@@ -2457,7 +2531,6 @@ export function buildHotelLevel(
       poolWaterMat.emissiveIntensity = 0.55;
       glowConeMat.opacity = 0.075;
       for (const b of streetlampBulbs) b.emissiveIntensity = 2.4;
-      dustMat.opacity = 0.3;
 
       for (const f of fixtures) {
         const scale =
@@ -2483,7 +2556,6 @@ export function buildHotelLevel(
       poolWaterMat.emissiveIntensity = 0.95;
       glowConeMat.opacity = 0.14;
       for (const b of streetlampBulbs) b.emissiveIntensity = 3.2;
-      dustMat.opacity = 0.16;
 
       for (const f of fixtures) {
         if (f.zone === 'exterior' || f.zone === 'pool') {
@@ -2519,7 +2591,6 @@ export function buildHotelLevel(
       poolWaterMat.emissiveIntensity = 0.3;
       glowConeMat.opacity = 0.0;
       for (const b of streetlampBulbs) b.emissiveIntensity = 0.4;
-      dustMat.opacity = 0.38;
 
       for (const f of fixtures) {
         const scale = f.zone === 'exterior' ? 0.35 : f.zone === 'pool' ? 0.45 : 0.72;
@@ -2533,6 +2604,7 @@ export function buildHotelLevel(
     for (const cone of streetlampCones) {
       cone.visible = preset !== 'harsh_sun';
     }
+    life.setLightingMood(preset);
   };
 
   // ==========================================================================
@@ -2565,18 +2637,8 @@ export function buildHotelLevel(
       }
       poolWaterMesh.position.y = -0.14 + Math.sin(elapsed * 1.4) * 0.008;
 
-      // 2. Drifting atmospheric dust/mist particles
-      const posAttr = dustGeo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < DUST_COUNT; i++) {
-        const ph = dustPhases[i];
-        posAttr.setXYZ(
-          i,
-          dustBase[i * 3] + Math.sin(elapsed * 0.26 + ph) * 0.35,
-          dustBase[i * 3 + 1] + Math.sin(elapsed * 0.18 + ph * 1.3) * 0.16,
-          dustBase[i * 3 + 2] + Math.cos(elapsed * 0.22 + ph * 0.8) * 0.35
-        );
-      }
-      posAttr.needsUpdate = true;
+      // 2. Atmospheric particles, lamp moths, urban birds, alley rats & wind-swaying foliage
+      life.update(dt, elapsed);
 
       // 3. Spring-hinge reactive steel target physics
       const DOWN_ANGLE = -Math.PI * 0.48;
@@ -2619,6 +2681,7 @@ export function buildHotelLevel(
     registerBulletImpact(hit: TargetHitResult): void {
       if (!hit.hit) return;
 
+      life.startleNear(hit.point, 18);
       spawnImpactBurst(hit.point, hit.normal, hit.isSteelTarget);
 
       const decal = decalPool[decalCursor];
@@ -2672,6 +2735,9 @@ export function buildHotelLevel(
     },
 
     dispose(): void {
+      group.remove(life.group);
+      life.dispose();
+
       scene.remove(group);
 
       const disposedGeos = new Set<THREE.BufferGeometry>();

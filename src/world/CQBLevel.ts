@@ -7,6 +7,7 @@ import type {
   TargetHitResult,
 } from '../types/bodycam';
 import { createProceduralMaterialLibrary, type ProceduralMaterialLibrary } from './ProceduralTextures';
+import { createAtmosphericLife } from './AtmosphericLife';
 
 // ============================================================================
 // Geometry & Procedural Texture Helpers
@@ -154,53 +155,80 @@ function createBulletHoleTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Soft volumetric light shaft gradient texture with subtle boarded-window slats */
+/** Soft volumetric light shaft gradient texture with subtle boarded-window slats & haze falloff */
 function createSunbeamTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 256;
   const ctx = c.getContext('2d')!;
 
+  // Smooth multi-stop vertical attenuation from clerestory opening down to warehouse floor
   const vGrad = ctx.createLinearGradient(0, 0, 0, 256);
-  vGrad.addColorStop(0, 'rgba(255, 255, 255, 0.0)');
-  vGrad.addColorStop(0.08, 'rgba(255, 255, 255, 0.85)');
-  vGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.32)');
+  vGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  vGrad.addColorStop(0.06, 'rgba(255, 255, 255, 0.58)');
+  vGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.88)');
+  vGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.44)');
+  vGrad.addColorStop(0.75, 'rgba(255, 255, 255, 0.14)');
+  vGrad.addColorStop(0.92, 'rgba(255, 255, 255, 0.03)');
   vGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
   ctx.fillStyle = vGrad;
   ctx.fillRect(0, 0, 256, 256);
 
+  // Subtle internal volumetric ray striations (boarded-window light fingers)
   ctx.globalCompositeOperation = 'destination-in';
   const hGrad = ctx.createLinearGradient(0, 0, 256, 0);
-  hGrad.addColorStop(0.0, 'rgba(255,255,255,0)');
-  hGrad.addColorStop(0.2, 'rgba(255,255,255,0.9)');
-  hGrad.addColorStop(0.38, 'rgba(255,255,255,0.45)');
-  hGrad.addColorStop(0.52, 'rgba(255,255,255,1.0)');
-  hGrad.addColorStop(0.72, 'rgba(255,255,255,0.5)');
-  hGrad.addColorStop(0.84, 'rgba(255,255,255,0.85)');
-  hGrad.addColorStop(1.0, 'rgba(255,255,255,0)');
+  hGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  hGrad.addColorStop(0.12, 'rgba(255, 255, 255, 0.28)');
+  hGrad.addColorStop(0.24, 'rgba(255, 255, 255, 0.85)');
+  hGrad.addColorStop(0.36, 'rgba(255, 255, 255, 0.48)');
+  hGrad.addColorStop(0.5, 'rgba(255, 255, 255, 1.0)');
+  hGrad.addColorStop(0.66, 'rgba(255, 255, 255, 0.54)');
+  hGrad.addColorStop(0.78, 'rgba(255, 255, 255, 0.82)');
+  hGrad.addColorStop(0.9, 'rgba(255, 255, 255, 0.24)');
+  hGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
   ctx.fillStyle = hGrad;
   ctx.fillRect(0, 0, 256, 256);
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
   return tex;
 }
 
-/** Vertical fade texture for exterior floodlight tower volumetric cones */
+/** Soft vertical & radial-feathered volumetric cone texture for exterior floodlight towers */
 function createFloodConeTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
-  c.width = 64;
+  c.width = 128;
   c.height = 256;
   const ctx = c.getContext('2d')!;
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.85)');
-  grad.addColorStop(0.22, 'rgba(255, 255, 255, 0.42)');
-  grad.addColorStop(0.72, 'rgba(255, 255, 255, 0.09)');
-  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 256);
+
+  const vGrad = ctx.createLinearGradient(0, 0, 0, 256);
+  vGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  vGrad.addColorStop(0.05, 'rgba(255, 255, 255, 0.82)');
+  vGrad.addColorStop(0.24, 'rgba(255, 255, 255, 0.44)');
+  vGrad.addColorStop(0.56, 'rgba(255, 255, 255, 0.16)');
+  vGrad.addColorStop(0.84, 'rgba(255, 255, 255, 0.04)');
+  vGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Subtle vertical beam striations around the cylinder circumference for airy haze variation
+  ctx.globalCompositeOperation = 'destination-in';
+  const hGrad = ctx.createLinearGradient(0, 0, 128, 0);
+  hGrad.addColorStop(0.0, 'rgba(255, 255, 255, 0.72)');
+  hGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.96)');
+  hGrad.addColorStop(0.35, 'rgba(255, 255, 255, 0.68)');
+  hGrad.addColorStop(0.52, 'rgba(255, 255, 255, 1.0)');
+  hGrad.addColorStop(0.7, 'rgba(255, 255, 255, 0.74)');
+  hGrad.addColorStop(0.86, 'rgba(255, 255, 255, 0.94)');
+  hGrad.addColorStop(1.0, 'rgba(255, 255, 255, 0.72)');
+  ctx.fillStyle = hGrad;
+  ctx.fillRect(0, 0, 128, 256);
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
   return tex;
 }
 
@@ -469,6 +497,8 @@ interface FloodlightRig {
   light: THREE.PointLight;
   lensMat: THREE.MeshStandardMaterial;
   coneMat: THREE.MeshBasicMaterial;
+  outerConeMat: THREE.MeshBasicMaterial;
+  phaseOffset: number;
 }
 
 interface ImpactParticle {
@@ -1931,9 +1961,10 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
   emergLight.position.set(-10.1, 2.95, 2.5);
   group.add(emergLight);
 
-  // 4 Tall Exterior Floodlight Towers with Soft Volumetric Light Cones
+  // 4 Tall Exterior Floodlight Towers with Layered Soft Volumetric Light Cones
   const floodConeTex = trackTex(createFloodConeTexture());
-  const floodConeGeo = new THREE.CylinderGeometry(0.42, 4.4, 8.2, 16, 1, true);
+  const floodConeGeo = new THREE.CylinderGeometry(0.42, 4.4, 8.2, 20, 1, true);
+  const floodOuterConeGeo = new THREE.CylinderGeometry(0.62, 5.8, 9.2, 20, 1, true);
   const poleGeo = new THREE.CylinderGeometry(0.1, 0.16, 8.4, 10);
   const floodlights: FloodlightRig[] = [];
 
@@ -1944,7 +1975,7 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
     { x: 16.6, z: -28.6, aimX: 11.0, aimZ: -19.5 },
   ];
 
-  for (const ts of towerSpecs) {
+  towerSpecs.forEach((ts, idx) => {
     // Concrete pedestal base + collider
     addBox(0.75, 0.55, 0.75, ts.x, 0.275, ts.z, mats.concreteWall, {
       tileSize: 1.0,
@@ -1987,13 +2018,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
       headGroup.add(lens);
     }
 
-    // Soft additive volumetric floodlight cone angled into the yard
+    // Layered soft additive volumetric floodlight cone (inner beam + wider penumbra haze)
     const coneMat = trackMat(
       new THREE.MeshBasicMaterial({
         map: floodConeTex,
         color: 0xffe8c6,
         transparent: true,
-        opacity: 0.075,
+        opacity: 0.068,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -2004,14 +2035,30 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
     cone.rotation.x = -0.56;
     headGroup.add(cone);
 
+    const outerConeMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        map: floodConeTex,
+        color: 0xffeed6,
+        transparent: true,
+        opacity: 0.028,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    const outerCone = new THREE.Mesh(floodOuterConeGeo, outerConeMat);
+    outerCone.position.set(0, -3.95, 2.6);
+    outerCone.rotation.x = -0.56;
+    headGroup.add(outerCone);
+
     const fLight = new THREE.PointLight(0xffe6bf, 10.0, 26.0, 1.7);
     fLight.position.set(ts.x + Math.sin(yaw) * 2.2, 6.4, ts.z + Math.cos(yaw) * 2.2);
     group.add(fLight);
 
-    floodlights.push({ light: fLight, lensMat, coneMat });
-  }
+    floodlights.push({ light: fLight, lensMat, coneMat, outerConeMat, phaseOffset: idx * 1.93 });
+  });
 
-  // Volumetric Sunbeam Shafts streaming from the 2 North clerestory windows
+  // Layered Volumetric Sunbeam Shafts streaming from the 2 North clerestory windows
   const sunbeamTex = trackTex(createSunbeamTexture());
   const sunbeamMat = trackMat(
     new THREE.MeshBasicMaterial({
@@ -2024,8 +2071,20 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
       side: THREE.DoubleSide,
     })
   );
+  const sunbeamHaloMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sunbeamTex,
+      color: 0xdbe7f2,
+      transparent: true,
+      opacity: 0.048,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
 
   const beamGeo = new THREE.PlaneGeometry(3.2, 7.6);
+  const beamHaloGeo = new THREE.PlaneGeometry(4.4, 8.2);
   for (const [wx1, wx2] of winRanges) {
     const wc = (wx1 + wx2) * 0.5;
     const shaftGroup = new THREE.Group();
@@ -2036,19 +2095,32 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
     const planeA = new THREE.Mesh(beamGeo, sunbeamMat);
     const planeB = new THREE.Mesh(beamGeo, sunbeamMat);
     planeB.rotation.y = Math.PI * 0.28;
-    shaftGroup.add(planeA, planeB);
+    const haloPlane = new THREE.Mesh(beamHaloGeo, sunbeamHaloMat);
+    haloPlane.rotation.y = -Math.PI * 0.18;
+    shaftGroup.add(planeA, planeB, haloPlane);
     group.add(shaftGroup);
   }
 
-  // Floating 3D Dust Mote Particles across indoor warehouse + outdoor yard
-  const DUST_COUNT = 440;
+  // Sunlit Floating Lint & Dust Motes concentrated inside clerestory sunbeams & open bay light shafts
+  const DUST_COUNT = 220;
   const dustPositions = new Float32Array(DUST_COUNT * 3);
   const dustBase = new Float32Array(DUST_COUNT * 3);
   const dustPhases = new Float32Array(DUST_COUNT);
+  const beamZones: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number }> = [
+    // Clerestory Window 1 & 2 sunbeam volumes
+    { x: -5.45, y: 2.0, z: -11.35, rx: 2.2, ry: 1.65, rz: 2.6 },
+    { x: 5.65, y: 2.0, z: -11.35, rx: 2.2, ry: 1.65, rz: 2.6 },
+    // Open roll-up bay door light thresholds (BAY 01 - BAY 04)
+    { x: -16.8, y: 1.65, z: 4.5, rx: 2.0, ry: 1.35, rz: 2.1 },
+    { x: -16.8, y: 1.65, z: -8.3, rx: 2.0, ry: 1.35, rz: 2.1 },
+    { x: 0.0, y: 1.65, z: -12.6, rx: 2.1, ry: 1.35, rz: 2.0 },
+    { x: 12.0, y: 1.65, z: -12.6, rx: 2.1, ry: 1.35, rz: 2.0 },
+  ];
   for (let i = 0; i < DUST_COUNT; i++) {
-    const x = -34 + Math.random() * 50;
-    const y = 0.25 + Math.random() * (CEIL_H - 0.55);
-    const z = -28 + Math.random() * 40;
+    const zone = beamZones[i % beamZones.length];
+    const x = zone.x + (Math.random() * 2 - 1) * zone.rx;
+    const y = Math.max(0.25, Math.min(CEIL_H - 0.35, zone.y + (Math.random() * 2 - 1) * zone.ry));
+    const z = zone.z + (Math.random() * 2 - 1) * zone.rz;
     dustBase[i * 3] = x;
     dustBase[i * 3 + 1] = y;
     dustBase[i * 3 + 2] = z;
@@ -2063,16 +2135,124 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
   const dustMat = trackMat(
     new THREE.PointsMaterial({
       map: softParticleTex,
-      color: 0xd8dce0,
-      size: 0.055,
+      color: 0xe8edf2,
+      size: 0.062,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.42,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     })
   );
   const dustPoints = new THREE.Points(dustGeo, dustMat);
   group.add(dustPoints);
+
+  // ==========================================================================
+  // 8B. LAYERED ATMOSPHERIC PARTICLES & URBAN BIOLOGICAL LIFE
+  //     (Industrial dust, outdoor pollen, bay mist, lamp moths, urban birds,
+  //      scurrying alley/warehouse rats, and wind-swaying perimeter weeds/ivy)
+  // ==========================================================================
+  const life = createAtmosphericLife({
+    bounds: { minX: -35.0, maxX: 17.0, minY: 0.2, maxY: 4.5, minZ: -29.0, maxZ: 13.0 },
+    dustCount: 480,
+    pollenCount: 220,
+    mistZones: [
+      // Humid low-lying mist wisps drifting near the 4 open roll-up bay doors
+      { position: [-19.2, 0.32, 4.5], radius: 3.8, count: 16, color: 0xbcc8d4 },
+      { position: [-19.2, 0.32, -8.3], radius: 3.8, count: 16, color: 0xbcc8d4 },
+      { position: [0.0, 0.32, -15.2], radius: 3.8, count: 16, color: 0xbcc8d4 },
+      { position: [12.0, 0.32, -15.2], radius: 3.6, count: 14, color: 0xbcc8d4 },
+      // Container yard asphalt & drainage trench humidity wisps
+      { position: [-26.5, 0.28, -2.5], radius: 5.5, count: 18, color: 0xaab8c6 },
+      { position: [-4.8, 0.28, -22.2], radius: 5.2, count: 18, color: 0xaab8c6 },
+      { position: [8.8, 0.28, -23.8], radius: 4.5, count: 14, color: 0xaab8c6 },
+    ],
+    lampSwarms: [
+      // 4 tall exterior floodlight towers
+      { position: [-33.2, 7.6, 11.4], count: 12, radius: 1.35, color: 0xffe8c2 },
+      { position: [-33.2, 7.6, -27.0], count: 12, radius: 1.35, color: 0xffe8c2 },
+      { position: [-5.7, 7.6, -27.2], count: 12, radius: 1.35, color: 0xffe8c2 },
+      { position: [15.5, 7.6, -27.0], count: 12, radius: 1.35, color: 0xffe8c2 },
+      // 5 interior overhead fluorescent fixtures
+      { position: [0.0, 3.72, 10.0], count: 7, radius: 0.85, color: 0xd8f0e2 },
+      { position: [-1.2, 3.72, 1.5], count: 8, radius: 0.95, color: 0xd8f0e2 },
+      { position: [1.4, 3.72, -7.5], count: 8, radius: 0.95, color: 0xd8f0e2 },
+      { position: [12.2, 3.72, 2.8], count: 6, radius: 0.8, color: 0xd8f0e2 },
+      { position: [12.4, 3.72, -8.6], count: 7, radius: 0.85, color: 0xd8f0e2 },
+      // West loading dock emergency exit beacon
+      { position: [-10.1, 2.95, 2.5], count: 6, radius: 0.7, color: 0xff6644 },
+    ],
+    birdPerches: [
+      // Perched atop shipping containers (H = 2.65m)
+      { position: [-5.8, 2.66, -21.4], roamRadius: 11, circleHeight: 8.5 },
+      { position: [-2.6, 2.66, -22.6], roamRadius: 10, circleHeight: 9.0 },
+      { position: [10.4, 2.66, -23.1], roamRadius: 11, circleHeight: 8.2 },
+      { position: [13.2, 2.66, -24.1], roamRadius: 10, circleHeight: 9.2 },
+      { position: [-29.3, 2.66, -2.8], roamRadius: 11, circleHeight: 8.0 },
+      { position: [-29.7, 2.66, 0.5], roamRadius: 10, circleHeight: 8.8 },
+      // Warehouse roof parapet edges (Y = CEIL_H + 0.91 = 5.11m)
+      { position: [-10.5, 5.11, -14.0], roamRadius: 13, circleHeight: 10.0 },
+      { position: [5.5, 5.11, -14.0], roamRadius: 13, circleHeight: 10.5 },
+      { position: [-18.0, 5.11, -1.5], roamRadius: 12, circleHeight: 9.8 },
+      { position: [-18.0, 5.11, 9.2], roamRadius: 12, circleHeight: 9.5 },
+      // Concrete jersey barriers (top crest Y = 1.0m)
+      { position: [-24.2, 1.0, 6.4], roamRadius: 9, circleHeight: 7.5 },
+      { position: [-13.8, 1.0, -19.5], roamRadius: 10, circleHeight: 7.8 },
+      { position: [4.8, 1.0, -19.2], roamRadius: 10, circleHeight: 8.0 },
+    ],
+    critterRuns: [
+      // Scurrying along shipping container bases
+      { start: [-7.4, 0, -20.55], end: [-1.6, 0, -20.55] },
+      { start: [8.6, 0, -22.05], end: [14.4, 0, -22.05] },
+      { start: [-28.05, 0, -4.4], end: [-28.05, 0, 1.4] },
+      // Outdoor pallet stacks & exterior warehouse/perimeter baseboards
+      { start: [-35.45, 0, -25.0], end: [-35.45, 0, -17.5] },
+      { start: [-16.8, 0, -14.35], end: [-10.5, 0, -14.35] },
+      // Indoor warehouse wall baseboards & storage alcoves
+      { start: [-17.65, 0, -13.4], end: [-17.65, 0, -10.8] },
+      { start: [-8.6, 0, -13.65], end: [-2.6, 0, -13.65] },
+      { start: [8.0, 0, 13.65], end: [12.4, 0, 13.65] },
+    ],
+    foliage: [
+      // West perimeter chain-link fence base weeds & creeping ivy draping down the mesh
+      { position: [-35.62, 0, 10.8], kind: 'weed', scale: 1.05 },
+      { position: [-35.62, 2.55, 6.2], kind: 'ivy', scale: 1.15 },
+      { position: [-35.62, 0, 1.5], kind: 'weed', scale: 0.9 },
+      { position: [-35.62, 2.65, -5.8], kind: 'ivy', scale: 1.2 },
+      { position: [-35.62, 0, -12.4], kind: 'weed', scale: 1.1 },
+      { position: [-35.62, 2.5, -19.6], kind: 'ivy', scale: 1.1 },
+      { position: [-35.62, 0, -26.8], kind: 'weed', scale: 1.0 },
+      // North perimeter chain-link fence base weeds & creeping ivy
+      { position: [-30.5, 2.55, -29.62], kind: 'ivy', scale: 1.15 },
+      { position: [-23.2, 0, -29.62], kind: 'weed', scale: 1.0 },
+      { position: [-14.6, 2.65, -29.62], kind: 'ivy', scale: 1.2 },
+      { position: [-8.4, 0, -29.62], kind: 'weed', scale: 0.95 },
+      { position: [1.4, 2.5, -29.62], kind: 'ivy', scale: 1.1 },
+      { position: [9.6, 0, -29.62], kind: 'weed', scale: 1.05 },
+      { position: [15.4, 2.55, -29.62], kind: 'ivy', scale: 1.1 },
+      // South-West & East-North perimeter fence corners
+      { position: [-31.4, 0, 13.62], kind: 'weed', scale: 1.0 },
+      { position: [-24.6, 2.5, 13.62], kind: 'ivy', scale: 1.1 },
+      { position: [-19.4, 0, 13.62], kind: 'weed', scale: 0.85 },
+      { position: [17.62, 0, -25.8], kind: 'weed', scale: 0.95 },
+      { position: [17.62, 2.6, -19.2], kind: 'ivy', scale: 1.15 },
+      { position: [17.62, 0, -15.4], kind: 'weed', scale: 0.9 },
+      // Concrete jersey barrier edges & yard asphalt expansion cracks
+      { position: [-24.55, 0, 5.45], kind: 'weed', scale: 0.8 },
+      { position: [-23.85, 0, -11.55], kind: 'weed', scale: 0.85 },
+      { position: [-27.55, 0, -16.85], kind: 'weed', scale: 0.8 },
+      { position: [-12.45, 0, -19.85], kind: 'weed', scale: 0.85 },
+      { position: [6.15, 0, -19.55], kind: 'weed', scale: 0.8 },
+      { position: [0.75, 0, -26.75], kind: 'weed', scale: 0.85 },
+      // Container corners, generator skid & exterior warehouse wall cracks
+      { position: [-30.95, 0, -4.65], kind: 'weed', scale: 0.9 },
+      { position: [-33.85, 0, -23.4], kind: 'weed', scale: 0.95 },
+      { position: [-18.3, 0, 0.2], kind: 'weed', scale: 0.8 },
+      { position: [-18.3, 1.95, -12.6], kind: 'ivy', scale: 0.95 },
+      { position: [-6.4, 0, -14.3], kind: 'weed', scale: 0.85 },
+      { position: [6.2, 0, -14.3], kind: 'weed', scale: 0.8 },
+    ],
+  });
+  group.add(life.group);
 
   // ==========================================================================
   // 9. 14 INTERACTIVE TACTICAL STEEL SILHOUETTE TARGETS (INDOOR + OUTDOOR)
@@ -2400,6 +2580,10 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
   // 12. LIGHTING PRESET CONTROLLER & UPDATE LOOP
   // ==========================================================================
   let currentPreset: BodycamSettings['lightingPreset'] = 'overcast_cqb';
+  let sunbeamBaseOpacity = 0.11;
+  let sunbeamHaloBaseOpacity = 0.048;
+  let floodConeBaseOpacity = 0.068;
+  let floodOuterConeBaseOpacity = 0.028;
 
   const setLightingPreset = (preset: BodycamSettings['lightingPreset']): void => {
     currentPreset = preset;
@@ -2416,8 +2600,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
       hemiLight.intensity = 0.68;
 
       sunbeamMat.color.setHex(0xcfdde8);
-      sunbeamMat.opacity = 0.11;
-      dustMat.opacity = 0.34;
+      sunbeamHaloMat.color.setHex(0xdbe7f2);
+      sunbeamBaseOpacity = 0.11;
+      sunbeamHaloBaseOpacity = 0.048;
+      sunbeamMat.opacity = sunbeamBaseOpacity;
+      sunbeamHaloMat.opacity = sunbeamHaloBaseOpacity;
+      dustMat.color.setHex(0xe4eaf0);
+      dustMat.opacity = 0.42;
 
       for (const f of fixtures) {
         f.baseIntensity = 6.5;
@@ -2427,10 +2616,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
         f.light.intensity = 6.5;
       }
 
+      floodConeBaseOpacity = 0.068;
+      floodOuterConeBaseOpacity = 0.028;
       for (const fl of floodlights) {
         fl.light.intensity = 10.0;
         fl.lensMat.emissiveIntensity = 2.0;
-        fl.coneMat.opacity = 0.065;
+        fl.coneMat.opacity = floodConeBaseOpacity;
+        fl.outerConeMat.opacity = floodOuterConeBaseOpacity;
       }
 
       emergLight.intensity = 1.4;
@@ -2447,8 +2639,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
       hemiLight.intensity = 0.18;
 
       sunbeamMat.color.setHex(0x3a5a8a);
-      sunbeamMat.opacity = 0.035;
-      dustMat.opacity = 0.18;
+      sunbeamHaloMat.color.setHex(0x466b9e);
+      sunbeamBaseOpacity = 0.038;
+      sunbeamHaloBaseOpacity = 0.018;
+      sunbeamMat.opacity = sunbeamBaseOpacity;
+      sunbeamHaloMat.opacity = sunbeamHaloBaseOpacity;
+      dustMat.color.setHex(0x9fb8d8);
+      dustMat.opacity = 0.22;
 
       for (const f of fixtures) {
         if (f.keepInNightRaid) {
@@ -2464,10 +2661,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
         }
       }
 
+      floodConeBaseOpacity = 0.14;
+      floodOuterConeBaseOpacity = 0.062;
       for (const fl of floodlights) {
         fl.light.intensity = 22.0;
         fl.lensMat.emissiveIntensity = 3.8;
-        fl.coneMat.opacity = 0.14;
+        fl.coneMat.opacity = floodConeBaseOpacity;
+        fl.outerConeMat.opacity = floodOuterConeBaseOpacity;
       }
 
       emergLight.intensity = 5.5;
@@ -2485,8 +2685,13 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
       hemiLight.intensity = 0.72;
 
       sunbeamMat.color.setHex(0xffe5b4);
-      sunbeamMat.opacity = 0.22;
-      dustMat.opacity = 0.44;
+      sunbeamHaloMat.color.setHex(0xfff0cc);
+      sunbeamBaseOpacity = 0.22;
+      sunbeamHaloBaseOpacity = 0.095;
+      sunbeamMat.opacity = sunbeamBaseOpacity;
+      sunbeamHaloMat.opacity = sunbeamHaloBaseOpacity;
+      dustMat.color.setHex(0xfff2d6);
+      dustMat.opacity = 0.56;
 
       for (const f of fixtures) {
         f.baseIntensity = 1.6;
@@ -2496,15 +2701,20 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
         f.light.intensity = 1.6;
       }
 
+      floodConeBaseOpacity = 0.015;
+      floodOuterConeBaseOpacity = 0.006;
       for (const fl of floodlights) {
         fl.light.intensity = 2.5;
         fl.lensMat.emissiveIntensity = 0.6;
-        fl.coneMat.opacity = 0.015;
+        fl.coneMat.opacity = floodConeBaseOpacity;
+        fl.outerConeMat.opacity = floodOuterConeBaseOpacity;
       }
 
       emergLight.intensity = 1.0;
       emergMat.emissiveIntensity = 1.4;
     }
+
+    life.setLightingMood(preset);
   };
 
   // ==========================================================================
@@ -2542,7 +2752,19 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
         f.tubeMat.emissiveIntensity = (currentPreset === 'night_raid' ? 1.1 : 2.6) * factor;
       }
 
-      // 2. Slowly drifting floating dust motes
+      // 1B. Subtle animated volumetric shimmer on sunbeam shafts & floodlight cones
+      const beamShimmer = 0.93 + Math.sin(elapsed * 0.72) * 0.05 + Math.sin(elapsed * 1.85) * 0.02;
+      sunbeamMat.opacity = sunbeamBaseOpacity * beamShimmer;
+      sunbeamHaloMat.opacity = sunbeamHaloBaseOpacity * (0.91 + Math.cos(elapsed * 0.58) * 0.09);
+      floodConeTex.offset.x = (elapsed * 0.016) % 1;
+      for (const fl of floodlights) {
+        const conePulse =
+          0.92 + Math.sin(elapsed * 0.88 + fl.phaseOffset) * 0.06 + Math.sin(elapsed * 2.3 + fl.phaseOffset) * 0.02;
+        fl.coneMat.opacity = floodConeBaseOpacity * conePulse;
+        fl.outerConeMat.opacity = floodOuterConeBaseOpacity * conePulse;
+      }
+
+      // 2. Slowly drifting sunlit lint & dust motes catching light shafts
       const posAttr = dustGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < DUST_COUNT; i++) {
         const ph = dustPhases[i];
@@ -2557,6 +2779,9 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
         );
       }
       posAttr.needsUpdate = true;
+
+      // 2B. Layered atmospheric particles & urban biological life
+      life.update(clampedDt, elapsed);
 
       // 3. Spring-hinge steel target animations
       const DOWN_ANGLE = -Math.PI * 0.48;
@@ -2602,6 +2827,7 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
     registerBulletImpact(hit: TargetHitResult): void {
       if (!hit.hit) return;
 
+      life.startleNear(hit.point, 18);
       spawnImpactBurst(hit.point, hit.normal, hit.isSteelTarget);
 
       const decal = decalPool[decalCursor];
@@ -2656,6 +2882,8 @@ export function createCQBLevel(scene: THREE.Scene): LevelContext {
     },
 
     dispose(): void {
+      group.remove(life.group);
+      life.dispose();
       scene.remove(group);
 
       const disposedGeos = new Set<THREE.BufferGeometry>();

@@ -32,6 +32,7 @@ export interface WeaponMaterials {
   glove: THREE.MeshStandardMaterial;
   gloveDark: THREE.MeshStandardMaterial;
   knuckle: THREE.MeshStandardMaterial;
+  skin: THREE.MeshPhysicalMaterial;
   sleeve: THREE.MeshStandardMaterial;
   cuff: THREE.MeshStandardMaterial;
   carrier: THREE.MeshStandardMaterial;
@@ -797,6 +798,149 @@ function createTacticalTextures(t: Tracker) {
     true
   );
 
+  // Biological human wrist/knuckle skin PBR maps (256x256 warm dermal tone, pores, fine wrist creases, sheen roughness)
+  const SS = 256;
+  const skinDiffuse = createCanvasTex(
+    t,
+    SS,
+    (ctx, s) => {
+      const rand = makePrng(73109);
+      ctx.fillStyle = '#d8ad8e';
+      ctx.fillRect(0, 0, s, s);
+      // Warm subsurface-like capillary blush & tonal variation
+      for (let i = 0; i < 38; i++) {
+        const cx = rand() * s;
+        const cy = rand() * s;
+        const rx = 18 + rand() * 44;
+        const ry = 14 + rand() * 34;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
+        g.addColorStop(0, i % 3 !== 0 ? 'rgba(202, 126, 108, 0.16)' : 'rgba(170, 134, 112, 0.14)');
+        g.addColorStop(1, 'rgba(216, 173, 142, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Subtle forearm/wrist hair & micro-pigment speckle
+      for (let i = 0; i < 2400; i++) {
+        ctx.fillStyle = rand() > 0.45 ? 'rgba(138, 88, 70, 0.085)' : 'rgba(255, 232, 214, 0.075)';
+        ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), 2, 2);
+      }
+      ctx.strokeStyle = 'rgba(72, 54, 42, 0.13)';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < 140; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 3 + rand() * 5;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 1.5, y + len);
+        ctx.stroke();
+      }
+    },
+    2,
+    2,
+    true
+  );
+
+  const skinHeightCanvas = makeCanvas(SS, (ctx, s) => {
+    const rand = makePrng(73110);
+    ctx.fillStyle = '#808080';
+    ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 5400; i++) {
+      const v = rand() > 0.35 ? 114 + Math.floor(rand() * 28) : 86 + Math.floor(rand() * 22);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), 1.5, 1.5);
+    }
+    // Fine transverse wrist skin creases
+    ctx.strokeStyle = 'rgba(78, 78, 78, 0.28)';
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < 16; i++) {
+      const y = rand() * s;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.quadraticCurveTo(s * 0.5, y + (rand() - 0.5) * 10, s, y + (rand() - 0.5) * 6);
+      ctx.stroke();
+    }
+  });
+  const skinNormal = heightCanvasToNormalTex(t, skinHeightCanvas, 0.95, 2, 2);
+
+  const skinRoughness = createCanvasTex(
+    t,
+    SS,
+    (ctx, s) => {
+      const rand = makePrng(73111);
+      ctx.fillStyle = '#a4a4a4';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 24; i++) {
+        const cx = rand() * s;
+        const cy = rand() * s;
+        const r = 14 + rand() * 34;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+        g.addColorStop(0, i % 2 === 0 ? 'rgba(126,126,126,0.34)' : 'rgba(182,182,182,0.28)');
+        g.addColorStop(1, 'rgba(164,164,164,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    },
+    2,
+    2,
+    false
+  );
+
+  // Subtle glove leather/cordura roughness variation (burnished grip areas vs matte backhand)
+  const gloveRoughness = createCanvasTex(
+    t,
+    256,
+    (ctx, s) => {
+      const rand = makePrng(88219);
+      ctx.fillStyle = '#d4d4d4';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = 0; i < 160; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const r = 6 + rand() * 18;
+        const v = 165 + Math.floor(rand() * 68);
+        ctx.fillStyle = `rgba(${v},${v},${v},0.32)`;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    },
+    3,
+    3,
+    false
+  );
+
+  // Combat shirt sleeve ripstop roughness variation (subtle crease sheen)
+  const sleeveRoughness = createCanvasTex(
+    t,
+    256,
+    (ctx, s) => {
+      const rand = makePrng(31341);
+      ctx.fillStyle = '#e6e6e6';
+      ctx.fillRect(0, 0, s, s);
+      for (let i = -s; i < s * 2; i += 36) {
+        ctx.strokeStyle = 'rgba(202,202,202,0.35)';
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i - s * 0.45, s);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 900; i++) {
+        const v = 210 + Math.floor(rand() * 38);
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.fillRect(rand() * s, rand() * s, 2, 1);
+      }
+    },
+    3.5,
+    3.5,
+    false
+  );
+
   return {
     stippleNormal,
     stippleRoughness,
@@ -809,8 +953,13 @@ function createTacticalTextures(t: Tracker) {
     railDiffuse,
     sleeveDiffuse,
     sleeveNormal,
+    sleeveRoughness,
     gloveDiffuse,
     gloveNormal,
+    gloveRoughness,
+    skinDiffuse,
+    skinNormal,
+    skinRoughness,
     knuckleNormal,
     corduraDiffuse,
     corduraNormal,
@@ -886,24 +1035,41 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
       roughnessMap: tex.polymerRoughness,
     }),
     black: std(0x050506, 0.9, 0.0),
-    glove: std(0xffffff, 0.78, 0.02, {
+    glove: std(0xffffff, 0.84, 0.02, {
       map: tex.gloveDiffuse,
       normalMap: tex.gloveNormal,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.82, 0.82),
+      roughnessMap: tex.gloveRoughness,
     }),
-    gloveDark: std(0x9ea39f, 0.82, 0.02, {
+    gloveDark: std(0x9ea39f, 0.86, 0.02, {
       map: tex.gloveDiffuse,
       normalMap: tex.gloveNormal,
-      normalScale: new THREE.Vector2(0.8, 0.8),
+      normalScale: new THREE.Vector2(0.86, 0.86),
+      roughnessMap: tex.gloveRoughness,
     }),
     knuckle: std(0x15181c, 0.38, 0.24, {
       normalMap: tex.knuckleNormal,
       normalScale: new THREE.Vector2(0.65, 0.65),
     }),
-    sleeve: std(0xffffff, 0.88, 0.0, {
+    skin: t.mat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xd4a688,
+        roughness: 0.66,
+        metalness: 0.0,
+        map: tex.skinDiffuse,
+        normalMap: tex.skinNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: tex.skinRoughness,
+        sheen: 0.38,
+        sheenRoughness: 0.62,
+        sheenColor: new THREE.Color(0xdc8872),
+      })
+    ),
+    sleeve: std(0xffffff, 0.92, 0.0, {
       map: tex.sleeveDiffuse,
       normalMap: tex.sleeveNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.9, 0.9),
+      roughnessMap: tex.sleeveRoughness,
     }),
     cuff: std(0xc4cac6, 0.85, 0.02, {
       map: tex.gloveDiffuse,
@@ -1169,9 +1335,15 @@ class Gfx {
       m.quaternion.setFromUnitVectors(Y_AXIS, dir.normalize());
       (parent ?? this.parent).add(m);
 
-      // Subtle reinforced knuckle / PIP joint pad on intermediate joints
+      // Subtle reinforced knuckle / PIP joint pad + accordion flex crease on intermediate joints
       if (jointMat && i > 0 && i < segCount - 1) {
-        this.ellipsoid(rad * 1.07, rad * 0.92, rad * 1.07, jointMat, points[i], 8, parent);
+        this.ellipsoid(rad * 1.08, rad * 0.9, rad * 1.08, jointMat, points[i], 8, parent);
+        const jointGrp = this.onLimb(points[i - 1], points[i], 0.94, parent);
+        this.ring(rad * 0.96, rad * 0.14, jointMat, [0, 0, 0], [Math.PI / 2, 0, 0], jointGrp);
+      }
+      // Subtle tactile fingertip pad on distal phalanx
+      if (tipMat && i === segCount - 1) {
+        this.ellipsoid(rad * 0.92, rad * 0.85, rad * 0.92, tipMat, points[i + 1], 8, parent);
       }
     }
   }
@@ -1261,6 +1433,31 @@ function buildGripHand(g: Gfx, grip: THREE.Group, mats: WeaponMaterials, s: Grip
   );
   backHand.rotation.z = -side * 0.07;
 
+  // Subtle anatomical metacarpal tendon ridges across dorsum from wrist to knuckles
+  for (let i = 0; i < Math.min(3, s.ys.length); i++) {
+    const ty = s.ys[i];
+    g.limb(
+      [side * (hw + 0.0142), s.palmY - s.palmLen * 0.28, 0.012],
+      [side * (hw + 0.0168), ty, -hd * 0.34],
+      0.0022,
+      0.0028,
+      mats.gloveDark,
+      7,
+      grip
+    );
+  }
+
+  // Subtle stitched outer palm/thumb-web seam piping
+  g.rbox(
+    0.0026,
+    s.palmLen * 0.82,
+    0.0045,
+    0.001,
+    mats.strap,
+    [side * (hw + 0.0092), s.palmY, hd * 0.92],
+    grip
+  );
+
   // Thenar (thumb-base) muscular bulge smoothly bridging palm & thumb
   g.ellipsoid(
     0.011,
@@ -1330,8 +1527,8 @@ interface ArmSpec {
 
 /**
  * Two-segment anatomical tactical arm:
- * - Glove gauntlet cuff + Velcro strap + optional left-wrist tactical watch
- * - Sculpted tapered muscular forearm (LatheGeometry with sleeve-fold creases)
+ * - Glove gauntlet cuff + Velcro strap + exposed biological wrist skin + optional left-wrist tactical watch
+ * - Sculpted tapered muscular forearm (LatheGeometry with sleeve-fold creases & seam)
  * - Seamless elbow joint with fabric fold rings
  * - Upper arm descending/sweeping back toward the shoulder/ribs
  */
@@ -1344,22 +1541,24 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
   const fDir = e.clone().sub(w).normalize();
   const wristR = spec.wristR ?? 0.022;
   const cuffLen = spec.cuffLen ?? 0.052;
-  const cuffEnd = w.clone().addScaledVector(fDir, cuffLen);
-  const sleeveStart = w.clone().addScaledVector(fDir, cuffLen - 0.014);
+  const gloveCuffEnd = w.clone().addScaledVector(fDir, cuffLen * 0.72);
+  const skinEnd = w.clone().addScaledVector(fDir, cuffLen + 0.012);
+  const sleeveStart = w.clone().addScaledVector(fDir, cuffLen + 0.006);
 
-  const cuffEndV3: V3 = [cuffEnd.x, cuffEnd.y, cuffEnd.z];
+  const gloveCuffEndV3: V3 = [gloveCuffEnd.x, gloveCuffEnd.y, gloveCuffEnd.z];
+  const skinEndV3: V3 = [skinEnd.x, skinEnd.y, skinEnd.z];
   const sleeveStartV3: V3 = [sleeveStart.x, sleeveStart.y, sleeveStart.z];
 
   // 1. Glove wrist + sculpted neoprene/cordura gauntlet cuff
   g.latheLimb(
     wrist,
-    cuffEndV3,
+    gloveCuffEndV3,
     [
       [0.0, wristR * 0.95],
-      [0.25, wristR * 1.02],
-      [0.65, wristR * 1.11],
-      [0.9, wristR * 1.15],
-      [1.0, wristR * 1.12],
+      [0.28, wristR * 1.03],
+      [0.72, wristR * 1.1],
+      [0.92, wristR * 1.13],
+      [1.0, wristR * 1.06],
     ],
     mats.cuff,
     16,
@@ -1367,9 +1566,24 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
   );
 
   // Molded Velcro wrist closure strap + matte rubber pull tab
-  const velcro = g.onLimb(wrist, cuffEndV3, 0.48);
-  g.rbox(0.024, 0.015, 0.0038, 0.0012, mats.strap, [0, 0, wristR * 1.03], velcro);
-  g.rbox(0.008, 0.012, 0.0046, 0.001, mats.knuckle, [-side * 0.01, 0, wristR * 1.04], velcro);
+  const velcro = g.onLimb(wrist, gloveCuffEndV3, 0.56);
+  g.rbox(0.024, 0.015, 0.0038, 0.0012, mats.strap, [0, 0, wristR * 1.04], velcro);
+  g.rbox(0.008, 0.012, 0.0046, 0.001, mats.knuckle, [-side * 0.01, 0, wristR * 1.05], velcro);
+
+  // 1b. Exposed biological wrist skin band between glove gauntlet and rolled/cinched sleeve cuff
+  g.latheLimb(
+    gloveCuffEndV3,
+    skinEndV3,
+    [
+      [0.0, wristR * 0.98],
+      [0.35, wristR * 1.02], // subtle ulnar styloid / wrist bone contour
+      [0.7, wristR * 1.06],
+      [1.0, wristR * 1.1],
+    ],
+    mats.skin,
+    16,
+    [1.08, 0.9]
+  );
 
   // 2. Tapered muscular forearm sleeve (LatheGeometry with sculpted ripstop fold ridges)
   // Swells anatomically over brachioradialis/flexors, narrows slightly toward wrist & elbow crease
@@ -1377,11 +1591,11 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
     sleeveStartV3,
     elbow,
     [
-      [0.0, wristR * 1.24],
-      [0.04, wristR * 1.44], // gathered cuff lip
-      [0.09, wristR * 1.33], // cuff cinch groove
+      [0.0, wristR * 1.18],
+      [0.04, wristR * 1.42], // gathered cuff lip
+      [0.09, wristR * 1.32], // cuff cinch groove
       [0.18, wristR * 1.48],
-      [0.26, wristR * 1.43], // subtle fabric fold
+      [0.26, wristR * 1.42], // subtle fabric fold
       [0.42, wristR * 1.66], // forearm muscle swell
       [0.56, wristR * 1.78], // peak brachioradialis volume
       [0.68, wristR * 1.72], // subtle crease
@@ -1394,10 +1608,12 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
     [1.08, 0.94]
   );
 
-  // Sleeve cuff Velcro tab & gather band
+  // Sleeve cuff Velcro tab, gather band & extra subtle diagonal fabric fold crease
   const cuffBand = g.onLimb(sleeveStartV3, elbow, 0.055);
   g.ring(wristR * 1.38, 0.0045, mats.cuff, [0, 0, 0], [Math.PI / 2, 0, 0], cuffBand);
   g.rbox(0.02, 0.013, 0.004, 0.0012, mats.strap, [side * 0.008, 0, wristR * 1.38], cuffBand);
+  const foreFold = g.onLimb(sleeveStartV3, elbow, 0.25);
+  g.ring(wristR * 1.46, 0.0038, mats.sleeve, [0, 0, 0], [Math.PI / 2 + 0.14, 0, side * 0.12], foreFold);
 
   // 3. Sculpted elbow joint cap + sleeve-fold crease rings at the bend
   const elbowR = wristR * 1.72;
@@ -1425,19 +1641,28 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
     [1.05, 0.96]
   );
 
-  // Subtle shoulder/bicep Velcro IR patch on outer upper arm
+  // Subtle shoulder/bicep Velcro IR patch + glint tab on outer upper arm
   const patchGrp = g.onLimb(elbow, shoulder, 0.52);
   g.rbox(0.004, 0.044, 0.032, 0.0015, mats.cuff, [side * wristR * 2.08, 0, 0.004], patchGrp);
+  g.rbox(0.0048, 0.012, 0.014, 0.0008, mats.darkSteel, [side * wristR * 2.1, 0.01, 0.004], patchGrp);
 
-  // 5. Left-wrist tactical matte watch strapped over the glove gauntlet
+  // 5. Left-wrist tactical matte watch strapped naturally over the exposed wrist skin & cuff edge
   if (spec.watch) {
-    const wg = g.onLimb(wrist, cuffEndV3, 0.34);
-    const rr = wristR * 1.06;
-    // Matte NATO watch strap wrapping the wrist
+    const wg = g.onLimb(gloveCuffEndV3, skinEndV3, 0.45);
+    const rr = wristR * 1.05;
+    // Matte NATO watch strap wrapping the wrist + keeper loops
     g.limb([0, -0.01, 0], [0, 0.01, 0], rr * 1.04, rr * 1.04, mats.strap, 16, wg);
-    // Ruggedized matte polymer/steel watch housing & raised bezel
+    g.ring(rr * 1.07, 0.0018, mats.darkSteel, [0, 0.0085, 0], [Math.PI / 2, 0, 0], wg);
+    g.ring(rr * 1.07, 0.0018, mats.darkSteel, [0, -0.0085, 0], [Math.PI / 2, 0, 0], wg);
+    // Ruggedized matte polymer/steel watch housing, protective bezel lugs & raised bezel
     g.rbox(0.032, 0.038, 0.01, 0.003, mats.darkSteel, [0, 0, rr + 0.0025], wg);
     g.rbox(0.027, 0.032, 0.0035, 0.002, mats.knuckle, [0, 0, rr + 0.0072], wg);
+    // Corner strap lugs
+    for (const lx of [-0.012, 0.012]) {
+      for (const ly of [-0.019, 0.019]) {
+        g.box(0.0045, 0.006, 0.0065, mats.darkSteel, [lx, ly, rr + 0.001], wg);
+      }
+    }
     // Recessed tactical green LCD watch face
     g.box(0.021, 0.025, 0.0014, mats.watchFace, [0, 0, rr + 0.0086], wg);
     // Side tactical pusher buttons
@@ -2221,6 +2446,10 @@ export function buildCarbine(
   // Raised hard carbon/TPR knuckle guard along outer-left dorsum + 4 individual knuckle domes
   const kGuard = g.rbox(0.007, 0.022, 0.056, 0.0028, mats.knuckle, [-0.0345, -0.009, -0.256]);
   kGuard.rotation.z = -0.34;
+  // Subtle metacarpal tendon ridges bridging wrist heel to C-clamp knuckles
+  for (const tz of [-0.278, -0.262, -0.246]) {
+    g.limb([-0.03, -0.018, -0.218], [-0.034, -0.011, tz], 0.0022, 0.0028, mats.gloveDark, 7);
+  }
   const fingerSpecs: ReadonlyArray<{ z: number; scale: number; fanZ: number }> = [
     { z: -0.285, scale: 0.96, fanZ: -0.0035 }, // index (forward)
     { z: -0.268, scale: 1.02, fanZ: -0.001 },  // middle

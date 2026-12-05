@@ -205,6 +205,11 @@ interface Enemy {
   ankleR: THREE.Group;
   gun: GunRig;
   handR: THREE.Group;
+  torsoMesh: THREE.Mesh;
+  eyelidL: THREE.Mesh;
+  eyelidR: THREE.Mesh;
+  browL: THREE.Mesh;
+  browR: THREE.Mesh;
   materials: THREE.Material[];
   hitboxes: THREE.Mesh[];
   home: THREE.Vector3;
@@ -257,6 +262,19 @@ interface Enemy {
   netFiringT: number;
   respawnTimer: number;
   scanPhase: number;
+  // biological micro-behavior & trauma state
+  blinkTimer: number;
+  blinkPhase: number;
+  breathPhase: number;
+  scanTargetYaw: number;
+  scanTargetPitch: number;
+  scanHoldT: number;
+  scanYaw: number;
+  scanPitch: number;
+  weightShiftTarget: number;
+  weightShiftCur: number;
+  weightShiftHoldT: number;
+  limpSide: number;
   // network client interpolation state
   netTargetPos: THREE.Vector3;
   netTargetYaw: number;
@@ -403,6 +421,9 @@ interface TacticalTextures {
   helmetRough: THREE.CanvasTexture | null;
   gearNormal: THREE.CanvasTexture | null;
   gearRough: THREE.CanvasTexture | null;
+  skinMap: THREE.CanvasTexture | null;
+  skinNormal: THREE.CanvasTexture | null;
+  skinRough: THREE.CanvasTexture | null;
   dispose: () => void;
 }
 
@@ -419,6 +440,9 @@ function createTacticalTextures(): TacticalTextures {
       helmetRough: null,
       gearNormal: null,
       gearRough: null,
+      skinMap: null,
+      skinNormal: null,
+      skinRough: null,
       dispose: () => {},
     };
   }
@@ -737,6 +761,84 @@ function createTacticalTextures(): TacticalTextures {
     grCtx.stroke();
   }
 
+  // 5. Biological human skin (256x256 warm dermal albedo + fine pores normal + subsurface-like roughness variation)
+  const SS = 256;
+  const skinColC = document.createElement('canvas');
+  skinColC.width = SS;
+  skinColC.height = SS;
+  const scCtx = skinColC.getContext('2d')!;
+  scCtx.fillStyle = '#e5ccb8';
+  scCtx.fillRect(0, 0, SS, SS);
+
+  // Subtle subsurface-like capillary blush & tonal variation (cheeks/brow/neck warmth)
+  for (let i = 0; i < 42; i++) {
+    const cx = rnd() * SS;
+    const cy = rnd() * SS;
+    const rx = 18 + rnd() * 44;
+    const ry = 14 + rnd() * 34;
+    const warm = i % 3 !== 0;
+    const g = scCtx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
+    g.addColorStop(0, warm ? 'rgba(208, 134, 114, 0.16)' : 'rgba(182, 148, 126, 0.13)');
+    g.addColorStop(1, 'rgba(229, 204, 184, 0)');
+    scCtx.fillStyle = g;
+    scCtx.beginPath();
+    scCtx.ellipse(cx, cy, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+    scCtx.fill();
+  }
+  // Fine dermal pigment & micro-pore mottling
+  for (let i = 0; i < 3800; i++) {
+    const x = (rnd() * SS) | 0;
+    const y = (rnd() * SS) | 0;
+    scCtx.fillStyle = rnd() > 0.45 ? 'rgba(145, 92, 74, 0.09)' : 'rgba(255, 232, 214, 0.08)';
+    scCtx.fillRect(x, y, 2, 2);
+  }
+
+  const skinHeightC = document.createElement('canvas');
+  skinHeightC.width = SS;
+  skinHeightC.height = SS;
+  const shCtx = skinHeightC.getContext('2d')!;
+  shCtx.fillStyle = '#808080';
+  shCtx.fillRect(0, 0, SS, SS);
+
+  const skinRoughC = document.createElement('canvas');
+  skinRoughC.width = SS;
+  skinRoughC.height = SS;
+  const srCtx = skinRoughC.getContext('2d')!;
+  srCtx.fillStyle = '#a6a6a6'; // ~0.65 natural skin roughness
+  srCtx.fillRect(0, 0, SS, SS);
+
+  // Subtle natural skin oil sheen zones (brow/cheekbones slightly smoother)
+  for (let i = 0; i < 24; i++) {
+    const cx = rnd() * SS;
+    const cy = rnd() * SS;
+    const rad = 16 + rnd() * 36;
+    const g = srCtx.createRadialGradient(cx, cy, 2, cx, cy, rad);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(128,128,128,0.34)' : 'rgba(186,186,186,0.28)');
+    g.addColorStop(1, 'rgba(166,166,166,0)');
+    srCtx.fillStyle = g;
+    srCtx.beginPath();
+    srCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    srCtx.fill();
+  }
+  // Micro dermal pores & fine skin creases
+  for (let i = 0; i < 6500; i++) {
+    const x = (rnd() * SS) | 0;
+    const y = (rnd() * SS) | 0;
+    const v = rnd() > 0.35 ? 114 + ((rnd() * 30) | 0) : 82 + ((rnd() * 24) | 0);
+    shCtx.fillStyle = `rgb(${v},${v},${v})`;
+    shCtx.fillRect(x, y, 1.5, 1.5);
+  }
+  for (let i = 0; i < 18; i++) {
+    const x = rnd() * SS;
+    const y = rnd() * SS;
+    shCtx.strokeStyle = 'rgba(92,92,92,0.22)';
+    shCtx.lineWidth = 1;
+    shCtx.beginPath();
+    shCtx.moveTo(x, y);
+    shCtx.quadraticCurveTo(x + (rnd() - 0.5) * 32, y + 6, x + (rnd() - 0.5) * 56, y + (rnd() - 0.5) * 14);
+    shCtx.stroke();
+  }
+
   const ripstopMap = makeTex(rsColC, 2.2, 2.2, true);
   const ripstopNormal = heightToNormal(rsHeightC, 2.2, 2.2, 2.2);
   const ripstopRough = makeTex(rsRoughC, 2.2, 2.2, false);
@@ -747,6 +849,9 @@ function createTacticalTextures(): TacticalTextures {
   const helmetRough = makeTex(helmRoughC, 3.0, 3.0, false);
   const gearNormal = heightToNormal(gearHeightC, 1.2, 2.5, 2.5);
   const gearRough = makeTex(gearRoughC, 2.5, 2.5, false);
+  const skinMap = makeTex(skinColC, 1.6, 1.6, true);
+  const skinNormal = heightToNormal(skinHeightC, 0.9, 2.0, 2.0);
+  const skinRough = makeTex(skinRoughC, 1.6, 1.6, false);
 
   return {
     ripstopMap,
@@ -759,6 +864,9 @@ function createTacticalTextures(): TacticalTextures {
     helmetRough,
     gearNormal,
     gearRough,
+    skinMap,
+    skinNormal,
+    skinRough,
     dispose: () => {
       ripstopMap.dispose();
       ripstopNormal.dispose();
@@ -770,6 +878,9 @@ function createTacticalTextures(): TacticalTextures {
       helmetRough.dispose();
       gearNormal.dispose();
       gearRough.dispose();
+      skinMap.dispose();
+      skinNormal.dispose();
+      skinRough.dispose();
     },
   };
 }
@@ -965,7 +1076,7 @@ export class EnemyManager {
   private maxBots = DEFAULT_MAX_BOTS;
   private isAuthoritative = true;
 
-  // particles
+  // particles (sparks)
   private static readonly PCOUNT = 96;
   private pPos = new Float32Array(EnemyManager.PCOUNT * 3);
   private pCol = new Float32Array(EnemyManager.PCOUNT * 3);
@@ -978,6 +1089,22 @@ export class EnemyManager {
   private points: THREE.Points;
   private pGeo = new THREE.BufferGeometry();
   private pMat: THREE.PointsMaterial;
+
+  // pooled biological hit mist & tactical fabric puff particles (alpha-blended, zero per-frame alloc)
+  private static readonly BCOUNT = 128;
+  private bPos = new Float32Array(EnemyManager.BCOUNT * 3);
+  private bCol = new Float32Array(EnemyManager.BCOUNT * 3);
+  private bBase = new Float32Array(EnemyManager.BCOUNT * 3);
+  private bVel = new Float32Array(EnemyManager.BCOUNT * 3);
+  private bLife = new Float32Array(EnemyManager.BCOUNT);
+  private bMax = new Float32Array(EnemyManager.BCOUNT);
+  private bDrag = new Float32Array(EnemyManager.BCOUNT);
+  private bNext = 0;
+  private bActive = 0;
+  private bPoints: THREE.Points;
+  private bGeo = new THREE.BufferGeometry();
+  private bMat: THREE.PointsMaterial;
+  private bTex: THREE.CanvasTexture | null = null;
 
   constructor(scene: THREE.Scene, level?: LevelContext) {
     this.scene = scene;
@@ -999,6 +1126,38 @@ export class EnemyManager {
     this.points = new THREE.Points(this.pGeo, this.pMat);
     this.points.frustumCulled = false;
     this.root.add(this.points);
+
+    // Soft radial puff sprite for biological mist & cloth fiber puffs
+    if (typeof document !== 'undefined') {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        const g = ctx.createRadialGradient(32, 32, 3, 32, 32, 30);
+        g.addColorStop(0, 'rgba(255,255,255,0.88)');
+        g.addColorStop(0.45, 'rgba(255,255,255,0.42)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 64, 64);
+      }
+      this.bTex = new THREE.CanvasTexture(c);
+    }
+    for (let i = 0; i < EnemyManager.BCOUNT; i++) this.bPos[i * 3 + 1] = -100;
+    this.bGeo.setAttribute('position', new THREE.BufferAttribute(this.bPos, 3));
+    this.bGeo.setAttribute('color', new THREE.BufferAttribute(this.bCol, 3));
+    this.bMat = new THREE.PointsMaterial({
+      size: 0.16,
+      map: this.bTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.bPoints = new THREE.Points(this.bGeo, this.bMat);
+    this.bPoints.frustumCulled = false;
+    this.root.add(this.bPoints);
 
     if (level) {
       this.setLevel(level);
@@ -1439,6 +1598,13 @@ export class EnemyManager {
     this.pActive = 0;
     this.pGeo.attributes.position.needsUpdate = true;
 
+    for (let k = 0; k < EnemyManager.BCOUNT; k++) {
+      this.bLife[k] = 0;
+      this.bPos[k * 3 + 1] = -100;
+    }
+    this.bActive = 0;
+    this.bGeo.attributes.position.needsUpdate = true;
+
     this.spawnsReady = false;
     if (this.colliders.length || this.getCustomSpawns()) this.computeSpawns();
     else this.placeAtProvisionalSpawns();
@@ -1456,6 +1622,9 @@ export class EnemyManager {
     this.flashMat.dispose();
     this.pGeo.dispose();
     this.pMat.dispose();
+    this.bGeo.dispose();
+    this.bMat.dispose();
+    this.bTex?.dispose();
     this.enemyPool = [];
     this.enemies = [];
     this.hitboxes = [];
@@ -1550,7 +1719,27 @@ export class EnemyManager {
       roughnessMap: tex.corduraRough,
     });
     const mRubber = mk(0x111112, 0.9, 0.02);
-    const mSkin = mk(0x9a755a, 0.78, 0.0);
+    // Varied natural human skin tones with subtle subsurface-like dermal sheen & pore detail
+    const skinTones = [0xd4a486, 0xc28f6e, 0xa87658, 0x845a42];
+    const skinHex = skinTones[index % skinTones.length];
+    const mSkin = new THREE.MeshPhysicalMaterial({
+      color: skinHex,
+      roughness: 0.72,
+      metalness: 0.0,
+      map: tex.skinMap,
+      normalMap: tex.skinNormal,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughnessMap: tex.skinRough,
+      sheen: 0.38,
+      sheenRoughness: 0.65,
+      sheenColor: new THREE.Color(0xdc8872),
+    });
+    mats.push(mSkin);
+    const mSclera = mk(0xe6e0d8, 0.16, 0.02);
+    const irisTones = [0x4c3522, 0x3b4d38, 0x3a4b5c, 0x2b1f16];
+    const mIris = mk(irisTones[index % irisTones.length], 0.18, 0.06);
+    const mPupil = mk(0x09090b, 0.08, 0.1);
+    const mBrow = mk(0x281e18, 0.92, 0.0);
     const mMetal = mk(0x1a1c1f, 0.62, 0.78, {
       normalMap: tex.gearNormal,
       normalScale: 0.45,
@@ -1568,12 +1757,16 @@ export class EnemyManager {
     });
     const mLens = new THREE.MeshStandardMaterial({
       color: pal.lens,
-      roughness: 0.12,
-      metalness: 0.68,
+      roughness: 0.1,
+      metalness: 0.52,
       emissive: pal.lens,
       emissiveIntensity: 0.08,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
+    mLens.userData.baseOpacity = 0.44;
     mats.push(mLens);
 
     const geo = this.geo;
@@ -1749,6 +1942,8 @@ export class EnemyManager {
     // --- neck + contoured head + OPS-CORE FAST helmet ---
     const neck = grp(chest, 0, 0.52, 0);
     part(neck, geo.cyl(0.048, 0.058, 0.11, 12), mMask, 0, 0.04, 0); // balaclava gaiter neck
+    // Subtle biological skin collar/throat seam peeking between combat shirt collar and gaiter
+    part(neck, geo.cyl(0.052, 0.056, 0.022, 12), mSkin, 0, 0.022, 0.002);
     const head = grp(neck, 0, 0.125, 0);
 
     // Contoured cranium + tapered jaw/chin wrapped in matte balaclava
@@ -1772,14 +1967,48 @@ export class EnemyManager {
       0.01
     );
     jaw.scale.set(0.9, 1, 1.0);
-    // Subtle nose bridge & narrow exposed eye/brow opening
+    // Subtle nose bridge & exposed warm skin eye/brow cutout behind goggles
     part(head, geo.box(0.026, 0.038, 0.022), mMask, 0, -0.018, 0.088).rotation.x = -0.18;
-    const eyeStrip = part(head, geo.goggleArc('eyeSkin', 0.091, 0.034, 1.25), mSkin, 0, 0.006, 0.006);
+    const eyeStrip = part(head, geo.goggleArc('eyeSkin', 0.092, 0.038, 1.32), mSkin, 0, 0.006, 0.006);
     eyeStrip.rotation.y = 0;
+    // Subtle warm skin upper nose bridge & cheekbone highlights inside balaclava cutout
+    part(head, geo.box(0.014, 0.022, 0.016), mSkin, 0, 0.004, 0.089);
 
-    // Wraparound dark tactical goggles / eye-pro (curved frame + dark lens + rear strap)
+    // Expressive anatomical eyes behind tactical goggles with organic blinking eyelids & brow ridges
+    const makeEye = (sx: number): { lid: THREE.Mesh; brow: THREE.Mesh } => {
+      const ex = sx * 0.028;
+      const ey = 0.006;
+      const ez = 0.086;
+      const sclera = part(head, geo.sphere(0.0105, 10, 8), mSclera, ex, ey, ez);
+      sclera.scale.set(1.1, 0.85, 0.72);
+      sclera.castShadow = false;
+      const iris = part(head, geo.sphere(0.0056, 8, 6), mIris, ex, ey, ez + 0.0052);
+      iris.scale.set(1.0, 1.0, 0.45);
+      iris.castShadow = false;
+      const pupil = part(head, geo.sphere(0.0029, 6, 6), mPupil, ex, ey, ez + 0.0068);
+      pupil.scale.set(1.0, 1.0, 0.35);
+      pupil.castShadow = false;
+      // Animated upper eyelid shell (scales Y smoothly to blink closed)
+      const lid = part(head, geo.sphere(0.0114, 10, 6), mSkin, ex, ey + 0.0055, ez + 0.0012);
+      lid.scale.set(1.14, 0.16, 0.82);
+      lid.castShadow = false;
+      // Expressive eyebrow ridge (furrows when alerted/engaged/wounded)
+      const brow = part(head, geo.box(0.024, 0.0046, 0.007), mBrow, ex, ey + 0.0145, ez + 0.004);
+      brow.rotation.y = sx * 0.22;
+      brow.castShadow = false;
+      return { lid, brow };
+    };
+    const eyeL = makeEye(-1);
+    const eyeR = makeEye(1);
+    const eyelidL = eyeL.lid;
+    const eyelidR = eyeR.lid;
+    const browL = eyeL.brow;
+    const browR = eyeR.brow;
+
+    // Wraparound dark tactical goggles / eye-pro (curved frame + semi-translucent dark lens + rear strap)
     part(head, geo.goggleArc('gFrame', 0.098, 0.052, 1.85), mPoly, 0, 0.006, 0.008);
-    part(head, geo.goggleArc('gLens', 0.101, 0.041, 1.68), mLens, 0, 0.006, 0.01);
+    const gLens = part(head, geo.goggleArc('gLens', 0.101, 0.041, 1.68), mLens, 0, 0.006, 0.01);
+    gLens.castShadow = false;
     const gStrap = part(head, geo.goggleArc('gStrap', 0.108, 0.026, Math.PI * 1.38), mPoly, 0, 0.01, -0.004);
     gStrap.rotation.y = Math.PI;
 
@@ -1822,7 +2051,8 @@ export class EnemyManager {
     if (archetype === 'breacher') {
       // Heavy ballistic face visor shield + reinforced throat guard + armored shoulder pauldrons
       part(head, geo.goggleArc('breachVisorFrame', 0.114, 0.078, 2.05), mPlate, 0, -0.004, 0.012);
-      part(head, geo.goggleArc('breachVisorLens', 0.117, 0.062, 1.88), mLens, 0, -0.004, 0.015);
+      const bvLens = part(head, geo.goggleArc('breachVisorLens', 0.117, 0.062, 1.88), mLens, 0, -0.004, 0.015);
+      bvLens.castShadow = false;
       part(chest, geo.box(0.19, 0.075, 0.055), mPlate, 0, 0.465, 0.118).rotation.x = -0.22; // throat guard
       for (const sx of [-1, 1]) {
         const pauldron = part(chest, geo.box(0.068, 0.145, 0.14), mPlate, sx * 0.235, 0.42, 0);
@@ -1887,6 +2117,8 @@ export class EnemyManager {
         0,
         0
       );
+      // Subtle exposed skin wrist band between combat shirt cuff and tactical glove
+      part(el, geo.cyl(0.032, 0.031, 0.024, 10), mSkin, 0, -L_FARM + 0.008, 0);
       // Tactical wristwatch on left wrist
       if (side < 0) {
         part(el, geo.cyl(0.035, 0.035, 0.022, 10), mRubber, 0, -L_FARM + 0.03, 0);
@@ -2081,6 +2313,11 @@ export class EnemyManager {
       ankleR: legR.ankle,
       gun,
       handR: armR.wr,
+      torsoMesh,
+      eyelidL,
+      eyelidR,
+      browL,
+      browR,
       materials: mats,
       hitboxes,
       home: new THREE.Vector3(),
@@ -2131,6 +2368,18 @@ export class EnemyManager {
       netFiringT: 0,
       respawnTimer: -1,
       scanPhase: Math.random() * 6,
+      blinkTimer: rand(1.2, 4.8),
+      blinkPhase: 0,
+      breathPhase: Math.random() * Math.PI * 2,
+      scanTargetYaw: 0,
+      scanTargetPitch: 0,
+      scanHoldT: rand(0.8, 2.5),
+      scanYaw: 0,
+      scanPitch: 0,
+      weightShiftTarget: index % 2 === 0 ? 0.75 : -0.75,
+      weightShiftCur: 0,
+      weightShiftHoldT: rand(1.5, 4.0),
+      limpSide: index % 2 === 0 ? 1 : -1,
       netTargetPos: new THREE.Vector3(),
       netTargetYaw: 0,
       netInitialized: false,
@@ -2505,8 +2754,9 @@ export class EnemyManager {
     e.chest.attach(e.gun.group);
     e.gun.group.rotation.set(0, 0, 0);
     for (const m of e.materials) {
-      m.transparent = false;
-      m.opacity = 1;
+      const baseOp = typeof m.userData.baseOpacity === 'number' ? m.userData.baseOpacity : 1;
+      m.transparent = baseOp < 1;
+      m.opacity = baseOp;
     }
     for (const j of e.joints) {
       j.obj.rotation.set(0, 0, 0);
@@ -2515,6 +2765,22 @@ export class EnemyManager {
     e.pelvis.position.y = 0.95;
     e.pelvis.rotation.set(0, 0, 0);
     e.chest.rotation.set(0, 0, 0);
+    e.torsoMesh.scale.set(1.24, 1, 0.78);
+    e.shoulderL.position.y = 0.44;
+    e.shoulderR.position.y = 0.44;
+    e.eyelidL.scale.set(1.14, 0.16, 0.82);
+    e.eyelidR.scale.set(1.14, 0.16, 0.82);
+    e.eyelidL.position.y = 0.0115;
+    e.eyelidR.position.y = 0.0115;
+    e.blinkTimer = rand(2.5, 5.5);
+    e.blinkPhase = 0;
+    e.scanYaw = 0;
+    e.scanPitch = 0;
+    e.scanTargetYaw = 0;
+    e.scanTargetPitch = 0;
+    e.scanHoldT = rand(0.8, 2.4);
+    e.weightShiftCur = 0;
+    e.weightShiftHoldT = rand(1.5, 3.8);
   }
 
   private syncHitboxes(): void {
@@ -3213,8 +3479,49 @@ export class EnemyManager {
     const c = e.crouch;
     const aim = e.aimBlend;
 
+    // Wounded state (hp / maxHp < 0.45): uneven limping gait & slightly hunched torso
+    const hpRatio = e.health / Math.max(1, e.maxHealth);
+    const wounded = clamp((0.45 - hpRatio) / 0.45, 0, 1);
+    const alerted = e.mode !== 'patrol' || e.netAlerted;
+
+    // Organic breathing (faster & deeper when alerted, exerting, or wounded)
+    const arousal = (alerted ? 0.55 : 0) + clamp(speed / 3.5, 0, 0.45) + wounded * 0.85;
+    e.breathPhase = (e.breathPhase + dt * (1.75 + arousal * 2.15)) % (Math.PI * 200);
+    const breathWave = Math.sin(e.breathPhase) + 0.18 * Math.sin(e.breathPhase * 2 - 0.6);
+    const breathAmp = 1.0 + arousal * 0.95;
+
+    // Natural standing weight-shift (subtle alternating hip/knee load shift when idle)
+    const idleFactor = (1 - w) * (1 - c * 0.75);
+    e.weightShiftHoldT -= dt;
+    if (e.weightShiftHoldT <= 0) {
+      const nextSign = e.weightShiftTarget >= 0 ? -1 : 1;
+      e.weightShiftTarget = nextSign * rand(0.55, 1.0);
+      e.weightShiftHoldT = rand(2.4, 5.2);
+    }
+    e.weightShiftCur = damp(e.weightShiftCur, e.weightShiftTarget * idleFactor, 2.2, dt);
+    const ws = e.weightShiftCur;
+
+    // Lifelike human head-scanning / peripheral glances (organic asymmetric look pauses)
+    e.scanHoldT -= dt;
+    if (e.scanHoldT <= 0) {
+      if (Math.abs(e.scanTargetYaw) > 0.16 && Math.random() < 0.55) {
+        // Return near center briefly
+        e.scanTargetYaw = rand(-0.1, 0.1);
+        e.scanTargetPitch = rand(-0.03, 0.04);
+        e.scanHoldT = alerted ? rand(0.8, 1.8) : rand(1.5, 3.4);
+      } else {
+        // Asymmetric peripheral glance left or right
+        const glanceSide = Math.random() < 0.5 ? -1 : 1;
+        e.scanTargetYaw = glanceSide * rand(0.2, alerted ? 0.56 : 0.44);
+        e.scanTargetPitch = rand(-0.07, 0.09);
+        e.scanHoldT = alerted ? rand(0.7, 1.6) : rand(1.1, 2.8);
+      }
+    }
+    e.scanYaw = damp(e.scanYaw, e.scanTargetYaw, alerted ? 7.0 : 4.8, dt);
+    e.scanPitch = damp(e.scanPitch, e.scanTargetPitch, 5.0, dt);
+
     // stride length matches ground speed -> planted feet don't slide
-    const stride = Math.min(1.25, (0.4 + 0.2 * speed) * g.stride * (1 - 0.35 * c));
+    const stride = Math.min(1.25, (0.4 + 0.2 * speed) * g.stride * (1 - 0.35 * c) * (1 - 0.14 * wounded));
     const duty = 0.6 - 0.1 * run;
     if (speed > 0.12) e.walkPhase = (e.walkPhase + ((duty * speed) / stride) * dt) % 1;
     const p0 = e.walkPhase;
@@ -3229,44 +3536,76 @@ export class EnemyManager {
     e.recoil = Math.max(0, e.recoil - dt * 12);
     const rc = e.recoil;
 
+    // Organic blinking every 2.5–5.5s (plus occasional double-blink & flinch reflex blink)
+    e.blinkTimer -= dt;
+    if (e.blinkTimer <= 0) {
+      e.blinkPhase = 1.0;
+      e.blinkTimer = Math.random() < 0.12 ? rand(0.24, 0.42) : rand(2.5, 5.5);
+    }
+    if (e.blinkPhase > 0) {
+      e.blinkPhase = Math.max(0, e.blinkPhase - dt / 0.14);
+    }
+    const blinkClose = Math.max(Math.sin(e.blinkPhase * Math.PI), flK > 0.35 ? 0.9 : 0);
+    const lidScaleY = lerp(0.16, 1.04, blinkClose);
+    const lidY = lerp(0.0115, 0.0062, blinkClose);
+    e.eyelidL.scale.set(1.14, lidScaleY, 0.82);
+    e.eyelidR.scale.set(1.14, lidScaleY, 0.82);
+    e.eyelidL.position.y = lidY;
+    e.eyelidR.position.y = lidY;
+
+    // Subtle eyebrow furrow when alerted, aiming, or wounded
+    const furrow = clamp((alerted ? 0.45 : 0) + aim * 0.35 + wounded * 0.55, 0, 1);
+    e.browL.rotation.z = -0.14 * furrow;
+    e.browR.rotation.z = 0.14 * furrow;
+    e.browL.position.y = 0.0205 - 0.0022 * furrow;
+    e.browR.position.y = 0.0205 - 0.0022 * furrow;
+
     e.root.position.y = e.home.y;
     e.root.rotation.set(0, e.yaw, 0);
 
-    // pelvis: step bob, lateral weight shift, counter-rotation, hit-react dip
+    // pelvis: step bob, lateral weight shift, wounded limp dip, counter-rotation, hit-react dip
     const bobAmp = (0.018 + 0.022 * run) * g.bob * w;
     const bob = bobAmp * (0.5 + 0.5 * Math.cos(4 * Math.PI * p0));
-    const sway = -0.02 * g.sway * Math.cos(2 * Math.PI * (p0 - 0.3)) * w;
-    const hipY = 0.89 - 0.42 * c - bob - flK * 0.05;
-    const pelYaw = Math.sin(2 * Math.PI * p0) * 0.09 * g.sway * w;
+    const limpPhase = e.limpSide < 0 ? p0 : (p0 + 0.5) % 1;
+    const limpDip = wounded * w * 0.044 * Math.max(0, Math.sin(Math.PI * clamp(limpPhase / duty, 0, 1)));
+    const sway = -0.02 * g.sway * Math.cos(2 * Math.PI * (p0 - 0.3)) * w + ws * 0.024 + wounded * w * -e.limpSide * 0.018;
+    const hipY = 0.89 - 0.42 * c - bob - limpDip - wounded * 0.032 - flK * 0.05 - Math.abs(ws) * 0.008;
+    const pelYaw = Math.sin(2 * Math.PI * p0) * 0.09 * g.sway * w + ws * 0.035;
     e.pelvis.position.set(sway + flK * e.flinchDir.x * 0.02, hipY + 0.05, 0);
-    e.pelvis.rotation.set(0, pelYaw, -sway * 1.2);
+    e.pelvis.rotation.set(wounded * 0.06, pelYaw, -sway * 1.2 - ws * 0.045 - limpDip * e.limpSide * 1.8);
     const cp = Math.cos(pelYaw);
     const sp = Math.sin(pelYaw);
 
-    // legs: foot trajectory IK (stance foot slides back at ground speed, swing foot lifts)
+    // legs: foot trajectory IK (stance foot slides back at ground speed, swing foot lifts, asymmetric limp when wounded)
     for (let i = 0; i < 2; i++) {
       const side = i === 0 ? -1 : 1;
       const p = i === 0 ? p0 : (p0 + 0.5) % 1;
+      const isInjuredLeg = wounded > 0.01 && side === e.limpSide;
+      const legStride = isInjuredLeg ? stride * (1 - 0.32 * wounded) : stride;
+      const legLiftMul = isInjuredLeg ? 1 - 0.45 * wounded : 1;
       let f: number;
       let lift = 0;
       let toe = 0;
       if (p < duty) {
         const u = p / duty;
-        f = stride * 0.5 * (1 - 2 * u);
+        f = legStride * 0.5 * (1 - 2 * u);
         toe = u > 0.8 ? (u - 0.8) * 2 * w : 0; // heel rises at push-off (toe down)
       } else {
         const u = (p - duty) / (1 - duty);
         const s = u * u * (3 - 2 * u);
-        f = -stride * 0.5 + stride * s;
-        lift = Math.sin(Math.PI * u) * (0.08 + 0.09 * run) * w;
+        f = -legStride * 0.5 + legStride * s;
+        lift = Math.sin(Math.PI * u) * (0.08 + 0.09 * run) * w * legLiftMul;
         toe = -Math.sin(Math.PI * u) * 0.25 * w;
       }
       f *= w;
+      // Unloaded leg bends slightly forward during idle standing weight-shift
+      const unloaded = side * ws < 0 ? Math.abs(ws) : 0;
+      const idleKneeFwd = unloaded * 0.032;
       // foot target in root frame relative to hip, then into rotated pelvis frame
       const hxr = side * 0.098 * cp + sway;
       const hzr = -side * 0.098 * sp;
       const rx = side * 0.098 + dirX * f + side * 0.025 * c - hxr;
-      const rz = dirZ * f + 0.03 * c - hzr;
+      const rz = dirZ * f + 0.03 * c + idleKneeFwd - hzr;
       const lx = rx * cp - rz * sp;
       const lz = rx * sp + rz * cp;
       const j = i === 0 ? e.hipL : e.hipR;
@@ -3275,7 +3614,7 @@ export class EnemyManager {
       solveEnemyLeg(j, kn, an, lx, 0.08 + lift - hipY, lz, toe);
     }
 
-    // look: head/spine turn toward the target when engaged, with smoothing
+    // look: head/spine turn toward the target when engaged, organic peripheral glances when idle/patrolling
     const dxp = player.x - e.root.position.x;
     const dzp = player.z - e.root.position.z;
     const horiz = Math.max(1, Math.hypot(dxp, dzp));
@@ -3284,21 +3623,32 @@ export class EnemyManager {
     bearing = clamp(bearing, -1.2, 1.2);
     const lookT = aim > 0.5 && horiz < 60 ? bearing : 0;
     e.lookYaw += (lookT - e.lookYaw) * (1 - Math.exp(-7 * dt));
-    const breath = Math.sin(elapsed * 1.7 + e.index);
+    const scanBlend = 1 - smoothstep(0.35, 0.85, aim);
     const twist = Math.sin(2 * Math.PI * p0) * -0.08 * g.sway * w;
     const fwdLean = clamp(e.svz / 4, -0.4, 1);
     const lean = (0.05 + 0.1 * run) * g.lean * fwdLean * w + (fwdLean < 0 ? fwdLean * 0.1 * w : 0);
     const gunPitchUp = -aimPitch * 0.25;
+    const woundHunch = wounded * 0.145;
+
+    // Visible ribcage/chest breathing expansion & shoulder rise/fall
+    e.torsoMesh.scale.set(
+      1.24 * (1 + breathWave * 0.018 * breathAmp),
+      1.0 + breathWave * 0.008 * breathAmp,
+      0.78 * (1 + breathWave * 0.032 * breathAmp)
+    );
+    const shBreath = breathWave * 0.0068 * breathAmp;
+    e.shoulderL.position.y = 0.44 + shBreath - (e.limpSide < 0 ? wounded * 0.014 : 0);
+    e.shoulderR.position.y = 0.44 + shBreath - (e.limpSide > 0 ? wounded * 0.014 : 0);
 
     e.chest.rotation.set(
-      0.22 * c + 0.06 * aim + lean + breath * 0.008 + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03,
-      -0.25 * aim + twist + e.lookYaw * 0.3 + e.flinchDir.x * 0.5 * flAmp,
-      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.5
+      0.22 * c + 0.06 * aim + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03,
+      -0.25 * aim + twist + e.lookYaw * 0.3 + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp,
+      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.35 + ws * 0.025 + e.limpSide * 0.045 * wounded
     );
     e.neck.rotation.set(
-      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 - flAmp * 0.2 + rc * 0.04,
-      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 - twist * 0.6,
-      -e.flinchDir.x * 0.12 * flAmp
+      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 + e.scanPitch * scanBlend - flAmp * 0.2 + rc * 0.04,
+      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 + e.scanYaw * 0.82 * scanBlend - twist * 0.6,
+      -e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend
     );
 
     // gun pose: blend low-ready -> shouldered, plus recoil kick, sway, flinch
@@ -3312,10 +3662,10 @@ export class EnemyManager {
     }
     const moveSway = w * (1 - aim * 0.6);
     gp.position.x += Math.sin(2 * Math.PI * p0) * 0.008 * moveSway;
-    gp.position.y += Math.sin(elapsed * 1.7 + e.index) * 0.003 + Math.abs(Math.sin(2 * Math.PI * p0)) * 0.01 * moveSway * (0.5 + run);
+    gp.position.y += breathWave * 0.0038 * breathAmp + Math.abs(Math.sin(2 * Math.PI * p0)) * 0.01 * moveSway * (0.5 + run);
     gp.position.z -= rc * 0.045 + flK * 0.03;
     gp.rotation.x -= rc * 0.07 + flK * 0.12;
-    gp.rotation.z += flK * e.flinchDir.x * 0.1;
+    gp.rotation.z += flK * e.flinchDir.x * 0.1 + wounded * e.limpSide * 0.04;
     gp.updateMatrix();
     const gq = gp.quaternion;
     // wrist offset: hand centre is ~0.04 beyond wrist along the forearm, shift target slightly
@@ -3324,6 +3674,7 @@ export class EnemyManager {
     solveArm(e.shoulderR, e.elbowR, e.shoulderR.position, tR, _hintR);
     const tL = _v1.copy(e.gun.gripL).applyQuaternion(gq).add(gp.position).add(_v3.set(0, 0.03, 0));
     solveArm(e.shoulderL, e.elbowL, e.shoulderL.position, tL, _hintL);
+    void elapsed;
   }
 
   // -------------------------------------------------------------------------
@@ -3448,13 +3799,20 @@ export class EnemyManager {
     e.root.quaternion.copy(_q1.multiply(_q2));
     e.root.position.y = e.home.y + 0.14 * Math.sin(Math.min(ang, Math.PI / 2));
 
+    // Keep eyes closed on KIA operators
+    e.eyelidL.scale.set(1.14, 1.04, 0.82);
+    e.eyelidR.scale.set(1.14, 1.04, 0.82);
+    e.eyelidL.position.y = 0.0062;
+    e.eyelidR.position.y = 0.0062;
+
     // fade & removal
     if (e.deadT > CORPSE_LIFETIME - CORPSE_FADE) {
       const f = clamp((e.deadT - (CORPSE_LIFETIME - CORPSE_FADE)) / CORPSE_FADE, 0, 1);
       for (const m of e.materials) {
         if ((m as THREE.MeshBasicMaterial).visible === false) continue;
+        const baseOp = typeof m.userData.baseOpacity === 'number' ? m.userData.baseOpacity : 1;
         m.transparent = true;
-        m.opacity = 1 - f;
+        m.opacity = baseOp * (1 - f);
       }
     }
     if (e.deadT >= CORPSE_LIFETIME) {
@@ -3463,64 +3821,136 @@ export class EnemyManager {
   }
 
   // -------------------------------------------------------------------------
-  // Particles (pooled sparks / dust, blood-free)
+  // Particles (pooled sparks + biological hit mist & tactical fabric puffs)
   // -------------------------------------------------------------------------
   private emitImpact(point: THREE.Vector3, normal: THREE.Vector3, zone: HitZone): void {
-    const sparks = zone !== 'limb';
-    const n = sparks ? 9 : 7;
-    for (let i = 0; i < n; i++) {
-      const k = this.pNext;
-      this.pNext = (this.pNext + 1) % EnemyManager.PCOUNT;
-      const i3 = k * 3;
-      this.pPos[i3] = point.x;
-      this.pPos[i3 + 1] = point.y;
-      this.pPos[i3 + 2] = point.z;
-      const sp = sparks ? rand(1.5, 4.5) : rand(0.5, 1.8);
-      this.pVel[i3] = normal.x * sp + rand(-1, 1) * sp * 0.5;
-      this.pVel[i3 + 1] = normal.y * sp + rand(0.2, 1.2) * sp * 0.5;
-      this.pVel[i3 + 2] = normal.z * sp + rand(-1, 1) * sp * 0.5;
-      this.pLife[k] = this.pMax[k] = sparks ? rand(0.15, 0.4) : rand(0.35, 0.7);
-      if (sparks) {
-        this.pBase[i3] = 1.0;
-        this.pBase[i3 + 1] = rand(0.55, 0.8);
+    // Armor plate micro-sparks only on torso hits (vest/SAPI plate); head & limb are fleshy impacts
+    if (zone === 'torso') {
+      const sparkCount = 4;
+      for (let i = 0; i < sparkCount; i++) {
+        const k = this.pNext;
+        this.pNext = (this.pNext + 1) % EnemyManager.PCOUNT;
+        const i3 = k * 3;
+        this.pPos[i3] = point.x;
+        this.pPos[i3 + 1] = point.y;
+        this.pPos[i3 + 2] = point.z;
+        const sp = rand(1.4, 3.6);
+        this.pVel[i3] = normal.x * sp + rand(-1, 1) * sp * 0.5;
+        this.pVel[i3 + 1] = normal.y * sp + rand(0.2, 1.0) * sp * 0.5;
+        this.pVel[i3 + 2] = normal.z * sp + rand(-1, 1) * sp * 0.5;
+        this.pLife[k] = this.pMax[k] = rand(0.12, 0.28);
+        this.pBase[i3] = 0.95;
+        this.pBase[i3 + 1] = rand(0.55, 0.78);
         this.pBase[i3 + 2] = 0.25;
-      } else {
-        this.pBase[i3] = 0.45;
-        this.pBase[i3 + 1] = 0.4;
-        this.pBase[i3 + 2] = 0.32;
       }
+      this.pActive = EnemyManager.PCOUNT;
     }
-    this.pActive = EnemyManager.PCOUNT;
+
+    // Biological hit mist + tactical fabric/kevlar fiber puff (viscerally distinct from steel/concrete sparks)
+    const mistCount = zone === 'head' ? 11 : zone === 'torso' ? 9 : 8;
+    const fabricCount = zone === 'head' ? 3 : 6;
+    for (let i = 0; i < mistCount; i++) {
+      const k = this.bNext;
+      this.bNext = (this.bNext + 1) % EnemyManager.BCOUNT;
+      const i3 = k * 3;
+      this.bPos[i3] = point.x + rand(-0.025, 0.025);
+      this.bPos[i3 + 1] = point.y + rand(-0.025, 0.025);
+      this.bPos[i3 + 2] = point.z + rand(-0.025, 0.025);
+      const sp = rand(0.55, zone === 'head' ? 2.4 : 1.85);
+      this.bVel[i3] = normal.x * sp + rand(-0.7, 0.7) * sp * 0.65;
+      this.bVel[i3 + 1] = normal.y * sp + rand(0.1, 0.9) * sp * 0.45;
+      this.bVel[i3 + 2] = normal.z * sp + rand(-0.7, 0.7) * sp * 0.65;
+      this.bLife[k] = this.bMax[k] = rand(0.28, 0.56);
+      this.bDrag[k] = 3.6;
+      // Subtle muted dark crimson biological mist
+      this.bBase[i3] = rand(0.32, 0.46);
+      this.bBase[i3 + 1] = rand(0.035, 0.065);
+      this.bBase[i3 + 2] = rand(0.035, 0.055);
+    }
+    for (let i = 0; i < fabricCount; i++) {
+      const k = this.bNext;
+      this.bNext = (this.bNext + 1) % EnemyManager.BCOUNT;
+      const i3 = k * 3;
+      this.bPos[i3] = point.x + rand(-0.03, 0.03);
+      this.bPos[i3 + 1] = point.y + rand(-0.03, 0.03);
+      this.bPos[i3 + 2] = point.z + rand(-0.03, 0.03);
+      const sp = rand(0.35, 1.35);
+      this.bVel[i3] = normal.x * sp + rand(-0.9, 0.9) * sp * 0.6;
+      this.bVel[i3 + 1] = normal.y * sp + rand(0.15, 0.75) * sp * 0.5;
+      this.bVel[i3 + 2] = normal.z * sp + rand(-0.9, 0.9) * sp * 0.6;
+      this.bLife[k] = this.bMax[k] = rand(0.36, 0.72);
+      this.bDrag[k] = 2.6;
+      // Dusty tactical ripstop/cordura fabric puff
+      const v = rand(0.26, 0.38);
+      this.bBase[i3] = v;
+      this.bBase[i3 + 1] = v * 0.96;
+      this.bBase[i3 + 2] = v * 0.86;
+    }
+    this.bActive = EnemyManager.BCOUNT;
   }
 
   private updateParticles(dt: number): void {
-    if (this.pActive === 0) return;
-    let any = false;
-    for (let k = 0; k < EnemyManager.PCOUNT; k++) {
-      const i3 = k * 3;
-      if (this.pLife[k] <= 0) {
-        this.pPos[i3 + 1] = -100;
-        this.pCol[i3] = this.pCol[i3 + 1] = this.pCol[i3 + 2] = 0;
-        continue;
+    if (this.pActive > 0) {
+      let any = false;
+      for (let k = 0; k < EnemyManager.PCOUNT; k++) {
+        const i3 = k * 3;
+        if (this.pLife[k] <= 0) {
+          this.pPos[i3 + 1] = -100;
+          this.pCol[i3] = this.pCol[i3 + 1] = this.pCol[i3 + 2] = 0;
+          continue;
+        }
+        any = true;
+        this.pLife[k] -= dt;
+        this.pVel[i3 + 1] -= 9.8 * dt * 0.6;
+        this.pPos[i3] += this.pVel[i3] * dt;
+        this.pPos[i3 + 1] += this.pVel[i3 + 1] * dt;
+        this.pPos[i3 + 2] += this.pVel[i3 + 2] * dt;
+        if (this.pPos[i3 + 1] < 0.02) {
+          this.pPos[i3 + 1] = 0.02;
+          this.pVel[i3 + 1] *= -0.3;
+        }
+        const f = clamp(this.pLife[k] / this.pMax[k], 0, 1);
+        this.pCol[i3] = this.pBase[i3] * f;
+        this.pCol[i3 + 1] = this.pBase[i3 + 1] * f;
+        this.pCol[i3 + 2] = this.pBase[i3 + 2] * f;
       }
-      any = true;
-      this.pLife[k] -= dt;
-      this.pVel[i3 + 1] -= 9.8 * dt * 0.6;
-      this.pPos[i3] += this.pVel[i3] * dt;
-      this.pPos[i3 + 1] += this.pVel[i3 + 1] * dt;
-      this.pPos[i3 + 2] += this.pVel[i3 + 2] * dt;
-      if (this.pPos[i3 + 1] < 0.02) {
-        this.pPos[i3 + 1] = 0.02;
-        this.pVel[i3 + 1] *= -0.3;
-      }
-      const f = clamp(this.pLife[k] / this.pMax[k], 0, 1);
-      this.pCol[i3] = this.pBase[i3] * f;
-      this.pCol[i3 + 1] = this.pBase[i3 + 1] * f;
-      this.pCol[i3 + 2] = this.pBase[i3 + 2] * f;
+      this.pGeo.attributes.position.needsUpdate = true;
+      this.pGeo.attributes.color.needsUpdate = true;
+      if (!any) this.pActive = 0;
     }
-    this.pGeo.attributes.position.needsUpdate = true;
-    this.pGeo.attributes.color.needsUpdate = true;
-    if (!any) this.pActive = 0;
+
+    if (this.bActive > 0) {
+      let anyBio = false;
+      for (let k = 0; k < EnemyManager.BCOUNT; k++) {
+        const i3 = k * 3;
+        if (this.bLife[k] <= 0) {
+          this.bPos[i3 + 1] = -100;
+          this.bCol[i3] = this.bCol[i3 + 1] = this.bCol[i3 + 2] = 0;
+          continue;
+        }
+        anyBio = true;
+        this.bLife[k] -= dt;
+        const drag = Math.exp(-this.bDrag[k] * dt);
+        this.bVel[i3] *= drag;
+        this.bVel[i3 + 1] = this.bVel[i3 + 1] * drag - 2.4 * dt;
+        this.bVel[i3 + 2] *= drag;
+        this.bPos[i3] += this.bVel[i3] * dt;
+        this.bPos[i3 + 1] += this.bVel[i3 + 1] * dt;
+        this.bPos[i3 + 2] += this.bVel[i3 + 2] * dt;
+        if (this.bPos[i3 + 1] < 0.03) {
+          this.bPos[i3 + 1] = 0.03;
+          this.bVel[i3 + 1] = 0;
+        }
+        const f = clamp(this.bLife[k] / this.bMax[k], 0, 1);
+        const fade = f * f;
+        this.bCol[i3] = this.bBase[i3] * fade;
+        this.bCol[i3 + 1] = this.bBase[i3 + 1] * fade;
+        this.bCol[i3 + 2] = this.bBase[i3 + 2] * fade;
+      }
+      this.bGeo.attributes.position.needsUpdate = true;
+      this.bGeo.attributes.color.needsUpdate = true;
+      if (!anyBio) this.bActive = 0;
+    }
   }
 }
 

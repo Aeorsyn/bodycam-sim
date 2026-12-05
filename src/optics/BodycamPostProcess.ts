@@ -116,10 +116,11 @@ varying vec2 vUv;
 
 // Linearized view-space distance from a [0,1] depth buffer sample
 float linearizeDepth(float d) {
+  float dc = clamp(d, 0.0, 1.0);
   float n = max(uCamNear, 1e-4);
   float f = max(uCamFar, n + 1e-3);
-  if (uCamOrtho > 0.5) return n + d * (f - n);
-  float denom = f + n - (2.0 * d - 1.0) * (f - n);
+  if (uCamOrtho > 0.5) return n + dc * (f - n);
+  float denom = f + n - (2.0 * dc - 1.0) * (f - n);
   return (2.0 * n * f) / max(denom, 1e-5);
 }
 
@@ -127,7 +128,59 @@ float sampleLinDepth(vec2 uv) {
   return linearizeDepth(texture2D(tDepth, clamp(uv, vec2(0.001), vec2(0.999))).r);
 }
 
-// Interleaved gradient noise (static per pixel, used to rotate AO kernel)
+// 5-tap center-weighted optical autofocus distance
+float sampleFocusDepth(float adsBlend) {
+  float r = mix(0.032, 0.014, adsBlend);
+  vec2 c = vec2(0.5, 0.5);
+  float d0 = sampleLinDepth(c);
+  float d1 = sampleLinDepth(c + vec2( r, 0.0));
+  float d2 = sampleLinDepth(c + vec2(-r, 0.0));
+  float d3 = sampleLinDepth(c + vec2(0.0,  r));
+  float d4 = sampleLinDepth(c + vec2(0.0, -r));
+
+  // Suppress very close foreground weapon/sight geometry (<0.85m) from hijacking focus
+  // when target geometry is visible behind it, while falling back cleanly near walls
+  float w0 = 2.4 * mix(0.22, 1.0, smoothstep(0.55, 0.95, d0));
+  float w1 = 1.0 * mix(0.22, 1.0, smoothstep(0.55, 0.95, d1));
+  float w2 = 1.0 * mix(0.22, 1.0, smoothstep(0.55, 0.95, d2));
+  float w3 = 1.0 * mix(0.22, 1.0, smoothstep(0.55, 0.95, d3));
+  float w4 = 1.0 * mix(0.22, 1.0, smoothstep(0.55, 0.95, d4));
+
+  float cap = mix(38.0, 65.0, adsBlend);
+  float sum = min(d0, cap) * w0
+            + min(d1, cap) * w1
+            + min(d2, cap) * w2
+            + min(d3, cap) * w3
+            + min(d4, cap) * w4;
+  float wSum = max(w0 + w1 + w2 + w3 + w4, 1e-4);
+  return clamp(sum / wSum, mix(1.35, 1.15, adsBlend), cap);
+}
+
+// Physically-motivated signed Circle of Confusion in [-1, 1] (negative = near-field, positive = far-field)
+float computeSignedCoC(float z, float focusDist, float adsBlend, float scopeBlend, float radialR) {
+  float safeZ = max(z, 0.05);
+  float safeF = max(focusDist, 0.5);
+
+  // Near-field: subtle f/2.0 wide-angle bodycam softness in hipfire; tighter eye-focus
+  // near blur on foreground sight/weapon housing during Focus ADS (iron / red_dot / holo)
+  float nearNorm = clamp((safeF - safeZ) / max(safeZ * 1.35 + 0.35, 0.1), 0.0, 2.5);
+  float nearHip = smoothstep(0.18, 1.35, nearNorm) * (1.0 - smoothstep(0.85, 1.45, safeZ)) * 0.44;
+  float nearAds = smoothstep(0.10, 0.95, nearNorm) * (1.0 - smoothstep(1.15, 2.40, safeZ)) * 0.92;
+  float adsCenterGuard = mix(0.28, 1.0, smoothstep(0.06, 0.32, radialR));
+  float nearCoc = mix(nearHip, nearAds * adsCenterGuard, adsBlend * (1.0 - scopeBlend));
+
+  // Far-field: gentle photographic depth separation in hipfire; stronger background falloff in ADS
+  float farRel = max(0.0, (safeZ - safeF) / max(safeZ, 0.25));
+  float farDeadzone = mix(0.26, 0.11, adsBlend);
+  float farRaw = smoothstep(farDeadzone, 0.85, farRel);
+  float farHip = farRaw * 0.38 * smoothstep(6.0, 28.0, safeZ);
+  float farAds = farRaw * (0.68 + 0.28 * smoothstep(0.12, 0.55, radialR));
+  float farCoc = mix(farHip, farAds, adsBlend) * mix(1.0, 0.45, scopeBlend);
+
+  return (safeZ < safeF) ? -clamp(nearCoc, 0.0, 1.0) : clamp(farCoc, 0.0, 1.0);
+}
+
+// Interleaved gradient noise (static per pixel, used to rotate AO & DoF kernels)
 float ign(vec2 p) {
   return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
@@ -376,12 +429,28 @@ void main() {
     sceneCol.b = max(sceneCol.b + (bSample - cRaw.b), 0.0);
   }
 
-  float depthEdgeEarly = 0.0;
-  if (uQuality > 0.1) {
-    float dC = linearizeDepth(texture2D(tDepth, uvG).r);
-    float dN = sampleLinDepth(uvG + vec2(0.0, texel.y));
-    float dE = sampleLinDepth(uvG + vec2(texel.x, 0.0));
-    depthEdgeEarly = clamp(max(abs(dN - dC), abs(dE - dC)) / max(dC * 0.06, 0.02), 0.0, 1.0);
+  // 3c. Unified linearized depth, silhouette edge detection, and 5-tap optical autofocus
+  float depthRaw = texture2D(tDepth, uvG).r;
+  bool isSky = depthRaw >= 0.99995;
+  float zC = linearizeDepth(depthRaw);
+  float depthEdge = 0.0;
+  if (!isSky && uQuality > 0.1) {
+    float zN = sampleLinDepth(uvG + vec2(0.0,  texel.y));
+    float zS = sampleLinDepth(uvG + vec2(0.0, -texel.y));
+    float zE = sampleLinDepth(uvG + vec2( texel.x, 0.0));
+    float zW = sampleLinDepth(uvG + vec2(-texel.x, 0.0));
+    float zMaxDiff = max(max(abs(zN - zC), abs(zS - zC)), max(abs(zE - zC), abs(zW - zC)));
+    depthEdge = clamp(zMaxDiff / max(zC * 0.06, 0.02), 0.0, 1.0);
+  }
+
+  float focusDist = 12.0;
+  float signedCoc = 0.0;
+  float absCoc = 0.0;
+  if (uQuality > 0.2) {
+    focusDist = sampleFocusDepth(uAdsBlend);
+    float radialR = length((uvG - 0.5) * vec2(aspect, 1.0));
+    signedCoc = computeSignedCoC(zC, focusDist, uAdsBlend, uScopeBlend, radialR);
+    absCoc = abs(signedCoc);
   }
 
   // 4. 8-tap Contrast-Adaptive Sharpening (CAS) in HDR-compressed space (zero haloing)
@@ -412,42 +481,34 @@ void main() {
     vec3 ring = (nR + sR + eR + wR) * 0.8 + (nwR + neR + swR + seR) * 0.2;
     vec3 casR = clamp((cR + wCas * ring) / max(vec3(1.0) + 4.0 * wCas, vec3(0.15)), vec3(0.0), vec3(0.999));
     vec3 casGain = clamp((casR + vec3(0.004)) / (cR + vec3(0.004)), vec3(0.65), vec3(1.45));
-    // Depth-aware: relax sharpening on silhouettes where depth jumps (avoids halos)
-    sceneCol = max(sceneCol * mix(casGain, vec3(1.0), depthEdgeEarly * 0.55), vec3(0.0));
+    // Depth & DoF-aware: relax sharpening on silhouette depth jumps and out-of-focus bokeh
+    float casRelax = max(depthEdge * 0.55, smoothstep(0.18, 0.65, absCoc) * 0.85);
+    sceneCol = max(sceneCol * mix(casGain, vec3(1.0), casRelax), vec3(0.0));
   }
 
-  // 4b. Depth-aware tweaks: contact shadow (SSAO-lite) + halo suppression at depth edges + clarity
-  float depthRaw = texture2D(tDepth, uvG).r;
-  bool isSky = depthRaw >= 0.99995;
-  float zC = linearizeDepth(depthRaw);
-  float depthEdge = 0.0;
-  if (!isSky && uQuality > 0.1) {
-    float zN = sampleLinDepth(uvG + vec2(0.0,  texel.y));
-    float zS = sampleLinDepth(uvG + vec2(0.0, -texel.y));
-    float zE = sampleLinDepth(uvG + vec2( texel.x, 0.0));
-    float zW = sampleLinDepth(uvG + vec2(-texel.x, 0.0));
-    float zMaxDiff = max(max(abs(zN - zC), abs(zS - zC)), max(abs(zE - zC), abs(zW - zC)));
-    depthEdge = clamp(zMaxDiff / max(zC * 0.06, 0.02), 0.0, 1.0);
-  }
-
-  // Local contrast (clarity): midtone-weighted detail boost using the existing 3x3 neighborhood
+  // 4b. Local contrast (clarity): midtone-weighted detail boost using the existing 3x3 neighborhood
   {
     float lC = hdrPerceptualLuma(aaCol);
     float lBlur = (hdrPerceptualLuma(cN) + hdrPerceptualLuma(cS) + hdrPerceptualLuma(cE) + hdrPerceptualLuma(cW)
                  + lNW + lNE + lSW + lSE + lC) * (1.0 / 9.0);
     float midW = 1.0 - abs(lC * 2.0 - 1.0);
-    float clarity = clamp((lC - lBlur) * 1.1 * midW, -0.12, 0.12) * (1.0 - depthEdge * 0.6) * (1.0 - uAdsBlend * 0.4);
+    float clarity = clamp((lC - lBlur) * 1.1 * midW, -0.12, 0.12)
+                  * (1.0 - depthEdge * 0.6)
+                  * (1.0 - smoothstep(0.18, 0.65, absCoc) * 0.75)
+                  * (1.0 - uAdsBlend * 0.4);
     sceneCol *= 1.0 + clarity;
   }
 
+  // Contact shadow (SSAO-lite)
+  float pixelIgn = ign(floor(gl_FragCoord.xy));
   if (!isSky && uQuality > 0.5) {
     float ao = 0.0;
     float rad = clamp(18.0 / max(zC, 0.5), 3.0, 22.0) * (uResolution.y / 1080.0 + 0.35);
-    float ang0 = ign(floor(gl_FragCoord.xy)) * 6.2831853;
+    float ang0 = pixelIgn * 6.2831853;
     for (int i = 0; i < 8; i++) {
       float fi = float(i);
       float a = ang0 + fi * 2.399963;
-      float rr = rad * sqrt((fi + 0.5) / 8.0);
+      float rr = rad * sqrt(max((fi + 0.5) / 8.0, 0.0));
       vec2 off = vec2(cos(a), sin(a)) * rr * texel;
       float zS = sampleLinDepth(uvG + off);
       float dz = zC - zS; // positive when the neighbor is closer to camera
@@ -459,30 +520,116 @@ void main() {
     sceneCol *= 1.0 - ao * 0.42 * aoFade * (1.0 - uScopeBlend * 0.5);
   }
 
-  // 4c. Soft camera-motion blur from yaw/pitch velocity (cheap 4-tap line integral)
-  if (uQuality > 0.4) {
-    vec2 mv = clamp(uMotion, vec2(-0.03), vec2(0.03)) * 0.5;
-    if (dot(mv, mv) > 1e-8) {
-      vec3 acc = sceneCol;
-      float wsum = 1.0;
-      for (int i = 1; i <= 4; i++) {
-        float t = float(i) / 4.0 - 0.5;
-        vec3 sm = clamp(texture2D(tScene, clamp(uvG + mv * t * 2.0, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
-        float w = 1.0 - abs(t) * 0.8;
-        acc += sm * w;
-        wsum += w;
+  // 4c. Physically-Motivated Optical Depth of Field (Vogel-spiral bokeh with depth-bleed rejection)
+  if (uQuality > 0.2 && absCoc > 0.01) {
+    float resScale = clamp(uResolution.y / 1080.0, 0.5, 2.0);
+    float maxBlurPx = mix(4.2, 7.2, uAdsBlend * (1.0 - uScopeBlend)) * resScale;
+    float cocPx = absCoc * maxBlurPx;
+
+    if (cocPx > 0.22) {
+      int tapCount = (uQuality > 0.5) ? 8 : 4;
+      float tapCountF = (uQuality > 0.5) ? 8.0 : 4.0;
+      float dofAng0 = pixelIgn * 6.2831853 + 1.5707963;
+      vec3 dofAcc = sceneCol * 0.75;
+      float dofW = 0.75;
+
+      for (int i = 0; i < 8; i++) {
+        if (i >= tapCount) break;
+        float fi = float(i);
+        float a = dofAng0 + fi * 2.39996323;
+        float rNorm = sqrt(max((fi + 0.5) / tapCountF, 0.0));
+        vec2 tapOff = vec2(cos(a), sin(a)) * (rNorm * cocPx) * texel;
+        vec2 tapUv = clamp(uvG + tapOff, vec2(0.001), vec2(0.999));
+
+        float tapDepthRaw = texture2D(tDepth, tapUv).r;
+        float zTap = linearizeDepth(tapDepthRaw);
+        float tapRadial = length((tapUv - 0.5) * vec2(aspect, 1.0));
+        float tapCoc = abs(computeSignedCoC(zTap, focusDist, uAdsBlend, uScopeBlend, tapRadial));
+
+        // Depth-bleed rejection: sharp foreground silhouettes never bleed muddy halos onto background
+        float fgMask = step(zTap + max(zC * 0.045, 0.08), zC);
+        float bleedWeight = mix(1.0, smoothstep(0.18, 0.58, tapCoc), fgMask);
+        // Prevent distant background from bleeding onto sharp near surfaces
+        float bgMask = step(zC + max(zC * 0.06, 0.12), zTap);
+        bleedWeight *= mix(1.0, smoothstep(0.12, 0.45, absCoc), bgMask);
+
+        vec3 tapCol = clamp(texture2D(tScene, tapUv).rgb, vec3(0.0), vec3(16.0));
+        float tapLuma = dot(tapCol, vec3(0.2126, 0.7152, 0.0722));
+        float bokehW = bleedWeight * (1.0 + smoothstep(1.1, 4.5, tapLuma) * 0.35);
+
+        dofAcc += tapCol * bokehW;
+        dofW += bokehW;
       }
-      sceneCol = mix(sceneCol, acc / max(wsum, 1e-3), 0.7 * (1.0 - uScopeBlend * 0.5));
+
+      float dofMix = smoothstep(0.22, 1.15, cocPx);
+      sceneCol = mix(sceneCol, dofAcc / max(dofW, 1e-4), dofMix);
     }
   }
 
-  // 5. Add 1/4-res highlight bloom & halation + muzzle flash bloom boost
-  vec3 bloom = texture2D(tBloom, uvG).rgb;
+  // 4d. Refined camera-velocity directional 1/60s CMOS shutter motion blur (blends seamlessly with DoF)
+  if (uQuality > 0.35) {
+    vec2 mv = clamp(uMotion, vec2(-0.032), vec2(0.032)) * 0.52;
+    float mvLen = length(mv);
+    if (mvLen > 0.0014) {
+      float shutterRamp = smoothstep(0.0016, 0.014, mvLen);
+      // Held weapon moves with the chest/camera, so attenuate its shutter smear relative to world
+      float weaponParallax = mix(0.42, 1.0, smoothstep(0.25, 0.90, zC));
+      float shutterWeight = shutterRamp * 0.72 * weaponParallax * mix(1.0, 0.68, uAdsBlend) * (1.0 - uScopeBlend * 0.55);
+      if (shutterWeight > 0.01) {
+        vec3 acc = sceneCol;
+        float wsum = 1.0;
+        float jitter = (pixelIgn - 0.5) * 0.22;
+        for (int i = 1; i <= 4; i++) {
+          float t = (float(i) - 0.5) / 4.0 - 0.5 + jitter * 0.25;
+          vec3 sm = clamp(texture2D(tScene, clamp(uvG + mv * t * 2.1, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+          float w = max(1.0 - abs(t) * 0.85, 0.15);
+          acc += sm * w;
+          wsum += w;
+        }
+        sceneCol = mix(sceneCol, acc / max(wsum, 1e-3), shutterWeight);
+      }
+    }
+  }
+
+  // 5. Highlight bloom, depth-based atmospheric aerial perspective & filmic optical halation
+  vec3 bloom = clamp(texture2D(tBloom, uvG).rgb, vec3(0.0), vec3(16.0));
   float bloomLuma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
+
+  // 5a. Depth-based atmospheric aerial perspective (cool slate-blue in shadows/distance + warm bloom scatter)
+  if (!isSky) {
+    float hazeDist = max(zC - 4.5, 0.0);
+    float atmoFactor = clamp((1.0 - exp(-hazeDist * 0.0115)) * 0.34, 0.0, 0.36) * mix(1.0, 0.72, uScopeBlend);
+    if (atmoFactor > 0.002) {
+      // Normalize cool distance scatter by exposure so dark night raids stay dark & moody
+      vec3 coolHaze = vec3(0.085, 0.115, 0.16) / max(uExposure, 0.45);
+      vec3 warmScatter = bloom * vec3(1.15, 0.96, 0.76) * 0.38;
+      sceneCol = mix(sceneCol, coolHaze + warmScatter, atmoFactor);
+      // Subtle forward scattering of bright light sources through distant air
+      sceneCol += bloom * vec3(1.08, 0.94, 0.80) * (atmoFactor * 0.22);
+    }
+  }
+
+  // Core 1/4-res highlight bloom + muzzle flash bloom boost
   sceneCol += bloom * (0.46 + uMuzzleFlash * 0.75);
 
+  // Filmic optical halation (warm amber-red scatter halo around ultra-bright specular/neon/muzzle highlights)
+  vec3 halSample = bloom;
+  if (uQuality > 0.4) {
+    vec2 hOff = texel * 7.5;
+    vec3 hDiag = clamp(texture2D(tBloom, clamp(uvG + vec2( hOff.x,  hOff.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0))
+               + clamp(texture2D(tBloom, clamp(uvG + vec2(-hOff.x,  hOff.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0))
+               + clamp(texture2D(tBloom, clamp(uvG + vec2( hOff.x, -hOff.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0))
+               + clamp(texture2D(tBloom, clamp(uvG + vec2(-hOff.x, -hOff.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+    halSample = mix(bloom, hDiag * 0.25, 0.65);
+  }
+  float halLuma = dot(halSample, vec3(0.2126, 0.7152, 0.0722));
+  float halationGate = smoothstep(0.45, 2.2, halLuma + uMuzzleFlash * 0.65);
+  vec3 halationCol = halSample * vec3(1.18, 0.42, 0.16) * halationGate * (0.22 + uMuzzleFlash * 0.28) * (1.0 - uScopeBlend * 0.45);
+  sceneCol += halationCol;
+  float halationEnergy = dot(halationCol, vec3(0.2126, 0.7152, 0.0722));
+
   // 5b. Anamorphic horizontal streak + lens ghosts from very bright sources
-  float flareEnergy = 0.0;
+  float flareEnergy = halationEnergy * 0.65;
   if (uQuality > 0.5) {
     float bTexel = texel.x * 4.0;
     vec3 streak = vec3(0.0);
@@ -522,7 +669,8 @@ void main() {
                + valueNoise(vUv * vec2(21.0 * aspect, 21.0) + vec2(8.1, 2.4)) * 0.35;
   float dustSpecks = smoothstep(0.965, 0.995, hash12(floor(vUv * uResolution * 0.25)));
   float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.09 + dustSpecks * 0.06) * clamp(bloomLuma * 0.85 + uMuzzleFlash * 0.4 + flareEnergy * 0.5, 0.0, 1.4);
-  sceneCol += vec3(0.95, 0.97, 1.02) * dirtyLens * mix(1.0, 0.45, uScopeBlend);
+  vec3 dirtyTint = mix(vec3(0.95, 0.97, 1.02), vec3(1.06, 0.91, 0.82), clamp(halationEnergy * 0.8, 0.0, 0.55));
+  sceneCol += dirtyTint * dirtyLens * mix(1.0, 0.45, uScopeBlend);
 
   // 6. Apply auto-exposure + subtle muzzle flash overexposure pulse
   float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42);
@@ -545,13 +693,13 @@ void main() {
   col = clamp(col, 0.0, 1.0);
   col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
 
-  // Linear -> sRGB encoding
-  col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+  // Linear -> sRGB encoding (NaN-safe pow base)
+  col = pow(max(col, vec3(1e-7)), vec3(1.0 / 2.2));
 
   // 7. Fine-grained Luminance-dependent High-ISO Sensor Noise (quasi-Gaussian, preserves texture crispness)
   if (uIsoNoise > 0.001) {
     float srgbLuma = dot(col, vec3(0.299, 0.587, 0.114));
-    float shadowMask = pow(1.0 - smoothstep(0.04, 0.86, srgbLuma), 1.75);
+    float shadowMask = pow(max(1.0 - smoothstep(0.04, 0.86, srgbLuma), 1e-6), 1.75);
     // Boost noise when auto-exposure lifts dark scenes (high ISO gain)
     float isoGain = clamp(uExposure * 0.72, 0.55, 2.35);
 
@@ -906,16 +1054,20 @@ export class BodycamPostProcess {
     u.uFocusVignetteBlend.value = focusVignetteBlend;
     u.tDepth.value = this.sceneTarget.depthTexture;
 
-    // Camera params for depth linearization
+    // Camera params for depth linearization (guarded against non-finite or degenerate planes)
     const persp = camera as THREE.PerspectiveCamera;
     const ortho = camera as THREE.OrthographicCamera;
     if (persp.isPerspectiveCamera) {
-      u.uCamNear.value = persp.near;
-      u.uCamFar.value = persp.far;
+      const safeNear = Number.isFinite(persp.near) ? Math.max(persp.near, 1e-4) : 0.04;
+      const safeFar = Number.isFinite(persp.far) ? Math.max(persp.far, safeNear + 1e-3) : 120;
+      u.uCamNear.value = safeNear;
+      u.uCamFar.value = safeFar;
       u.uCamOrtho.value = 0;
     } else if (ortho.isOrthographicCamera) {
-      u.uCamNear.value = ortho.near;
-      u.uCamFar.value = ortho.far;
+      const safeNear = Number.isFinite(ortho.near) ? ortho.near : 0.1;
+      const safeFar = Number.isFinite(ortho.far) ? Math.max(ortho.far, safeNear + 1e-3) : 100;
+      u.uCamNear.value = safeNear;
+      u.uCamFar.value = safeFar;
       u.uCamOrtho.value = 1;
     }
 

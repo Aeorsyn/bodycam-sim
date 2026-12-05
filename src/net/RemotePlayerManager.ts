@@ -36,6 +36,12 @@ interface RemoteOperatorAvatar {
   deathTilt: number;
 
   // Procedural animation state
+  torsoMesh: THREE.Mesh;
+  plateCarrierMesh: THREE.Mesh;
+  eyelidL: THREE.Mesh;
+  eyelidR: THREE.Mesh;
+  browL: THREE.Mesh;
+  browR: THREE.Mesh;
   leftKnee: THREE.Group;
   rightKnee: THREE.Group;
   leftAnkle: THREE.Group;
@@ -54,6 +60,19 @@ interface RemoteOperatorAvatar {
   prevHp: number;
   wasAlive: boolean;
   time: number;
+  // Biological micro-behavior & trauma state
+  blinkTimer: number;
+  blinkPhase: number;
+  breathPhase: number;
+  scanTargetYaw: number;
+  scanTargetPitch: number;
+  scanHoldT: number;
+  scanYaw: number;
+  scanPitch: number;
+  weightShiftTarget: number;
+  weightShiftCur: number;
+  weightShiftHoldT: number;
+  limpSide: number;
 
   // Visual / gameplay flags
   muzzleFlashTimer: number;
@@ -172,6 +191,89 @@ function solveArmSegs(
   lower.scale.set(0.92, ARM_SEG / ARM_MESH_LEN, 0.92);
 }
 
+function randRange(a: number, b: number): number {
+  return a + Math.random() * (b - a);
+}
+
+function createBioSkinTextures(): {
+  map: THREE.CanvasTexture | null;
+  rough: THREE.CanvasTexture | null;
+  puff: THREE.CanvasTexture | null;
+} {
+  if (typeof document === 'undefined') {
+    return { map: null, rough: null, puff: null };
+  }
+  let s = 0x9b31a7;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  const S = 128;
+  const colC = document.createElement('canvas');
+  colC.width = S;
+  colC.height = S;
+  const cc = colC.getContext('2d')!;
+  cc.fillStyle = '#d4a688';
+  cc.fillRect(0, 0, S, S);
+  for (let i = 0; i < 24; i++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    const r = 10 + rnd() * 24;
+    const g = cc.createRadialGradient(x, y, 1, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(205, 128, 108, 0.16)' : 'rgba(176, 138, 114, 0.13)');
+    g.addColorStop(1, 'rgba(212, 166, 136, 0)');
+    cc.fillStyle = g;
+    cc.beginPath();
+    cc.arc(x, y, r, 0, Math.PI * 2);
+    cc.fill();
+  }
+  for (let i = 0; i < 1400; i++) {
+    cc.fillStyle = rnd() > 0.45 ? 'rgba(142, 90, 72, 0.08)' : 'rgba(252, 228, 210, 0.07)';
+    cc.fillRect((rnd() * S) | 0, (rnd() * S) | 0, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(colC);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const rC = document.createElement('canvas');
+  rC.width = S;
+  rC.height = S;
+  const rc = rC.getContext('2d')!;
+  rc.fillStyle = '#a8a8a8';
+  rc.fillRect(0, 0, S, S);
+  for (let i = 0; i < 16; i++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    const r = 10 + rnd() * 22;
+    const g = rc.createRadialGradient(x, y, 1, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(130,130,130,0.34)' : 'rgba(186,186,186,0.28)');
+    g.addColorStop(1, 'rgba(168,168,168,0)');
+    rc.fillStyle = g;
+    rc.beginPath();
+    rc.arc(x, y, r, 0, Math.PI * 2);
+    rc.fill();
+  }
+  const rough = new THREE.CanvasTexture(rC);
+  rough.wrapS = THREE.RepeatWrapping;
+  rough.wrapT = THREE.RepeatWrapping;
+
+  const pC = document.createElement('canvas');
+  pC.width = 64;
+  pC.height = 64;
+  const pc = pC.getContext('2d')!;
+  const pg = pc.createRadialGradient(32, 32, 3, 32, 32, 30);
+  pg.addColorStop(0, 'rgba(255,255,255,0.88)');
+  pg.addColorStop(0.45, 'rgba(255,255,255,0.42)');
+  pg.addColorStop(1, 'rgba(255,255,255,0)');
+  pc.fillStyle = pg;
+  pc.fillRect(0, 0, 64, 64);
+  const puff = new THREE.CanvasTexture(pC);
+
+  return { map, rough, puff };
+}
+
 export class RemotePlayerManager {
   private readonly scene: THREE.Scene;
   private readonly group = new THREE.Group();
@@ -186,10 +288,19 @@ export class RemotePlayerManager {
   private readonly matDarkMetal: THREE.MeshStandardMaterial;
   private readonly matBoots: THREE.MeshStandardMaterial;
   private readonly matSkinMask: THREE.MeshStandardMaterial;
+  private readonly matSkin: THREE.MeshPhysicalMaterial;
+  private readonly matSclera: THREE.MeshStandardMaterial;
+  private readonly matIris: THREE.MeshStandardMaterial;
+  private readonly matPupil: THREE.MeshStandardMaterial;
+  private readonly matBrow: THREE.MeshStandardMaterial;
+  private readonly matGlove: THREE.MeshStandardMaterial;
   private readonly matMuzzleFlash: THREE.MeshBasicMaterial;
   private readonly matFlashlightCone: THREE.MeshBasicMaterial;
   private readonly matFlashlightLens: THREE.MeshBasicMaterial;
   private readonly matLaser: THREE.MeshBasicMaterial;
+  private readonly texSkinMap: THREE.CanvasTexture | null;
+  private readonly texSkinRough: THREE.CanvasTexture | null;
+  private readonly texPuff: THREE.CanvasTexture | null;
 
   // Shared geometries
   private readonly geoTorso: THREE.BoxGeometry;
@@ -198,6 +309,12 @@ export class RemotePlayerManager {
   private readonly geoPack: THREE.BoxGeometry;
   private readonly geoAntenna: THREE.CylinderGeometry;
   private readonly geoHead: THREE.SphereGeometry;
+  private readonly geoEyeSkinBand: THREE.CylinderGeometry;
+  private readonly geoNeckSkin: THREE.CylinderGeometry;
+  private readonly geoEyeSphere: THREE.SphereGeometry;
+  private readonly geoBrow: THREE.BoxGeometry;
+  private readonly geoWristSkin: THREE.CylinderGeometry;
+  private readonly geoHandGlove: THREE.BoxGeometry;
   private readonly geoHelmet: THREE.SphereGeometry;
   private readonly geoVisor: THREE.BoxGeometry;
   private readonly geoNvgMount: THREE.BoxGeometry;
@@ -212,6 +329,21 @@ export class RemotePlayerManager {
   private readonly geoFlashlightLens: THREE.SphereGeometry;
   private readonly geoLaser: THREE.CylinderGeometry;
 
+  // Pooled biological hit mist / fabric puff particles (zero per-frame allocations)
+  private static readonly BCOUNT = 72;
+  private readonly bPos = new Float32Array(RemotePlayerManager.BCOUNT * 3);
+  private readonly bCol = new Float32Array(RemotePlayerManager.BCOUNT * 3);
+  private readonly bBase = new Float32Array(RemotePlayerManager.BCOUNT * 3);
+  private readonly bVel = new Float32Array(RemotePlayerManager.BCOUNT * 3);
+  private readonly bLife = new Float32Array(RemotePlayerManager.BCOUNT);
+  private readonly bMax = new Float32Array(RemotePlayerManager.BCOUNT);
+  private readonly bDrag = new Float32Array(RemotePlayerManager.BCOUNT);
+  private bNext = 0;
+  private bActive = 0;
+  private readonly bGeo = new THREE.BufferGeometry();
+  private readonly bMat: THREE.PointsMaterial;
+  private readonly bPoints: THREE.Points;
+
   private readonly tmpDelta = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
@@ -219,15 +351,42 @@ export class RemotePlayerManager {
     this.group.name = 'RemotePlayers';
     this.scene.add(this.group);
 
+    const bioTex = createBioSkinTextures();
+    this.texSkinMap = bioTex.map;
+    this.texSkinRough = bioTex.rough;
+    this.texPuff = bioTex.puff;
+
     // Tactical operator palette (dark olive / slate / matte black)
     this.matUniform = new THREE.MeshStandardMaterial({ color: 0x353b37, roughness: 0.88, metalness: 0.05 });
     this.matArmor = new THREE.MeshStandardMaterial({ color: 0x262a28, roughness: 0.78, metalness: 0.14 });
     this.matPouch = new THREE.MeshStandardMaterial({ color: 0x3d4338, roughness: 0.84, metalness: 0.08 });
     this.matHelmet = new THREE.MeshStandardMaterial({ color: 0x2a2f2b, roughness: 0.62, metalness: 0.22 });
-    this.matVisor = new THREE.MeshStandardMaterial({ color: 0x111820, roughness: 0.18, metalness: 0.75 });
+    this.matVisor = new THREE.MeshStandardMaterial({
+      color: 0x16222e,
+      roughness: 0.12,
+      metalness: 0.55,
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+    });
     this.matDarkMetal = new THREE.MeshStandardMaterial({ color: 0x1b1d20, roughness: 0.45, metalness: 0.65 });
     this.matBoots = new THREE.MeshStandardMaterial({ color: 0x1e1d1b, roughness: 0.85, metalness: 0.1 });
     this.matSkinMask = new THREE.MeshStandardMaterial({ color: 0x202224, roughness: 0.9, metalness: 0.02 });
+    this.matSkin = new THREE.MeshPhysicalMaterial({
+      color: 0xcf9e7f,
+      roughness: 0.68,
+      metalness: 0.0,
+      map: this.texSkinMap,
+      roughnessMap: this.texSkinRough,
+      sheen: 0.36,
+      sheenRoughness: 0.64,
+      sheenColor: new THREE.Color(0xdc8872),
+    });
+    this.matSclera = new THREE.MeshStandardMaterial({ color: 0xe6e0d8, roughness: 0.16, metalness: 0.02 });
+    this.matIris = new THREE.MeshStandardMaterial({ color: 0x3d4b58, roughness: 0.18, metalness: 0.06 });
+    this.matPupil = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.08, metalness: 0.1 });
+    this.matBrow = new THREE.MeshStandardMaterial({ color: 0x261c16, roughness: 0.92, metalness: 0.0 });
+    this.matGlove = new THREE.MeshStandardMaterial({ color: 0x1d1f1d, roughness: 0.84, metalness: 0.04 });
 
     this.matMuzzleFlash = new THREE.MeshBasicMaterial({
       color: 0xffcc55,
@@ -270,6 +429,12 @@ export class RemotePlayerManager {
     this.geoPack = new THREE.BoxGeometry(0.28, 0.34, 0.12);
     this.geoAntenna = new THREE.CylinderGeometry(0.005, 0.007, 0.34, 6);
     this.geoHead = new THREE.SphereGeometry(0.118, 12, 10);
+    this.geoEyeSkinBand = new THREE.CylinderGeometry(0.114, 0.114, 0.042, 14, 1, true, Math.PI - 0.68, 1.36);
+    this.geoNeckSkin = new THREE.CylinderGeometry(0.054, 0.058, 0.055, 10);
+    this.geoEyeSphere = new THREE.SphereGeometry(0.012, 8, 6);
+    this.geoBrow = new THREE.BoxGeometry(0.026, 0.005, 0.008);
+    this.geoWristSkin = new THREE.CylinderGeometry(0.036, 0.034, 0.024, 8);
+    this.geoHandGlove = new THREE.BoxGeometry(0.068, 0.072, 0.042);
     this.geoHelmet = new THREE.SphereGeometry(0.136, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62);
     this.geoVisor = new THREE.BoxGeometry(0.19, 0.068, 0.08);
     this.geoNvgMount = new THREE.BoxGeometry(0.06, 0.045, 0.055);
@@ -287,6 +452,22 @@ export class RemotePlayerManager {
     this.geoLaser = new THREE.CylinderGeometry(0.004, 0.004, 18, 6);
     this.geoLaser.rotateX(Math.PI * 0.5);
     this.geoLaser.translate(0, 0, -9);
+
+    for (let i = 0; i < RemotePlayerManager.BCOUNT; i++) this.bPos[i * 3 + 1] = -100;
+    this.bGeo.setAttribute('position', new THREE.BufferAttribute(this.bPos, 3));
+    this.bGeo.setAttribute('color', new THREE.BufferAttribute(this.bCol, 3));
+    this.bMat = new THREE.PointsMaterial({
+      size: 0.16,
+      map: this.texPuff,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.bPoints = new THREE.Points(this.bGeo, this.bMat);
+    this.bPoints.frustumCulled = false;
+    this.group.add(this.bPoints);
   }
 
   public upsertPlayer(state: NetPlayerState): void {
@@ -313,6 +494,11 @@ export class RemotePlayerManager {
       avatar.flinchT = 0.35;
       avatar.flinchX = Math.random() * 2 - 1;
       avatar.flinchZ = 0.6 + Math.random() * 0.4;
+      this.emitBioHit(
+        avatar.currentPos.x,
+        avatar.currentPos.y + 1.24 - avatar.currentCrouch * 0.38,
+        avatar.currentPos.z
+      );
     }
     avatar.prevHp = newHp;
     avatar.hp = newHp;
@@ -378,7 +564,6 @@ export class RemotePlayerManager {
       avatar.root.rotation.y = avatar.currentYaw;
       this.animateAvatar(avatar, clampedDt, avatar.currentPos.x - prevX, avatar.currentPos.z - prevZ);
 
-
       // Muzzle flash decay
       if (avatar.muzzleFlashTimer > 0) {
         avatar.muzzleFlashTimer -= clampedDt;
@@ -394,6 +579,71 @@ export class RemotePlayerManager {
         }
       }
     }
+    this.updateBioParticles(clampedDt);
+  }
+
+  private emitBioHit(x: number, y: number, z: number): void {
+    for (let i = 0; i < 12; i++) {
+      const k = this.bNext;
+      this.bNext = (this.bNext + 1) % RemotePlayerManager.BCOUNT;
+      const i3 = k * 3;
+      this.bPos[i3] = x + randRange(-0.04, 0.04);
+      this.bPos[i3 + 1] = y + randRange(-0.04, 0.04);
+      this.bPos[i3 + 2] = z + randRange(-0.04, 0.04);
+      const ang = Math.random() * Math.PI * 2;
+      const sp = randRange(0.45, 1.75);
+      this.bVel[i3] = Math.cos(ang) * sp;
+      this.bVel[i3 + 1] = randRange(0.2, 1.1);
+      this.bVel[i3 + 2] = Math.sin(ang) * sp;
+      const isMist = i < 7;
+      this.bLife[k] = this.bMax[k] = isMist ? randRange(0.28, 0.54) : randRange(0.36, 0.68);
+      this.bDrag[k] = isMist ? 3.5 : 2.6;
+      if (isMist) {
+        this.bBase[i3] = randRange(0.32, 0.45);
+        this.bBase[i3 + 1] = randRange(0.035, 0.06);
+        this.bBase[i3 + 2] = randRange(0.035, 0.055);
+      } else {
+        const v = randRange(0.26, 0.36);
+        this.bBase[i3] = v;
+        this.bBase[i3 + 1] = v * 0.96;
+        this.bBase[i3 + 2] = v * 0.88;
+      }
+    }
+    this.bActive = RemotePlayerManager.BCOUNT;
+  }
+
+  private updateBioParticles(dt: number): void {
+    if (this.bActive === 0) return;
+    let any = false;
+    for (let k = 0; k < RemotePlayerManager.BCOUNT; k++) {
+      const i3 = k * 3;
+      if (this.bLife[k] <= 0) {
+        this.bPos[i3 + 1] = -100;
+        this.bCol[i3] = this.bCol[i3 + 1] = this.bCol[i3 + 2] = 0;
+        continue;
+      }
+      any = true;
+      this.bLife[k] -= dt;
+      const drag = Math.exp(-this.bDrag[k] * dt);
+      this.bVel[i3] *= drag;
+      this.bVel[i3 + 1] = this.bVel[i3 + 1] * drag - 2.4 * dt;
+      this.bVel[i3 + 2] *= drag;
+      this.bPos[i3] += this.bVel[i3] * dt;
+      this.bPos[i3 + 1] += this.bVel[i3 + 1] * dt;
+      this.bPos[i3 + 2] += this.bVel[i3 + 2] * dt;
+      if (this.bPos[i3 + 1] < 0.03) {
+        this.bPos[i3 + 1] = 0.03;
+        this.bVel[i3 + 1] = 0;
+      }
+      const f = sat(this.bLife[k] / this.bMax[k]);
+      const fade = f * f;
+      this.bCol[i3] = this.bBase[i3] * fade;
+      this.bCol[i3 + 1] = this.bBase[i3 + 1] * fade;
+      this.bCol[i3 + 2] = this.bBase[i3 + 2] * fade;
+    }
+    this.bGeo.attributes.position.needsUpdate = true;
+    this.bGeo.attributes.color.needsUpdate = true;
+    if (!any) this.bActive = 0;
   }
 
   /**
@@ -437,6 +687,73 @@ export class RemotePlayerManager {
     const fl = a.flinchT / 0.35;
     const flK = fl * fl;
 
+    // Wounded state (hp < 45 while alive): uneven limping gait & slightly hunched torso
+    const wounded = alive ? sat((45 - a.hp) / 45) : 0;
+
+    // Organic breathing (faster & deeper when exerting, aiming, or wounded)
+    const arousal = (a.aiming ? 0.35 : 0) + sat(speed / 3.5) * 0.5 + wounded * 0.85;
+    if (alive) {
+      a.breathPhase = (a.breathPhase + dt * (1.75 + arousal * 2.05)) % (Math.PI * 200);
+    }
+    const breathWave = alive ? Math.sin(a.breathPhase) + 0.18 * Math.sin(a.breathPhase * 2 - 0.6) : 0;
+    const breathAmp = alive ? 1.0 + arousal * 0.9 : 0;
+
+    // Natural standing weight-shift when idle
+    const idleFactor = alive ? (1 - w) * (1 - a.currentCrouch * 0.75) : 0;
+    a.weightShiftHoldT -= dt;
+    if (a.weightShiftHoldT <= 0) {
+      const nextSign = a.weightShiftTarget >= 0 ? -1 : 1;
+      a.weightShiftTarget = nextSign * randRange(0.55, 1.0);
+      a.weightShiftHoldT = randRange(2.4, 5.2);
+    }
+    a.weightShiftCur += (a.weightShiftTarget * idleFactor - a.weightShiftCur) * (1 - Math.exp(-2.2 * dt));
+    const ws = a.weightShiftCur;
+
+    // Lifelike human head-scanning / peripheral glances when idle & not ADS
+    a.scanHoldT -= dt;
+    if (a.scanHoldT <= 0) {
+      if (Math.abs(a.scanTargetYaw) > 0.14 && Math.random() < 0.55) {
+        a.scanTargetYaw = randRange(-0.08, 0.08);
+        a.scanTargetPitch = randRange(-0.03, 0.03);
+        a.scanHoldT = randRange(1.5, 3.2);
+      } else {
+        const glanceSide = Math.random() < 0.5 ? -1 : 1;
+        a.scanTargetYaw = glanceSide * randRange(0.18, 0.42);
+        a.scanTargetPitch = randRange(-0.06, 0.07);
+        a.scanHoldT = randRange(1.1, 2.6);
+      }
+    }
+    const scanK = 1 - Math.exp(-5.0 * dt);
+    a.scanYaw += (a.scanTargetYaw - a.scanYaw) * scanK;
+    a.scanPitch += (a.scanTargetPitch - a.scanPitch) * scanK;
+    const scanBlend = alive ? (1 - aim) * (1 - smooth01(0.15, 0.5, w)) : 0;
+
+    // Organic blinking every 2.5–5.5s (reflex blink on flinch, closed when KIA)
+    if (alive) {
+      a.blinkTimer -= dt;
+      if (a.blinkTimer <= 0) {
+        a.blinkPhase = 1.0;
+        a.blinkTimer = Math.random() < 0.12 ? randRange(0.24, 0.42) : randRange(2.5, 5.5);
+      }
+      if (a.blinkPhase > 0) {
+        a.blinkPhase = Math.max(0, a.blinkPhase - dt / 0.14);
+      }
+    }
+    const blinkClose = !alive ? 1.0 : Math.max(Math.sin(a.blinkPhase * Math.PI), flK > 0.35 ? 0.9 : 0);
+    const lidScaleY = THREE.MathUtils.lerp(0.16, 1.04, blinkClose);
+    const lidY = THREE.MathUtils.lerp(0.0525, 0.0462, blinkClose);
+    a.eyelidL.scale.set(1.12, lidScaleY, 0.8);
+    a.eyelidR.scale.set(1.12, lidScaleY, 0.8);
+    a.eyelidL.position.y = lidY;
+    a.eyelidR.position.y = lidY;
+
+    // Subtle eyebrow furrow when aiming or wounded
+    const furrow = alive ? sat(aim * 0.45 + wounded * 0.6) : 0;
+    a.browL.rotation.z = 0.14 * furrow;
+    a.browR.rotation.z = -0.14 * furrow;
+    a.browL.position.y = 0.062 - 0.0022 * furrow;
+    a.browR.position.y = 0.062 - 0.0022 * furrow;
+
     // --- death sequence: knees buckle, then topple with weight and settle ---
     const dT = a.deathT;
     const buckle = alive ? 0 : smooth01(0, 0.28, dT);
@@ -456,9 +773,9 @@ export class RemotePlayerManager {
     a.root.rotation.x = a.deathTilt * a.deathSign;
     a.root.position.y = a.currentPos.y + 0.12 * fallFrac;
 
-    // --- gait cycle: stride length matches ground speed ---
+    // --- gait cycle: stride length matches ground speed (asymmetric limp when wounded) ---
     const crouch = Math.max(a.currentCrouch, buckle * 0.8);
-    const stride = Math.min(1.3, (0.42 + 0.22 * speed) * (1 - 0.35 * a.currentCrouch));
+    const stride = Math.min(1.3, (0.42 + 0.22 * speed) * (1 - 0.35 * a.currentCrouch) * (1 - 0.14 * wounded));
     const duty = 0.6 - 0.1 * run;
     if (speed > 0.15) {
       a.stridePhase = (a.stridePhase + ((duty * speed) / stride) * dt) % 1;
@@ -468,78 +785,107 @@ export class RemotePlayerManager {
     const dirX = speed > 0.05 ? a.velX * invSp : 0;
     const dirZ = speed > 0.05 ? a.velZ * invSp : -1;
 
-    // hip height with step bob + sway
+    // hip height with step bob, wounded limp dip & idle weight-shift sway
     const bobAmp = (0.02 + 0.025 * run) * w;
-    const hipY = HIP_Y_STAND - crouch * 0.4 - bobAmp * (0.5 + 0.5 * Math.cos(4 * Math.PI * p0));
+    const limpPhase = a.limpSide < 0 ? p0 : (p0 + 0.5) % 1;
+    const limpDip = wounded * w * 0.042 * Math.max(0, Math.sin(Math.PI * sat(limpPhase / duty)));
+    const hipY =
+      HIP_Y_STAND -
+      crouch * 0.4 -
+      bobAmp * (0.5 + 0.5 * Math.cos(4 * Math.PI * p0)) -
+      limpDip -
+      wounded * 0.028 -
+      Math.abs(ws) * 0.008;
     const hipZ = 0.06 * crouch;
-    const sway = -0.022 * Math.cos(2 * Math.PI * (p0 - 0.3)) * w;
-    const legs = [
-      { hip: a.leftLegPivot, knee: a.leftKnee, ankle: a.leftAnkle, side: -1, ph: p0 },
-      { hip: a.rightLegPivot, knee: a.rightKnee, ankle: a.rightAnkle, side: 1, ph: (p0 + 0.5) % 1 },
-    ];
+    const sway = -0.022 * Math.cos(2 * Math.PI * (p0 - 0.3)) * w + ws * 0.022 + wounded * w * -a.limpSide * 0.016;
     for (let i = 0; i < 2; i++) {
-      const L = legs[i];
-      const p = L.ph;
+      const hip = i === 0 ? a.leftLegPivot : a.rightLegPivot;
+      const knee = i === 0 ? a.leftKnee : a.rightKnee;
+      const ankle = i === 0 ? a.leftAnkle : a.rightAnkle;
+      const side = i === 0 ? -1 : 1;
+      const p = i === 0 ? p0 : (p0 + 0.5) % 1;
+      const isInjuredLeg = wounded > 0.01 && side === a.limpSide;
+      const legStride = isInjuredLeg ? stride * (1 - 0.32 * wounded) : stride;
+      const legLiftMul = isInjuredLeg ? 1 - 0.45 * wounded : 1;
       let f: number;
       let lift = 0;
       let toe = 0;
       if (p < duty) {
         const u = p / duty;
-        f = (stride * 0.5) * (1 - 2 * u); // planted foot moves back at ground speed
+        f = (legStride * 0.5) * (1 - 2 * u); // planted foot moves back at ground speed
         toe = u > 0.8 ? -(u - 0.8) * 2.0 * w : 0; // heel lifts at push-off (toe down)
       } else {
         const u = (p - duty) / (1 - duty);
         const e = u * u * (3 - 2 * u);
-        f = -stride * 0.5 + stride * e;
-        lift = Math.sin(Math.PI * u) * (0.08 + 0.09 * run) * w;
+        f = -legStride * 0.5 + legStride * e;
+        lift = Math.sin(Math.PI * u) * (0.08 + 0.09 * run) * w * legLiftMul;
         toe = Math.sin(Math.PI * u) * 0.25 * w; // toe up while swinging
       }
       f *= w;
-      const stance = L.side * HIP_X;
-      const spreadX = L.side * 0.02 * crouch;
-      L.hip.position.set(stance + sway, hipY, hipZ);
+      const unloaded = side * ws < 0 ? Math.abs(ws) : 0;
+      const idleKneeFwd = -unloaded * 0.03; // -Z is forward for remote operators
+      const stance = side * HIP_X;
+      const spreadX = side * 0.02 * crouch;
+      hip.position.set(stance + sway, hipY, hipZ);
       const fx = dirX * f + spreadX;
-      const fzz = dirZ * f - 0.02 * crouch;
-      solveLeg(L.hip, L.knee, L.ankle, fx, ANKLE_H + lift - hipY, fzz - hipZ, toe);
+      const fzz = dirZ * f - 0.02 * crouch + idleKneeFwd;
+      solveLeg(hip, knee, ankle, fx, ANKLE_H + lift - hipY, fzz - hipZ, toe);
     }
 
-    // --- upper body ---
-    const breath = Math.sin(a.time * 1.9);
+    // --- upper body + visible ribcage breathing expansion ---
     const fwdAmt = sat(-a.velZ / 4);
     const backAmt = sat(a.velZ / 3);
+    const woundHunch = -wounded * 0.135; // -X pitches torso forward in remote operator frame
     const leanX =
       -(0.04 + 0.1 * run) * fwdAmt * w -
       crouch * 0.22 +
+      woundHunch +
       backAmt * 0.08 * w +
       flK * 0.26 * a.flinchZ +
       -buckle * 0.25 * a.deathSign;
-    const twist = Math.sin(2 * Math.PI * p0) * 0.045 * w;
+    const twist = Math.sin(2 * Math.PI * p0) * 0.045 * w + a.scanYaw * 0.16 * scanBlend + a.limpSide * 0.06 * wounded;
+    a.torsoMesh.scale.set(
+      1 + breathWave * 0.02 * breathAmp,
+      1 + breathWave * 0.008 * breathAmp,
+      1 + breathWave * 0.036 * breathAmp
+    );
+    a.plateCarrierMesh.scale.set(
+      1 + breathWave * 0.015 * breathAmp,
+      1 + breathWave * 0.005 * breathAmp,
+      1 + breathWave * 0.026 * breathAmp
+    );
     a.upperBody.position.set(
       a.currentLean * 0.17 - sway * 0.5,
-      hipY + 0.095 + breath * 0.003 - bobAmp * 0.2,
+      hipY + 0.095 + breathWave * 0.004 * breathAmp - bobAmp * 0.2,
       hipZ * 0.5
     );
     a.upperBody.rotation.set(
-      leanX,
+      leanX + breathWave * 0.009 * breathAmp,
       twist,
-      -a.currentLean * 0.24 - THREE.MathUtils.clamp(a.velX * 0.02, -0.07, 0.07) * w + flK * 0.2 * a.flinchX + sway * 1.5
+      -a.currentLean * 0.24 -
+        THREE.MathUtils.clamp(a.velX * 0.02, -0.07, 0.07) * w +
+        flK * 0.2 * a.flinchX +
+        sway * 1.4 -
+        ws * 0.03 +
+        a.limpSide * 0.04 * wounded
     );
 
-    // head: stays level-ish, follows aim pitch
+    // head: stays level-ish, follows aim pitch + organic peripheral glances when idle
     const clampedPitch = THREE.MathUtils.clamp(a.currentPitch, -1.15, 1.15);
     a.headGroup.rotation.set(
-      clampedPitch * 0.65 - leanX * 0.5 + flK * 0.3 + breath * 0.004,
-      -twist * 1.2,
-      -flK * 0.15 * a.flinchX
+      clampedPitch * 0.65 - leanX * 0.5 + a.scanPitch * scanBlend + flK * 0.3 + breathWave * 0.004 * breathAmp,
+      -twist * 1.2 + a.scanYaw * 0.84 * scanBlend,
+      -flK * 0.15 * a.flinchX - a.scanYaw * 0.07 * scanBlend
     );
 
-    // weapon-ready arm group: aim raises & tucks; low-ready when sprinting un-aimed
+    // weapon-ready arm group: shoulder rise/fall with breath, aim raises & tucks
     const lowReady = (1 - aim) * (0.1 + 0.3 * run * w);
-    a.armsGroup.position.set(0, 0.36 + 0.045 * aim + breath * 0.002, -0.05 * aim + a.recoil * 0.055);
+    const shBreath = breathWave * 0.0065 * breathAmp;
+    a.armsGroup.position.set(0, 0.36 + 0.045 * aim + shBreath, -0.05 * aim + a.recoil * 0.055);
     a.armsGroup.rotation.set(
       clampedPitch * 0.88 - lowReady - leanX * 0.6 + a.recoil * 0.05 + Math.sin(a.time * 1.3) * 0.004,
       -twist * 0.9,
-      0
+      wounded * a.limpSide * 0.035
     );
 
     // arm IK: both hands on the weapon (or slack when dead)
@@ -557,7 +903,7 @@ export class RemotePlayerManager {
       sg[0],
       sg[1],
       -0.21,
-      -0.02,
+      -0.02 + shBreath * 0.5,
       0,
       THREE.MathUtils.lerp(-0.3, lhx, hold),
       THREE.MathUtils.lerp(slackY, lhy, hold),
@@ -568,7 +914,7 @@ export class RemotePlayerManager {
       sg[2],
       sg[3],
       0.21,
-      -0.02,
+      -0.02 + shBreath * 0.5,
       0,
       THREE.MathUtils.lerp(0.3, rhx, hold),
       THREE.MathUtils.lerp(slackY, rhy, hold),
@@ -586,6 +932,12 @@ export class RemotePlayerManager {
       this.disposeAvatar(avatar);
     }
     this.avatars.clear();
+    for (let k = 0; k < RemotePlayerManager.BCOUNT; k++) {
+      this.bLife[k] = 0;
+      this.bPos[k * 3 + 1] = -100;
+    }
+    this.bActive = 0;
+    this.bGeo.attributes.position.needsUpdate = true;
   }
 
   public dispose(): void {
@@ -600,10 +952,19 @@ export class RemotePlayerManager {
     this.matDarkMetal.dispose();
     this.matBoots.dispose();
     this.matSkinMask.dispose();
+    this.matSkin.dispose();
+    this.matSclera.dispose();
+    this.matIris.dispose();
+    this.matPupil.dispose();
+    this.matBrow.dispose();
+    this.matGlove.dispose();
     this.matMuzzleFlash.dispose();
     this.matFlashlightCone.dispose();
     this.matFlashlightLens.dispose();
     this.matLaser.dispose();
+    this.texSkinMap?.dispose();
+    this.texSkinRough?.dispose();
+    this.texPuff?.dispose();
 
     this.geoTorso.dispose();
     this.geoPlateCarrier.dispose();
@@ -611,6 +972,12 @@ export class RemotePlayerManager {
     this.geoPack.dispose();
     this.geoAntenna.dispose();
     this.geoHead.dispose();
+    this.geoEyeSkinBand.dispose();
+    this.geoNeckSkin.dispose();
+    this.geoEyeSphere.dispose();
+    this.geoBrow.dispose();
+    this.geoWristSkin.dispose();
+    this.geoHandGlove.dispose();
     this.geoHelmet.dispose();
     this.geoVisor.dispose();
     this.geoNvgMount.dispose();
@@ -624,6 +991,8 @@ export class RemotePlayerManager {
     this.geoFlashlightCone.dispose();
     this.geoFlashlightLens.dispose();
     this.geoLaser.dispose();
+    this.bGeo.dispose();
+    this.bMat.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -730,10 +1099,58 @@ export class RemotePlayerManager {
     headGroup.position.set(0, 0.62, 0);
     upperBody.add(headGroup);
 
+    // Subtle biological neck/collar skin seam
+    const neckSkin = new THREE.Mesh(this.geoNeckSkin, this.matSkin);
+    neckSkin.position.set(0, -0.055, 0);
+    headGroup.add(neckSkin);
+
     const head = new THREE.Mesh(this.geoHead, this.matSkinMask);
     head.position.set(0, 0.04, 0);
     tagHitbox(head, 'head');
     headGroup.add(head);
+
+    // Warm skin eye/brow cutout behind the semi-translucent visor (-Z is forward)
+    const eyeSkinBand = new THREE.Mesh(this.geoEyeSkinBand, this.matSkin);
+    eyeSkinBand.position.set(0, 0.046, -0.008);
+    headGroup.add(eyeSkinBand);
+
+    // Expressive anatomical eyes with organic blinking eyelids & brow ridges
+    const makeRemoteEye = (sx: number): { lid: THREE.Mesh; brow: THREE.Mesh } => {
+      const ex = sx * 0.032;
+      const ey = 0.046;
+      const ez = -0.106;
+      const sclera = new THREE.Mesh(this.geoEyeSphere, this.matSclera);
+      sclera.position.set(ex, ey, ez);
+      sclera.scale.set(1.08, 0.84, 0.7);
+      headGroup.add(sclera);
+
+      const iris = new THREE.Mesh(this.geoEyeSphere, this.matIris);
+      iris.position.set(ex, ey, ez - 0.0056);
+      iris.scale.set(0.54, 0.54, 0.28);
+      headGroup.add(iris);
+
+      const pupil = new THREE.Mesh(this.geoEyeSphere, this.matPupil);
+      pupil.position.set(ex, ey, ez - 0.0074);
+      pupil.scale.set(0.28, 0.28, 0.2);
+      headGroup.add(pupil);
+
+      const lid = new THREE.Mesh(this.geoEyeSphere, this.matSkin);
+      lid.position.set(ex, ey + 0.0065, ez - 0.0014);
+      lid.scale.set(1.12, 0.16, 0.8);
+      headGroup.add(lid);
+
+      const brow = new THREE.Mesh(this.geoBrow, this.matBrow);
+      brow.position.set(ex, ey + 0.016, ez - 0.004);
+      brow.rotation.y = -sx * 0.2;
+      headGroup.add(brow);
+      return { lid, brow };
+    };
+    const remEyeL = makeRemoteEye(-1);
+    const remEyeR = makeRemoteEye(1);
+    const eyelidL = remEyeL.lid;
+    const eyelidR = remEyeR.lid;
+    const browL = remEyeL.brow;
+    const browR = remEyeR.brow;
 
     const helmet = new THREE.Mesh(this.geoHelmet, this.matHelmet);
     helmet.position.set(0, 0.055, 0.005);
@@ -770,6 +1187,15 @@ export class RemotePlayerManager {
     for (let i = 0; i < 4; i++) {
       const seg = new THREE.Mesh(this.geoArm, this.matUniform);
       tagHitbox(seg, 'limb');
+      // Subtle exposed wrist skin + tactical gloved hand on forearm tips (indices 1 & 3)
+      if (i === 1 || i === 3) {
+        const wristSkin = new THREE.Mesh(this.geoWristSkin, this.matSkin);
+        wristSkin.position.set(0, 0.155, 0);
+        seg.add(wristSkin);
+        const gloveHand = new THREE.Mesh(this.geoHandGlove, this.matGlove);
+        gloveHand.position.set(0, 0.195, 0);
+        seg.add(gloveHand);
+      }
       armsGroup.add(seg);
       armSegs.push(seg);
     }
@@ -889,6 +1315,12 @@ export class RemotePlayerManager {
       targetLean: state.lean,
       stridePhase: Math.random(),
       deathTilt: state.alive ? 0 : Math.PI * 0.47,
+      torsoMesh: torso,
+      plateCarrierMesh: plateCarrier,
+      eyelidL,
+      eyelidR,
+      browL,
+      browR,
       leftKnee,
       rightKnee,
       leftAnkle,
@@ -907,6 +1339,18 @@ export class RemotePlayerManager {
       prevHp: Math.max(0, Math.round(state.hp)),
       wasAlive: state.alive,
       time: Math.random() * 10,
+      blinkTimer: randRange(1.5, 5.0),
+      blinkPhase: 0,
+      breathPhase: Math.random() * Math.PI * 2,
+      scanTargetYaw: 0,
+      scanTargetPitch: 0,
+      scanHoldT: randRange(1.0, 2.8),
+      scanYaw: 0,
+      scanPitch: 0,
+      weightShiftTarget: Math.random() < 0.5 ? 0.75 : -0.75,
+      weightShiftCur: 0,
+      weightShiftHoldT: randRange(1.5, 4.0),
+      limpSide: Math.random() < 0.5 ? 1 : -1,
       muzzleFlashTimer: 0,
       alive: state.alive,
       hp: Math.max(0, Math.round(state.hp)),
