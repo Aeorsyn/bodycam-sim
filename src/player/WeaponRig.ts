@@ -383,6 +383,14 @@ export class WeaponRig {
     this.triggerDown = down;
   }
 
+  /**
+   * True when the player is actively pulling/holding the trigger or within the
+   * brief follow-through window after a shot, so sprint never interrupts firing.
+   */
+  public isFiringIntent(): boolean {
+    return this.triggerDown || this.queuedSingleShot || this.timeSinceLastShot < 0.32;
+  }
+
   public setAiming(aiming: boolean): void {
     this.isAiming = aiming;
   }
@@ -697,8 +705,7 @@ export class WeaponRig {
     const canOperateWeapon =
       !this.isReloading &&
       !this.isHolstering &&
-      this.equipBlend > 0.78 &&
-      !movement.isSprinting;
+      this.equipBlend > 0.78;
 
     const wantsContinuousAuto = isAuto && this.triggerDown;
     const hadSinglePull = this.queuedSingleShot;

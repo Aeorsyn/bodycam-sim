@@ -36,9 +36,11 @@ const TOUCH_CSS = `
   z-index: 25;
   pointer-events: none;
   touch-action: none;
+  overscroll-behavior: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   font-family: ui-monospace, 'SFMono-Regular', 'JetBrains Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace;
 }
 
@@ -393,7 +395,7 @@ export class TouchControls {
 
   // Continuous hold states
   private fireHeld = false;
-  private aimHeld = false;
+  private aimBtnHeld = false;
   private leanLeftHeld = false;
   private leanRightHeld = false;
 
@@ -404,6 +406,11 @@ export class TouchControls {
   private aimTouchId: number | null = null;
   private aimLastX = 0;
   private aimLastY = 0;
+  private fireBtn: HTMLButtonElement | null = null;
+  private aimBtn: HTMLButtonElement | null = null;
+
+  // Timestamp of most recent touch event (blocks synthetic ghost mouse events on mobile WebViews)
+  private lastTouchTime = 0;
 
   // Rising-edge press queues (consumed on poll)
   private focusAdsTogglePressed = false;
@@ -461,15 +468,20 @@ export class TouchControls {
 
   public poll(): TouchSnapshot {
     const visible = this.isVisible();
+    // Holding FIRE automatically engages regular canted point-aim alongside firing
+    const effectiveAimHeld = this.aimBtnHeld || this.fireHeld;
+    // Suppress auto-sprint whenever firing or aiming so walk + aim + shoot is never interrupted
+    const effectiveSprint = this.sprint && !effectiveAimHeld;
+
     const snap: TouchSnapshot = {
       active: visible,
       moveX: visible ? this.moveX : 0,
       moveY: visible ? this.moveY : 0,
       lookDeltaX: visible ? this.lookDeltaX : 0,
       lookDeltaY: visible ? this.lookDeltaY : 0,
-      sprint: visible ? this.sprint : false,
+      sprint: visible ? effectiveSprint : false,
       fireHeld: visible ? this.fireHeld : false,
-      aimHeld: visible ? this.aimHeld : false,
+      aimHeld: visible ? effectiveAimHeld : false,
       focusAdsTogglePressed: visible ? this.focusAdsTogglePressed : false,
       opticCyclePressed: visible ? this.opticCyclePressed : false,
       reloadPressed: visible ? this.reloadPressed : false,
@@ -518,6 +530,8 @@ export class TouchControls {
     this.lookZone = null;
     this.stickBase = null;
     this.stickKnob = null;
+    this.fireBtn = null;
+    this.aimBtn = null;
   }
 
   private injectStyles(): void {
@@ -613,11 +627,16 @@ export class TouchControls {
     this.lookZone = lookZone;
     this.stickBase = stickBase;
     this.stickKnob = stickKnob;
+    this.fireBtn = btnFire;
+    this.aimBtn = btnAim;
 
     // Bind button actions
     this.bindHoldDragBtn(
       btnFire,
-      (v) => { this.fireHeld = v; },
+      (v) => {
+        this.fireHeld = v;
+        this.syncSprintVisual();
+      },
       () => this.fireTouchId,
       (id) => { this.fireTouchId = id; },
       () => ({ x: this.fireLastX, y: this.fireLastY }),
@@ -625,7 +644,10 @@ export class TouchControls {
     );
     this.bindHoldDragBtn(
       btnAim,
-      (v) => { this.aimHeld = v; },
+      (v) => {
+        this.aimBtnHeld = v;
+        this.syncSprintVisual();
+      },
       () => this.aimTouchId,
       (id) => { this.aimTouchId = id; },
       () => ({ x: this.aimLastX, y: this.aimLastY }),
@@ -658,17 +680,53 @@ export class TouchControls {
     return btn;
   }
 
+  private isTouchOwned(id: number): boolean {
+    return (
+      id === this.moveTouchId ||
+      id === this.lookTouchId ||
+      id === this.fireTouchId ||
+      id === this.aimTouchId
+    );
+  }
+
+  private findFirstUnownedTouch(list: TouchList): Touch | null {
+    for (let i = 0; i < list.length; i++) {
+      if (!this.isTouchOwned(list[i].identifier)) {
+        return list[i];
+      }
+    }
+    return null;
+  }
+
+  private markTouchActivity(): void {
+    this.lastTouchTime = performance.now();
+  }
+
+  private isRecentTouch(): boolean {
+    return this.lastTouchTime > 0 && performance.now() - this.lastTouchTime < 700;
+  }
+
   private bindEvents(): void {
+    const root = this.root;
     const moveZone = this.moveZone;
     const lookZone = this.lookZone;
-    if (!moveZone || !lookZone) return;
+    if (!root || !moveZone || !lookZone) return;
+
+    // Suppress long-press context menus & selection popups inside touch overlay (Android WebView)
+    const onContextMenu = (e: Event): void => {
+      e.preventDefault();
+    };
+    root.addEventListener('contextmenu', onContextMenu);
+    this.cleanups.push(() => root.removeEventListener('contextmenu', onContextMenu));
 
     // --- Left zone: dynamic virtual thumbstick ---
     const onMoveStart = (e: TouchEvent): void => {
-      if (!this.isVisible() || this.moveTouchId !== null) return;
-      const t = e.changedTouches[0];
-      if (!t) return;
+      if (!this.isVisible()) return;
+      this.markTouchActivity();
       e.preventDefault();
+      if (this.moveTouchId !== null) return;
+      const t = this.findFirstUnownedTouch(e.changedTouches);
+      if (!t) return;
       this.moveTouchId = t.identifier;
       this.stickOriginX = t.clientX;
       this.stickOriginY = t.clientY;
@@ -678,10 +736,12 @@ export class TouchControls {
     };
 
     const onMoveDrag = (e: TouchEvent): void => {
+      if (!this.isVisible()) return;
+      this.markTouchActivity();
+      e.preventDefault();
       if (this.moveTouchId === null) return;
       const t = findTouchById(e.changedTouches, this.moveTouchId);
       if (!t) return;
-      e.preventDefault();
       this.updateStickFromPoint(t.clientX, t.clientY);
     };
 
@@ -689,6 +749,7 @@ export class TouchControls {
       if (this.moveTouchId === null) return;
       const t = findTouchById(e.changedTouches, this.moveTouchId);
       if (!t) return;
+      this.markTouchActivity();
       e.preventDefault();
       this.releaseStick();
     };
@@ -706,20 +767,24 @@ export class TouchControls {
 
     // --- Right zone: smooth touch-drag camera look ---
     const onLookStart = (e: TouchEvent): void => {
-      if (!this.isVisible() || this.lookTouchId !== null) return;
-      const t = e.changedTouches[0];
-      if (!t) return;
+      if (!this.isVisible()) return;
+      this.markTouchActivity();
       e.preventDefault();
+      if (this.lookTouchId !== null) return;
+      const t = this.findFirstUnownedTouch(e.changedTouches);
+      if (!t) return;
       this.lookTouchId = t.identifier;
       this.lookLastX = t.clientX;
       this.lookLastY = t.clientY;
     };
 
     const onLookDrag = (e: TouchEvent): void => {
+      if (!this.isVisible()) return;
+      this.markTouchActivity();
+      e.preventDefault();
       if (this.lookTouchId === null) return;
       const t = findTouchById(e.changedTouches, this.lookTouchId);
       if (!t) return;
-      e.preventDefault();
       const dx = clamp(t.clientX - this.lookLastX, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
       const dy = clamp(t.clientY - this.lookLastY, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
       this.lookLastX = t.clientX;
@@ -732,6 +797,7 @@ export class TouchControls {
       if (this.lookTouchId === null) return;
       const t = findTouchById(e.changedTouches, this.lookTouchId);
       if (!t) return;
+      this.markTouchActivity();
       e.preventDefault();
       this.lookTouchId = null;
     };
@@ -747,36 +813,84 @@ export class TouchControls {
       lookZone.removeEventListener('touchcancel', onLookEnd);
     });
 
-    // Clear stuck touches if the tab/app loses focus
+    // Global safety net: if an active touch ends/cancels without reaching its originating element
+    // (e.g. Android WebView edge gesture), release only that specific tracked touch ID.
+    const onGlobalTouchEnd = (e: TouchEvent): void => {
+      if (this.moveTouchId !== null && findTouchById(e.changedTouches, this.moveTouchId)) {
+        this.releaseStick();
+      }
+      if (this.lookTouchId !== null && findTouchById(e.changedTouches, this.lookTouchId)) {
+        this.lookTouchId = null;
+      }
+      if (this.fireTouchId !== null && findTouchById(e.changedTouches, this.fireTouchId)) {
+        this.fireTouchId = null;
+        this.fireHeld = false;
+        this.fireBtn?.classList.remove('bc-pressed');
+        this.syncSprintVisual();
+      }
+      if (this.aimTouchId !== null && findTouchById(e.changedTouches, this.aimTouchId)) {
+        this.aimTouchId = null;
+        this.aimBtnHeld = false;
+        this.aimBtn?.classList.remove('bc-pressed');
+        this.syncSprintVisual();
+      }
+    };
+    window.addEventListener('touchend', onGlobalTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onGlobalTouchEnd, { passive: true });
+    this.cleanups.push(() => {
+      window.removeEventListener('touchend', onGlobalTouchEnd);
+      window.removeEventListener('touchcancel', onGlobalTouchEnd);
+    });
+
+    // Clear stuck touches if the tab/app loses focus or backgrounds
     const onBlur = (): void => this.resetAllInputs();
+    const onVisChange = (): void => {
+      if (document.hidden) this.resetAllInputs();
+    };
     window.addEventListener('blur', onBlur);
-    this.cleanups.push(() => window.removeEventListener('blur', onBlur));
+    document.addEventListener('visibilitychange', onVisChange);
+    this.cleanups.push(() => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisChange);
+    });
   }
 
   private bindTapBtn(btn: HTMLButtonElement, onTap: () => void): void {
     const onTouchStart = (e: TouchEvent): void => {
+      this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
       btn.classList.add('bc-pressed');
       onTap();
     };
-    const onTouchEnd = (e: TouchEvent): void => {
+    const onTouchMove = (e: TouchEvent): void => {
+      this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
-      btn.classList.remove('bc-pressed');
+    };
+    const onTouchEnd = (e: TouchEvent): void => {
+      this.markTouchActivity();
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.targetTouches.length === 0) {
+        btn.classList.remove('bc-pressed');
+      }
     };
     const onMouseDown = (e: MouseEvent): void => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.isRecentTouch()) return;
+      e.preventDefault();
       e.stopPropagation();
       btn.classList.add('bc-pressed');
       onTap();
     };
     const onMouseUp = (e: MouseEvent): void => {
+      if (this.isRecentTouch()) return;
       e.stopPropagation();
       btn.classList.remove('bc-pressed');
     };
 
     btn.addEventListener('touchstart', onTouchStart, { passive: false });
+    btn.addEventListener('touchmove', onTouchMove, { passive: false });
     btn.addEventListener('touchend', onTouchEnd, { passive: false });
     btn.addEventListener('touchcancel', onTouchEnd, { passive: false });
     btn.addEventListener('mousedown', onMouseDown);
@@ -784,6 +898,7 @@ export class TouchControls {
     btn.addEventListener('mouseleave', onMouseUp);
     this.cleanups.push(() => {
       btn.removeEventListener('touchstart', onTouchStart);
+      btn.removeEventListener('touchmove', onTouchMove);
       btn.removeEventListener('touchend', onTouchEnd);
       btn.removeEventListener('touchcancel', onTouchEnd);
       btn.removeEventListener('mousedown', onMouseDown);
@@ -794,17 +909,26 @@ export class TouchControls {
 
   private bindHoldBtn(btn: HTMLButtonElement, setHeld: (held: boolean) => void): void {
     let activeTouchId: number | null = null;
+    let mouseHeld = false;
+
     const onTouchStart = (e: TouchEvent): void => {
+      this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
       if (activeTouchId !== null) return;
-      const t = e.changedTouches[0];
+      const t = this.findFirstUnownedTouch(e.changedTouches) ?? e.changedTouches[0];
       if (!t) return;
       activeTouchId = t.identifier;
       btn.classList.add('bc-pressed');
       setHeld(true);
     };
+    const onTouchMove = (e: TouchEvent): void => {
+      this.markTouchActivity();
+      e.preventDefault();
+      e.stopPropagation();
+    };
     const onTouchEnd = (e: TouchEvent): void => {
+      this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
       if (activeTouchId === null) return;
@@ -814,18 +938,23 @@ export class TouchControls {
       setHeld(false);
     };
     const onMouseDown = (e: MouseEvent): void => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.isRecentTouch() || activeTouchId !== null) return;
+      e.preventDefault();
       e.stopPropagation();
+      mouseHeld = true;
       btn.classList.add('bc-pressed');
       setHeld(true);
     };
     const onMouseUp = (e: MouseEvent): void => {
+      if (!mouseHeld || activeTouchId !== null) return;
       e.stopPropagation();
+      mouseHeld = false;
       btn.classList.remove('bc-pressed');
       setHeld(false);
     };
 
     btn.addEventListener('touchstart', onTouchStart, { passive: false });
+    btn.addEventListener('touchmove', onTouchMove, { passive: false });
     btn.addEventListener('touchend', onTouchEnd, { passive: false });
     btn.addEventListener('touchcancel', onTouchEnd, { passive: false });
     btn.addEventListener('mousedown', onMouseDown);
@@ -833,6 +962,7 @@ export class TouchControls {
     btn.addEventListener('mouseleave', onMouseUp);
     this.cleanups.push(() => {
       btn.removeEventListener('touchstart', onTouchStart);
+      btn.removeEventListener('touchmove', onTouchMove);
       btn.removeEventListener('touchend', onTouchEnd);
       btn.removeEventListener('touchcancel', onTouchEnd);
       btn.removeEventListener('mousedown', onMouseDown);
@@ -853,11 +983,14 @@ export class TouchControls {
     getLast: () => { x: number; y: number },
     setLast: (x: number, y: number) => void
   ): void {
+    let mouseHeld = false;
+
     const onTouchStart = (e: TouchEvent): void => {
+      this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
       if (getId() !== null) return;
-      const t = e.changedTouches[0];
+      const t = this.findFirstUnownedTouch(e.changedTouches);
       if (!t) return;
       setId(t.identifier);
       setLast(t.clientX, t.clientY);
@@ -865,12 +998,13 @@ export class TouchControls {
       setHeld(true);
     };
     const onTouchMove = (e: TouchEvent): void => {
+      this.markTouchActivity();
+      e.preventDefault();
+      e.stopPropagation();
       const id = getId();
       if (id === null) return;
       const t = findTouchById(e.changedTouches, id);
       if (!t) return;
-      e.preventDefault();
-      e.stopPropagation();
       const last = getLast();
       const dx = clamp(t.clientX - last.x, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
       const dy = clamp(t.clientY - last.y, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
@@ -879,23 +1013,28 @@ export class TouchControls {
       this.lookDeltaY += dy;
     };
     const onTouchEnd = (e: TouchEvent): void => {
+      this.markTouchActivity();
+      e.preventDefault();
+      e.stopPropagation();
       const id = getId();
       if (id === null) return;
       if (!findTouchById(e.changedTouches, id)) return;
-      e.preventDefault();
-      e.stopPropagation();
       setId(null);
       btn.classList.remove('bc-pressed');
       setHeld(false);
     };
     const onMouseDown = (e: MouseEvent): void => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || this.isRecentTouch() || getId() !== null) return;
+      e.preventDefault();
       e.stopPropagation();
+      mouseHeld = true;
       btn.classList.add('bc-pressed');
       setHeld(true);
     };
     const onMouseUp = (e: MouseEvent): void => {
+      if (!mouseHeld || getId() !== null) return;
       e.stopPropagation();
+      mouseHeld = false;
       btn.classList.remove('bc-pressed');
       setHeld(false);
     };
@@ -925,6 +1064,12 @@ export class TouchControls {
     this.stickBase.style.bottom = `${h - clientY}px`;
   }
 
+  private syncSprintVisual(): void {
+    if (!this.stickBase) return;
+    const effectiveSprint = this.sprint && !this.fireHeld && !this.aimBtnHeld;
+    this.stickBase.classList.toggle('bc-sprint', effectiveSprint);
+  }
+
   private updateStickFromPoint(clientX: number, clientY: number): void {
     const dx = clientX - this.stickOriginX;
     const dy = clientY - this.stickOriginY;
@@ -951,9 +1096,7 @@ export class TouchControls {
       this.sprint = this.moveY > SPRINT_THRESHOLD;
     }
 
-    if (this.stickBase) {
-      this.stickBase.classList.toggle('bc-sprint', this.sprint);
-    }
+    this.syncSprintVisual();
   }
 
   private releaseStick(): void {
@@ -979,7 +1122,7 @@ export class TouchControls {
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
     this.fireHeld = false;
-    this.aimHeld = false;
+    this.aimBtnHeld = false;
     this.leanLeftHeld = false;
     this.leanRightHeld = false;
     this.focusAdsTogglePressed = false;

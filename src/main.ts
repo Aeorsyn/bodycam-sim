@@ -578,6 +578,7 @@ function bootstrap(): void {
   window.addEventListener('pointerdown', ensureAudioInit, { passive: true });
   window.addEventListener('keydown', ensureAudioInit, { passive: true });
 
+  let lmbHeld = false;
   let rmbHeld = false;
 
   const setFeedActive = (active: boolean): void => {
@@ -586,6 +587,7 @@ function bootstrap(): void {
     touchControls.setHidden(!active || playerCombat.dead);
     canvas.style.cursor = active ? 'crosshair' : 'default';
     if (!active) {
+      lmbHeld = false;
       rmbHeld = false;
       weaponRig.setTriggerDown(false);
       weaponRig.setAiming(false);
@@ -638,8 +640,11 @@ function bootstrap(): void {
       return;
     }
     if (e.button === 0) {
+      e.preventDefault();
+      lmbHeld = true;
       weaponRig.setTriggerDown(true);
     } else if (e.button === 2) {
+      e.preventDefault();
       rmbHeld = true;
       weaponRig.setAiming(true);
     }
@@ -647,10 +652,34 @@ function bootstrap(): void {
 
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) {
-      weaponRig.setTriggerDown(false);
+      lmbHeld = false;
+      if (!prevGpFire && !prevTouchFire) {
+        weaponRig.setTriggerDown(false);
+      }
     } else if (e.button === 2) {
       rmbHeld = false;
     }
+  });
+
+  // Reconcile LMB/RMB if released outside browser window in non-pointer-locked fallback mode
+  window.addEventListener('mousemove', (e) => {
+    if (!controller.isActive() || controller.isPointerLocked()) return;
+    if (lmbHeld && (e.buttons & 1) === 0) {
+      lmbHeld = false;
+      if (!prevGpFire && !prevTouchFire) {
+        weaponRig.setTriggerDown(false);
+      }
+    }
+    if (rmbHeld && (e.buttons & 2) === 0) {
+      rmbHeld = false;
+    }
+  });
+
+  window.addEventListener('blur', () => {
+    lmbHeld = false;
+    rmbHeld = false;
+    weaponRig.setTriggerDown(false);
+    weaponRig.setAiming(false);
   });
 
   window.addEventListener('contextmenu', (e) => {
@@ -811,7 +840,9 @@ function bootstrap(): void {
     if (playerCombat.health <= 0) {
       playerCombat.dead = true;
       rpMode?.recordPlayerDeath();
+      lmbHeld = false;
       rmbHeld = false;
+      prevGpFire = false;
       prevTouchFire = false;
       weaponRig.setTriggerDown(false);
       weaponRig.setAiming(false);
@@ -1006,8 +1037,8 @@ function bootstrap(): void {
 
         if (controller.isActive()) {
           if (gp.fireHeld !== prevGpFire) {
-            weaponRig.setTriggerDown(gp.fireHeld);
             prevGpFire = gp.fireHeld;
+            weaponRig.setTriggerDown(lmbHeld || prevGpFire || prevTouchFire);
           }
           if (gp.reloadPressed) weaponRig.triggerReload();
           if (gp.flashlightPressed) weaponRig.toggleFlashlight();
@@ -1035,14 +1066,14 @@ function bootstrap(): void {
       }
     } else if (prevGpFire) {
       prevGpFire = false;
-      weaponRig.setTriggerDown(false);
+      weaponRig.setTriggerDown(lmbHeld || prevTouchFire);
     }
 
     // Mobile Touch Controls action bindings
     if (touch.active && !playerCombat.dead && controller.isActive()) {
       if (touch.fireHeld !== prevTouchFire) {
-        weaponRig.setTriggerDown(touch.fireHeld);
         prevTouchFire = touch.fireHeld;
+        weaponRig.setTriggerDown(lmbHeld || prevGpFire || prevTouchFire);
       }
       if (touch.reloadPressed) weaponRig.triggerReload();
       if (touch.flashlightPressed) weaponRig.toggleFlashlight();
@@ -1066,10 +1097,10 @@ function bootstrap(): void {
       }
     } else if (prevTouchFire) {
       prevTouchFire = false;
-      weaponRig.setTriggerDown(false);
+      weaponRig.setTriggerDown(lmbHeld || prevGpFire);
     }
 
-    // Two-stage DualSense L2 trigger + RMB + Mobile Touch AIM
+    // Two-stage DualSense L2 trigger + RMB + Mobile Touch AIM (also engaged while holding touch FIRE)
     const canOperateWeapon = !playerCombat.dead && controller.isActive();
     const isAiming =
       canOperateWeapon &&
@@ -1079,16 +1110,18 @@ function bootstrap(): void {
 
     const currentWeaponState = weaponRig.getState();
     const preAdsState = weaponRig.getAdsRenderState();
+    const isFiringIntent = canOperateWeapon && weaponRig.isFiringIntent();
 
     // Merge PS5 + Touch analog/stick inputs cleanly for BodycamController
     let controllerGamepad: GamepadSnapshot | null = gp;
     let controllerSettings = settings;
     if (touch.active) {
-      const baseScale = currentWeaponState.isAiming ? 1.55 : 2.65;
+      // Divide by neutral stick scale (2.65) so BodycamController applies consistent
+      // aim damping (1.55/2.65) when canted-aiming/firing and FOV scaling in Focus ADS.
       const touchRadPerPx = 0.0042;
       const safeDt = Math.max(dt, 0.004);
-      const touchLookX = (touch.lookDeltaX * touchRadPerPx) / (baseScale * safeDt);
-      const touchLookY = (touch.lookDeltaY * touchRadPerPx) / (baseScale * 0.78 * safeDt);
+      const touchLookX = (touch.lookDeltaX * touchRadPerPx) / (2.65 * safeDt);
+      const touchLookY = (touch.lookDeltaY * touchRadPerPx) / (2.65 * 0.78 * safeDt);
 
       controllerGamepad = {
         ...gp,
@@ -1115,7 +1148,8 @@ function bootstrap(): void {
       currentWeaponState.isAiming,
       pendingRecoil,
       controllerGamepad,
-      preAdsState
+      preAdsState,
+      isFiringIntent
     );
     pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
 

@@ -148,6 +148,7 @@ export class BodycamController {
   private readonly onMouseMoveBound: (e: MouseEvent) => void;
   private readonly onPointerLockChangeBound: () => void;
   private readonly onWindowBlurBound: () => void;
+  private readonly onTouchStartBound: () => void;
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -169,18 +170,21 @@ export class BodycamController {
     this.onMouseMoveBound = this.handleMouseMove.bind(this);
     this.onPointerLockChangeBound = this.handlePointerLockChange.bind(this);
     this.onWindowBlurBound = this.handleWindowBlur.bind(this);
+    this.onTouchStartBound = this.handleTouchStart.bind(this);
 
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
     document.addEventListener('mousemove', this.onMouseMoveBound);
     document.addEventListener('pointerlockchange', this.onPointerLockChangeBound);
     window.addEventListener('blur', this.onWindowBlurBound);
+    window.addEventListener('touchstart', this.onTouchStartBound, { passive: true });
   }
 
   private active = false;
   private lastClientX: number | null = null;
   private lastClientY: number | null = null;
   private cursorNormX = 0;
+  private lastTouchTime = 0;
 
   public isPointerLocked(): boolean {
     return this.pointerLocked;
@@ -373,7 +377,8 @@ export class BodycamController {
     isAiming: boolean,
     recoilKick: { pitch: number; yaw: number; roll: number },
     gamepad?: GamepadSnapshot | null,
-    adsState?: AdsRenderState
+    adsState?: AdsRenderState,
+    isFiring = false
   ): MovementState {
     const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
     const controlActive = this.isActive();
@@ -383,6 +388,7 @@ export class BodycamController {
     const opticType: OpticType = adsState?.opticType ?? 'iron';
     const focusAdsActive = Boolean(adsState?.focusAdsActive);
     const isAnyAim = isAiming || focusAdsActive || adsBlend > 0.15;
+    const isCombatEngaged = isAnyAim || isFiring;
 
     // 1. Apply incoming recoil impulse to camera recoil spring
     if (recoilKick.pitch !== 0 || recoilKick.yaw !== 0 || recoilKick.roll !== 0) {
@@ -511,8 +517,8 @@ export class BodycamController {
       (usePs5 && !!gamepad?.sprintHeld);
     const ctrlHeld = this.keys.has('ControlLeft') || this.keys.has('ControlRight');
 
-    // Cancel toggle-crouch if player initiates sprint
-    if (shiftHeld && forwardInput > 0.45 && !isAnyAim) {
+    // Cancel toggle-crouch if player initiates sprint (not while aiming or firing)
+    if (shiftHeld && forwardInput > 0.45 && !isCombatEngaged) {
       this.crouchToggled = false;
     }
 
@@ -552,7 +558,7 @@ export class BodycamController {
     }
 
     const isCrouching = wantsCrouch;
-    const canSprint = shiftHeld && forwardInput > 0 && !isCrouching && !isAnyAim && controlActive;
+    const canSprint = shiftHeld && forwardInput > 0 && !isCrouching && !isCombatEngaged && controlActive;
 
     // Compute desired world movement direction from bodyYaw
     this.tempForward.set(-Math.sin(this.bodyYaw), 0, -Math.cos(this.bodyYaw));
@@ -838,6 +844,7 @@ export class BodycamController {
     document.removeEventListener('mousemove', this.onMouseMoveBound);
     document.removeEventListener('pointerlockchange', this.onPointerLockChangeBound);
     window.removeEventListener('blur', this.onWindowBlurBound);
+    window.removeEventListener('touchstart', this.onTouchStartBound);
     this.keys.clear();
   }
 
@@ -1000,6 +1007,13 @@ export class BodycamController {
     this.keys.delete(e.code);
   }
 
+  private handleTouchStart(): void {
+    this.lastTouchTime = performance.now();
+    this.cursorNormX = 0;
+    this.lastClientX = null;
+    this.lastClientY = null;
+  }
+
   private handleMouseMove(e: MouseEvent): void {
     if (this.pointerLocked) {
       // Guard against occasional browser pointer-lock spike jumps
@@ -1011,6 +1025,11 @@ export class BodycamController {
     }
 
     if (!this.active) return;
+
+    // Ignore synthetic compatibility mousemove events fired after touch input on mobile WebViews
+    if (this.lastTouchTime > 0 && performance.now() - this.lastTouchTime < 650) {
+      return;
+    }
 
     const w = Math.max(1, window.innerWidth);
     this.cursorNormX = THREE.MathUtils.clamp((e.clientX / w) * 2 - 1, -1, 1);
