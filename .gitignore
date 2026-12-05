@@ -3,3 +3,8 @@ dist/
 dist-single/
 .DS_Store
 *.log
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+dreadcam-debug.apk

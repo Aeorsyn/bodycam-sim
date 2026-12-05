@@ -10,6 +10,7 @@ import {
   type OpticType,
   type WeaponState,
 } from '../types/bodycam';
+import type { NetStatusSnapshot } from '../types/multiplayer';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -627,6 +628,30 @@ export class BodycamOSD {
   private onMapChangeCb: ((mapId: MapId) => void) | null = null;
   private readonly mapBadgeEl: HTMLDivElement;
 
+  // Online Multiplayer & Bot Spawner UI state
+  private readonly mpBadgeEl: HTMLDivElement;
+  private readonly mpBadgeTextEl: HTMLSpanElement;
+  private mpStatusPillEl: HTMLSpanElement | null = null;
+  private mpCallsignInput: HTMLInputElement | null = null;
+  private mpRoomCodeInput: HTMLInputElement | null = null;
+  private mpHostBtn: HTMLButtonElement | null = null;
+  private mpJoinBtn: HTMLButtonElement | null = null;
+  private mpLeaveBtn: HTMLButtonElement | null = null;
+  private mpRoomBannerEl: HTMLDivElement | null = null;
+  private mpRoomCodeEl: HTMLSpanElement | null = null;
+  private mpCopyBtn: HTMLButtonElement | null = null;
+  private botCountSlider: HTMLInputElement | null = null;
+  private botCountValEl: HTMLSpanElement | null = null;
+  private pvpCheckbox: HTMLInputElement | null = null;
+  private defaultCallsign = `OP-${String(Math.floor(1 + Math.random() * 99)).padStart(2, '0')}`;
+  private maxBots = 8;
+  private friendlyFire = false;
+  private onHostMatchCb: ((callsign: string) => Promise<void> | void) | null = null;
+  private onJoinMatchCb: ((roomCode: string, callsign: string) => Promise<void> | void) | null = null;
+  private onLeaveMatchCb: (() => void) | null = null;
+  private onBotCountChangeCb: ((count: number) => void) | null = null;
+  private onFriendlyFireChangeCb: ((enabled: boolean) => void) | null = null;
+
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.deathVisible && e.code === 'KeyR' && this.respawnCb) {
       e.preventDefault();
@@ -676,6 +701,14 @@ export class BodycamOSD {
     this.mapBadgeEl.className = 'bc-axon-map';
     this.mapBadgeEl.textContent = `SECTOR // ${MAP_LABELS[this.activeMap]}`;
 
+    this.mpBadgeEl = document.createElement('div');
+    this.mpBadgeEl.className = 'bc-axon-mp';
+    const mpDot = document.createElement('span');
+    mpDot.className = 'bc-axon-mp-dot';
+    this.mpBadgeTextEl = document.createElement('span');
+    this.mpBadgeTextEl.textContent = 'LINK // SOLO';
+    this.mpBadgeEl.append(mpDot, this.mpBadgeTextEl);
+
     const metaEl = document.createElement('div');
     metaEl.className = 'bc-axon-meta';
 
@@ -709,7 +742,7 @@ export class BodycamOSD {
     }
 
     metaEl.append(recBadge, this.isoEl, battWrap, vuWrap);
-    this.axonEl.append(this.timeEl, unitEl, this.mapBadgeEl, metaEl);
+    this.axonEl.append(this.timeEl, unitEl, this.mapBadgeEl, this.mpBadgeEl, metaEl);
 
     // 2. Minimal Tactical Status Strip (bottom-left)
     const tacStrip = document.createElement('div');
@@ -905,6 +938,102 @@ export class BodycamOSD {
     this.mapBadgeEl.textContent = `SECTOR // ${MAP_LABELS[mapId]}`;
     for (const entry of this.mapButtons) {
       entry.btn.classList.toggle('bc-active', entry.mapId === mapId);
+    }
+  }
+
+  public setLightingPreset(preset: BodycamSettings['lightingPreset']): void {
+    if (this.disposed) return;
+    this.settings.lightingPreset = preset;
+    this.presetButtons.forEach((b, id) => {
+      b.classList.toggle('bc-active', id === preset);
+    });
+  }
+
+  public getCallsign(): string {
+    const raw = (this.mpCallsignInput?.value ?? this.defaultCallsign).trim().toUpperCase();
+    return raw.length > 0 ? raw.slice(0, 14) : this.defaultCallsign;
+  }
+
+  public setMultiplayerCallbacks(callbacks: {
+    onHostMatch?: (callsign: string) => Promise<void> | void;
+    onJoinMatch?: (roomCode: string, callsign: string) => Promise<void> | void;
+    onLeaveMatch?: () => void;
+    onBotCountChange?: (count: number) => void;
+    onFriendlyFireChange?: (enabled: boolean) => void;
+  }): void {
+    this.onHostMatchCb = callbacks.onHostMatch ?? null;
+    this.onJoinMatchCb = callbacks.onJoinMatch ?? null;
+    this.onLeaveMatchCb = callbacks.onLeaveMatch ?? null;
+    this.onBotCountChangeCb = callbacks.onBotCountChange ?? null;
+    this.onFriendlyFireChangeCb = callbacks.onFriendlyFireChange ?? null;
+  }
+
+  public setMatchConfig(maxBots: number, friendlyFire: boolean): void {
+    if (this.disposed) return;
+    this.maxBots = Math.max(0, Math.min(14, Math.round(maxBots)));
+    this.friendlyFire = Boolean(friendlyFire);
+    if (this.botCountSlider) {
+      this.botCountSlider.value = String(this.maxBots);
+    }
+    if (this.botCountValEl) {
+      this.botCountValEl.textContent = String(this.maxBots);
+    }
+    if (this.pvpCheckbox) {
+      this.pvpCheckbox.checked = this.friendlyFire;
+    }
+  }
+
+  public setMultiplayerStatus(status: NetStatusSnapshot): void {
+    if (this.disposed) return;
+    const inRoom = status.role !== 'solo';
+    const isClient = status.role === 'client';
+
+    // Top-right Axon OSD badge
+    this.mpBadgeEl.classList.toggle('bc-mp-live', inRoom && status.connected);
+    this.mpBadgeEl.classList.toggle('bc-mp-connecting', inRoom && !status.connected);
+    if (!inRoom) {
+      this.mpBadgeTextEl.textContent = 'LINK // SOLO';
+    } else {
+      const roleTag = status.role === 'host' ? 'HOST' : 'SQUAD';
+      const codePart = status.roomCode ? ` ${status.roomCode}` : '';
+      this.mpBadgeTextEl.textContent = `${roleTag}${codePart} (${status.peerCount}P)`;
+    }
+
+    // Briefing card status pill
+    if (this.mpStatusPillEl) {
+      this.mpStatusPillEl.classList.toggle('bc-mp-live', inRoom && status.connected);
+      if (inRoom && status.connected) {
+        this.mpStatusPillEl.textContent = `${status.role.toUpperCase()} • ${status.peerCount} ONLINE`;
+      } else {
+        this.mpStatusPillEl.textContent = (status.statusText || 'SOLO').toUpperCase();
+      }
+    }
+
+    // Room code banner
+    if (this.mpRoomBannerEl && this.mpRoomCodeEl) {
+      const showBanner = inRoom && status.roomCode.length > 0;
+      this.mpRoomBannerEl.classList.toggle('bc-show', showBanner);
+      if (showBanner) {
+        this.mpRoomCodeEl.textContent = status.roomCode;
+      }
+    }
+
+    if (this.mpHostBtn) this.mpHostBtn.disabled = inRoom;
+    if (this.mpJoinBtn) this.mpJoinBtn.disabled = inRoom;
+    if (this.mpRoomCodeInput) this.mpRoomCodeInput.disabled = inRoom;
+    if (this.mpLeaveBtn) {
+      this.mpLeaveBtn.style.display = inRoom ? '' : 'none';
+    }
+
+    // Host controls map/bots/PvP; clients follow host config
+    if (this.botCountSlider) this.botCountSlider.disabled = isClient;
+    if (this.pvpCheckbox) this.pvpCheckbox.disabled = isClient;
+    for (const entry of this.mapButtons) {
+      entry.btn.disabled = isClient;
+    }
+
+    if (status.lobbyConfig) {
+      this.setMatchConfig(status.lobbyConfig.maxBots, status.lobbyConfig.friendlyFire);
     }
   }
 
@@ -1309,6 +1438,182 @@ export class BodycamOSD {
     }
   }
 
+  private createMultiplayerPanel(): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'bc-mp-panel';
+
+    const header = document.createElement('div');
+    header.className = 'bc-mp-header';
+
+    const lbl = document.createElement('div');
+    lbl.className = 'bc-briefing-selector-label';
+    lbl.style.marginBottom = '0';
+    lbl.textContent = 'ONLINE MULTIPLAYER // SQUAD & BOTS';
+
+    const statusPill = document.createElement('span');
+    statusPill.className = 'bc-mp-status-pill';
+    statusPill.textContent = 'SOLO';
+    this.mpStatusPillEl = statusPill;
+
+    header.append(lbl, statusPill);
+
+    const stopKeyLeak = (e: KeyboardEvent): void => {
+      e.stopPropagation();
+    };
+
+    // Row 1: Callsign + Host Match + Leave
+    const row1 = document.createElement('div');
+    row1.className = 'bc-mp-row';
+
+    const callsignInput = document.createElement('input');
+    callsignInput.type = 'text';
+    callsignInput.className = 'bc-mp-input';
+    callsignInput.maxLength = 14;
+    callsignInput.value = this.defaultCallsign;
+    callsignInput.placeholder = 'CALLSIGN (OP-01)';
+    callsignInput.addEventListener('keydown', stopKeyLeak);
+    callsignInput.addEventListener('keyup', stopKeyLeak);
+    this.mpCallsignInput = callsignInput;
+
+    const hostBtn = document.createElement('button');
+    hostBtn.type = 'button';
+    hostBtn.className = 'bc-mp-btn bc-mp-btn-accent';
+    hostBtn.textContent = 'HOST MATCH';
+    hostBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.onHostMatchCb?.(this.getCallsign());
+    });
+    this.mpHostBtn = hostBtn;
+
+    const leaveBtn = document.createElement('button');
+    leaveBtn.type = 'button';
+    leaveBtn.className = 'bc-mp-btn bc-mp-btn-danger';
+    leaveBtn.textContent = 'LEAVE';
+    leaveBtn.style.display = 'none';
+    leaveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onLeaveMatchCb?.();
+    });
+    this.mpLeaveBtn = leaveBtn;
+
+    row1.append(callsignInput, hostBtn, leaveBtn);
+
+    // Room code banner (shown when hosting or joined)
+    const banner = document.createElement('div');
+    banner.className = 'bc-mp-room-banner';
+    const roomLabel = document.createElement('span');
+    roomLabel.textContent = 'ROOM CODE: ';
+    const roomCodeSpan = document.createElement('span');
+    roomCodeSpan.className = 'bc-mp-room-code';
+    roomCodeSpan.textContent = 'DREAD-0000';
+    roomLabel.appendChild(roomCodeSpan);
+    this.mpRoomCodeEl = roomCodeSpan;
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'bc-mp-btn';
+    copyBtn.textContent = 'COPY CODE';
+    copyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const code = this.mpRoomCodeEl?.textContent ?? '';
+      if (!code) return;
+      navigator.clipboard?.writeText(code).catch(() => {});
+      copyBtn.textContent = 'COPIED';
+      window.setTimeout(() => {
+        if (!this.disposed) copyBtn.textContent = 'COPY CODE';
+      }, 1400);
+    });
+    this.mpCopyBtn = copyBtn;
+    banner.append(roomLabel, copyBtn);
+    this.mpRoomBannerEl = banner;
+
+    // Row 2: Join Room Code + Join button
+    const row2 = document.createElement('div');
+    row2.className = 'bc-mp-row';
+
+    const roomInput = document.createElement('input');
+    roomInput.type = 'text';
+    roomInput.className = 'bc-mp-input';
+    roomInput.maxLength = 16;
+    roomInput.placeholder = 'JOIN CODE (E.G. DREAD-7K4P)';
+    roomInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') {
+        const code = roomInput.value.trim().toUpperCase();
+        if (code) void this.onJoinMatchCb?.(code, this.getCallsign());
+      }
+    });
+    roomInput.addEventListener('keyup', stopKeyLeak);
+    this.mpRoomCodeInput = roomInput;
+
+    const joinBtn = document.createElement('button');
+    joinBtn.type = 'button';
+    joinBtn.className = 'bc-mp-btn';
+    joinBtn.textContent = 'JOIN MATCH';
+    joinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const code = roomInput.value.trim().toUpperCase();
+      if (code) {
+        void this.onJoinMatchCb?.(code, this.getCallsign());
+      }
+    });
+    this.mpJoinBtn = joinBtn;
+
+    row2.append(roomInput, joinBtn);
+
+    // Row 3: Bot Count Slider (0..14) + Friendly Fire / PvP Toggle
+    const matchRow = document.createElement('div');
+    matchRow.className = 'bc-match-controls';
+
+    const sliderWrap = document.createElement('div');
+    sliderWrap.className = 'bc-bot-slider-wrap';
+
+    const sliderHead = document.createElement('div');
+    sliderHead.className = 'bc-bot-slider-head';
+    const botLbl = document.createElement('span');
+    botLbl.textContent = 'HOSTILE BOTS';
+    const botVal = document.createElement('span');
+    botVal.className = 'bc-control-val';
+    botVal.textContent = String(this.maxBots);
+    this.botCountValEl = botVal;
+    sliderHead.append(botLbl, botVal);
+
+    const botSlider = document.createElement('input');
+    botSlider.type = 'range';
+    botSlider.className = 'bc-slider';
+    botSlider.min = '0';
+    botSlider.max = '14';
+    botSlider.step = '1';
+    botSlider.value = String(this.maxBots);
+    botSlider.addEventListener('input', () => {
+      const count = parseInt(botSlider.value, 10);
+      this.maxBots = count;
+      botVal.textContent = String(count);
+      this.onBotCountChangeCb?.(count);
+    });
+    this.botCountSlider = botSlider;
+    sliderWrap.append(sliderHead, botSlider);
+
+    const pvpLabel = document.createElement('label');
+    pvpLabel.className = 'bc-pvp-toggle';
+    const pvpCheck = document.createElement('input');
+    pvpCheck.type = 'checkbox';
+    pvpCheck.checked = this.friendlyFire;
+    pvpCheck.addEventListener('change', () => {
+      this.friendlyFire = pvpCheck.checked;
+      this.onFriendlyFireChangeCb?.(this.friendlyFire);
+    });
+    this.pvpCheckbox = pvpCheck;
+    const pvpTxt = document.createElement('span');
+    pvpTxt.textContent = 'FRIENDLY FIRE / PVP';
+    pvpLabel.append(pvpCheck, pvpTxt);
+
+    matchRow.append(sliderWrap, pvpLabel);
+
+    panel.append(header, row1, banner, row2, matchRow);
+    return panel;
+  }
+
   private buildPauseOverlay(): HTMLDivElement {
     const overlay = document.createElement('div');
     overlay.className = 'bc-pause-overlay';
@@ -1327,6 +1632,7 @@ export class BodycamOSD {
 
     const mapSelector = this.createMapSelector(true);
     const inputSelector = this.createInputModeSelector();
+    const mpPanel = this.createMultiplayerPanel();
 
     const keybinds = document.createElement('div');
     keybinds.className = 'bc-keybinds';
@@ -1355,7 +1661,7 @@ export class BodycamOSD {
     });
 
     actions.append(deployBtn, settingsBtn);
-    card.append(kicker, title, mapSelector, inputSelector, keybinds, actions);
+    card.append(kicker, title, mapSelector, inputSelector, mpPanel, keybinds, actions);
     overlay.appendChild(card);
 
     return overlay;

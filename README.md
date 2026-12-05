@@ -14,6 +14,9 @@ A real-time WebGL2 / Three.js first-person tactical bodycam simulator replicatin
 - **Weapons, Ballistics & Hostile Operators**: Procedural **G19 Gen5** and **MK18 CQB** with round-in-chamber reloads, fire modes (`AUTO`/`SEMI`), dynamic flashlight + laser sight, sub-stepped projectile ballistics (gravity drop, falloff, penetration, ricochets), and articulated hostile operators with hit-zone hitboxes (`head`/`torso`/`limb`).
 - **PS5 DualSense Two-Stage L2 Trigger & Haptics**: Live input switcher in both the Briefing Menu and Optics Calibration Drawer (`Tab` / `Options`). Light squeeze on **L2** engages canted point-aim; full squeeze on **L2** seamlessly transitions into **Focus ADS**, independent of the manual toggle, with DualSense rumble haptics.
 - **Procedural Bodycam Mic Audio**: 100% Web Audio API synthesis routed through a MEMS capsule EQ, soft-clipper, and aggressive compressor that clips gunshots and pumps room ambience.
+- **Online Multiplayer (PeerJS WebRTC)**: Host or join squad matches from the Pause/Briefing menu using short room codes (`DREAD-XXXX`) with synced 3D remote operator avatars, weapon muzzle flashes, flashlight/laser visuals, floating callsigns, optional **Friendly Fire / PvP**, and host-authoritative bot synchronization.
+- **Dynamic Bot Spawner**: Configurable `0–14` hostile bots across 3 tactical archetypes (`rifleman`, `breacher`, `marksman`) with continuous reinforcement respawns across both expanded maps.
+- **Mobile Touch Controls & Android APK**: Auto-detected translucent on-screen dual-zone touch controls (virtual left thumbstick with sprint push-through, right-screen touch-drag look, fire, aim, Focus ADS, optic cycle, reload, crouch, lean, weapon switch, light, menu) packaged via Capacitor into an installable Android APK.
 
 ## Run Locally
 
@@ -28,3 +31,32 @@ Build production or standalone single-file HTML bundle:
 npm run build
 npx vite build --mode singlefile
 ```
+
+## Online Multiplayer
+
+1. Open the Pause / Briefing screen (`ESC`) and set your **Callsign** (e.g. `OP-01`).
+2. Click **HOST MATCH** to generate a short room code (e.g. `DREAD-7K4P`) and click **COPY CODE** to share it.
+3. Other players enter the room code and click **JOIN MATCH** — map, lighting preset, bot count, and Friendly Fire / PvP settings sync automatically from the host.
+4. For optional LAN / private relay testing, run `node server/relay.mjs`.
+
+## Android APK Build & Install
+
+Requires Android SDK (`ANDROID_HOME`) and Java 21 (`JAVA_HOME`):
+
+```bash
+npm run cap:sync
+cd android && ./gradlew assembleDebug
+```
+
+Or run the combined script:
+
+```bash
+npm run android:apk
+```
+
+The generated debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk` (and copied to `dreadcam-debug.apk`). Install on an Android device via ADB:
+
+```bash
+adb install -r dreadcam-debug.apk
+```
+

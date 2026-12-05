@@ -2,10 +2,12 @@ import * as THREE from 'three';
 import {
   DEFAULT_BODYCAM_SETTINGS,
   type BodycamSettings,
+  type HitZone,
   type LevelContext,
   type MapId,
   type PlayerCombatState,
 } from './types/bodycam';
+import type { NetBotState } from './types/multiplayer';
 import { BodycamPostProcess } from './optics/BodycamPostProcess';
 import { BodycamOSD } from './ui/BodycamOSD';
 import { BodycamController } from './player/BodycamController';
@@ -15,7 +17,10 @@ import { buildHotelLevel } from './world/HotelLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
-import { GamepadInput } from './player/GamepadInput';
+import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
+import { TouchControls } from './player/TouchControls';
+import { MultiplayerManager } from './net/MultiplayerManager';
+import { RemotePlayerManager } from './net/RemotePlayerManager';
 
 function bootstrap(): void {
   const canvas = document.getElementById('viewport') as HTMLCanvasElement | null;
@@ -40,8 +45,11 @@ function bootstrap(): void {
     ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '')
     : String(gl.getParameter(gl.RENDERER) || '');
   const isSoftwareGL = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
+  const isMobileCoarse =
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+    /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
   const getTargetDpr = (): number =>
-    isSoftwareGL ? 0.55 : Math.min(window.devicePixelRatio || 1, 2.0);
+    isSoftwareGL ? 0.55 : Math.min(window.devicePixelRatio || 1, isMobileCoarse ? 1.5 : 2.0);
 
   renderer.setPixelRatio(getTargetDpr());
   renderer.setSize(window.innerWidth, window.innerHeight, false);
@@ -136,6 +144,16 @@ function bootstrap(): void {
   // Procedural Bodycam Mic & Foley Audio Engine
   const audio = new BodycamAudio();
 
+  // Online Multiplayer remote avatars & Mobile Touch Controls
+  const remotePlayers = new RemotePlayerManager(scene);
+  const touchControls = new TouchControls(osdRoot);
+  touchControls.setHidden(true);
+
+  let lobbyFriendlyFire = false;
+  let localKills = 0;
+  let pendingRemoteBotStates: NetBotState[] | null = null;
+  let mp: MultiplayerManager | null = null;
+
   // Player combat & health state
   const playerCombat: PlayerCombatState = {
     health: 100,
@@ -153,6 +171,9 @@ function bootstrap(): void {
       settings = { ...updated };
       if (settings.lightingPreset !== prevPreset) {
         level.setLightingPreset(settings.lightingPreset);
+        if (mp && mp.getStatus().role === 'host') {
+          mp.updateLobbyConfig({ lightingPreset: settings.lightingPreset });
+        }
       }
     },
     () => {
@@ -162,6 +183,7 @@ function bootstrap(): void {
     }
   );
   osd.setActiveMap(activeMapId);
+  osd.setMatchConfig(enemies.getMaxBots(), lobbyFriendlyFire);
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
   osd.setAdsCallbacks({
@@ -187,17 +209,22 @@ function bootstrap(): void {
 
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
-    enemies.reset();
+    if (!mp || mp.getStatus().role !== 'client') {
+      enemies.reset();
+    }
     level.resetTargets();
 
     osd.showDeathScreen(false, respawnPlayer);
     osd.setPlayerHealth(100);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     audio.setPlayerHealth(1);
-    controller.requestPointerLock();
+    setFeedActive(true);
+    if (!touchControls.isVisible()) {
+      controller.requestPointerLock();
+    }
   };
 
-  const loadMap = (mapId: MapId): void => {
+  const loadMap = (mapId: MapId, fromNetwork = false): void => {
     disposeLevel(level);
     activeMapId = mapId;
     level = buildMapLevel(mapId);
@@ -217,11 +244,15 @@ function bootstrap(): void {
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     osd.setActiveMap(mapId);
     audio.setPlayerHealth(1);
+
+    if (!fromNetwork && mp && mp.getStatus().role === 'host') {
+      mp.updateLobbyConfig({ mapId });
+    }
   };
 
   osd.setMapChangeCallback((mapId) => {
     if (mapId !== activeMapId) {
-      loadMap(mapId);
+      loadMap(mapId, false);
     }
   });
 
@@ -237,6 +268,7 @@ function bootstrap(): void {
   const setFeedActive = (active: boolean): void => {
     controller.setActive(active);
     osd.setPointerLocked(active);
+    touchControls.setHidden(!active || playerCombat.dead);
     canvas.style.cursor = active ? 'crosshair' : 'default';
     if (!active) {
       rmbHeld = false;
@@ -248,11 +280,13 @@ function bootstrap(): void {
     }
   };
 
-  // Engage immediately when user clicks DEPLOY / RESUME FEED in OSD (even if iframe blocks pointer lock)
+  // Engage immediately when user clicks DEPLOY / RESUME FEED in OSD (works on Android WebView without pointer lock)
   window.addEventListener('bc-deploy-feed', () => {
     if (playerCombat.dead) return;
     setFeedActive(true);
-    controller.requestPointerLock();
+    if (!touchControls.isVisible()) {
+      controller.requestPointerLock();
+    }
   });
 
   // Pointer lock state synchronization (when browser grants/exits native pointer lock)
@@ -400,13 +434,174 @@ function bootstrap(): void {
     return Math.atan2(right, fwd);
   };
 
-  // Main simulation loop
+  // Main simulation loop & MultiplayerManager wiring
   const gamepad = new GamepadInput();
   let lastTime = performance.now();
   let elapsed = 0;
   let pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
   let shoutCounter = 0;
   let prevGpFire = false;
+  let prevTouchFire = false;
+  const _netCamEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  const _remoteFireOrigin = new THREE.Vector3();
+  const _pvpDir = new THREE.Vector3();
+  const _combinedHitboxes: THREE.Object3D[] = [];
+
+  const applyLocalDamage = (damage: number, towardAttacker: THREE.Vector3, killerLabel?: string): void => {
+    if (playerCombat.dead) return;
+    playerCombat.health = Math.max(0, playerCombat.health - damage);
+    playerCombat.lastDamageTime = elapsed;
+    playerCombat.lastDamageDir = towardAttacker.clone();
+
+    osd.showDamageIndicator(computeRelativeAngleRad(towardAttacker));
+    audio.playPlayerHurt(THREE.MathUtils.clamp(damage / 25, 0.25, 1));
+
+    // Visceral bodycam impact flinch
+    pendingRecoil.pitch += (Math.random() - 0.3) * 0.055;
+    pendingRecoil.yaw += (Math.random() - 0.5) * 0.05;
+    pendingRecoil.roll += (Math.random() > 0.5 ? 1 : -1) * 0.075;
+
+    if (playerCombat.health <= 0) {
+      playerCombat.dead = true;
+      rmbHeld = false;
+      prevTouchFire = false;
+      weaponRig.setTriggerDown(false);
+      weaponRig.setAiming(false);
+      weaponRig.setFocusAds(false);
+      weaponRig.setAnalogFocusAds(false);
+      touchControls.setHidden(true);
+      document.exitPointerLock?.();
+      osd.showDeathScreen(true, respawnPlayer);
+      if (killerLabel) {
+        const msg = `${killerLabel} ELIMINATED ${osd.getCallsign()}`;
+        osd.pushKillFeed(msg);
+        mp?.sendKillfeed(msg);
+      }
+    }
+  };
+
+  mp = new MultiplayerManager({
+    onStatusChange: (status) => {
+      osd.setMultiplayerStatus(status);
+    },
+    onLobbyConfig: (cfg) => {
+      lobbyFriendlyFire = cfg.friendlyFire;
+      enemies.setMaxBots(cfg.maxBots);
+      osd.setMatchConfig(cfg.maxBots, cfg.friendlyFire);
+      if (cfg.mapId !== activeMapId) {
+        loadMap(cfg.mapId, true);
+      }
+      if (cfg.lightingPreset !== settings.lightingPreset) {
+        settings = { ...settings, lightingPreset: cfg.lightingPreset };
+        level.setLightingPreset(cfg.lightingPreset);
+        osd.setLightingPreset(cfg.lightingPreset);
+      }
+    },
+    onRemotePlayerUpdate: (player) => {
+      remotePlayers.upsertPlayer(player);
+    },
+    onRemotePlayerLeave: (peerId) => {
+      remotePlayers.removePlayer(peerId);
+    },
+    onRemoteFire: (ev) => {
+      remotePlayers.triggerMuzzleFlash(ev.shooterId);
+      _remoteFireOrigin.set(ev.ox, ev.oy, ev.oz);
+      const dist = _remoteFireOrigin.distanceTo(camera.position);
+      audio.playEnemyGunshot(dist, computeStereoPan(_remoteFireOrigin));
+    },
+    onLocalDamaged: (ev) => {
+      if (!lobbyFriendlyFire) return;
+      const attacker = mp?.getRemotePlayers().find((p) => p.id === ev.attackerId);
+      if (attacker) {
+        _pvpDir.set(attacker.x - camera.position.x, 0, attacker.z - camera.position.z);
+        if (_pvpDir.lengthSq() > 1e-4) _pvpDir.normalize();
+        else _pvpDir.set(0, 0, -1);
+      } else {
+        _pvpDir.set(0, 0, -1);
+      }
+      applyLocalDamage(ev.damage, _pvpDir, attacker?.callsign ?? 'SQUAD');
+    },
+    onBotStates: (bots) => {
+      pendingRemoteBotStates = bots;
+    },
+    onRemoteBotHit: (botId, damage, hitZone, attackerId) => {
+      const killed = enemies.applyRemoteBotDamage(botId, damage, hitZone);
+      if (killed) {
+        const attacker = mp?.getRemotePlayers().find((p) => p.id === attackerId);
+        const tag = attacker?.callsign ?? 'SQUAD';
+        const msg = `${tag} DOWNED HOSTILE (${hitZone.toUpperCase()})`;
+        osd.pushKillFeed(msg);
+        mp?.sendKillfeed(msg);
+      }
+    },
+    onKillfeed: (message) => {
+      osd.pushKillFeed(message);
+    },
+  });
+
+  osd.setMultiplayerCallbacks({
+    onHostMatch: async (callsign) => {
+      enemies.setNetworkAuthority(true);
+      try {
+        const code = await mp!.hostRoom(callsign, {
+          mapId: activeMapId,
+          lightingPreset: settings.lightingPreset,
+          maxBots: enemies.getMaxBots(),
+          friendlyFire: lobbyFriendlyFire,
+        });
+        osd.pushKillFeed(`HOSTING MATCH // ${code}`);
+      } catch (err) {
+        osd.pushKillFeed(`HOST FAILED: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    onJoinMatch: async (roomCode, callsign) => {
+      try {
+        await mp!.joinRoom(roomCode, callsign);
+        enemies.setNetworkAuthority(false);
+        osd.pushKillFeed(`CONNECTED TO ${roomCode}`);
+      } catch (err) {
+        enemies.setNetworkAuthority(true);
+        osd.pushKillFeed(`JOIN FAILED: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    onLeaveMatch: () => {
+      mp!.leaveRoom();
+      remotePlayers.clear();
+      enemies.setNetworkAuthority(true);
+      pendingRemoteBotStates = null;
+      osd.pushKillFeed('LEFT ONLINE MATCH');
+    },
+    onBotCountChange: (count) => {
+      enemies.setMaxBots(count);
+      if (mp!.getStatus().role === 'host') {
+        mp!.updateLobbyConfig({ maxBots: count });
+      }
+    },
+    onFriendlyFireChange: (enabled) => {
+      lobbyFriendlyFire = enabled;
+      if (mp!.getStatus().role === 'host') {
+        mp!.updateLobbyConfig({ friendlyFire: enabled });
+      }
+    },
+  });
+  osd.setMultiplayerStatus(mp.getStatus());
+
+  const findRemoteHitMeta = (
+    obj?: THREE.Object3D
+  ): { remotePeerId: string; hitZone: HitZone } | null => {
+    let cur: THREE.Object3D | null = obj ?? null;
+    while (cur) {
+      const peerId = cur.userData?.remotePeerId;
+      if (typeof peerId === 'string' && peerId.length > 0) {
+        const rawZone = cur.userData?.hitZone;
+        const hitZone: HitZone =
+          rawZone === 'head' || rawZone === 'limb' ? rawZone : 'torso';
+        return { remotePeerId: peerId, hitZone };
+      }
+      cur = cur.parent;
+    }
+    return null;
+  };
 
   const fireEnemyBullet = (origin: THREE.Vector3, direction: THREE.Vector3): void => {
     ballistics.spawnBullet(origin, direction, 'enemy', false);
@@ -423,9 +618,21 @@ function bootstrap(): void {
     const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
     elapsed += dt;
 
-    // 0. Poll PS5 DualSense / Gamepad API
+    // 0. Poll PS5 DualSense / Gamepad API & Mobile Touch Controls
     const gp = gamepad.poll();
     osd.setGamepadConnected(gp.connected, gp.controllerName);
+    const touch = touchControls.poll();
+
+    if (touch.menuPressed && !playerCombat.dead) {
+      if (osd.isDrawerOpen()) {
+        osd.toggleSettingsDrawer(false);
+        setFeedActive(true);
+      } else if (controller.isActive()) {
+        setFeedActive(false);
+      } else {
+        setFeedActive(true);
+      }
+    }
 
     const ps5Active = settings.inputMode === 'ps5' && gp.connected;
     if (ps5Active) {
@@ -470,24 +677,72 @@ function bootstrap(): void {
       weaponRig.setTriggerDown(false);
     }
 
-    // Two-stage DualSense L2 trigger: light squeeze -> canted aim, full squeeze -> Focus ADS
+    // Mobile Touch Controls action bindings
+    if (touch.active && !playerCombat.dead && controller.isActive()) {
+      if (touch.fireHeld !== prevTouchFire) {
+        weaponRig.setTriggerDown(touch.fireHeld);
+        prevTouchFire = touch.fireHeld;
+      }
+      if (touch.reloadPressed) weaponRig.triggerReload();
+      if (touch.flashlightPressed) weaponRig.toggleFlashlight();
+      if (touch.focusAdsTogglePressed) weaponRig.toggleFocusAds();
+      if (touch.opticCyclePressed) weaponRig.cycleOptic(1);
+      if (touch.weaponTogglePressed) {
+        const nextWeapon =
+          weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
+        weaponRig.switchWeapon(nextWeapon);
+      }
+    } else if (prevTouchFire) {
+      prevTouchFire = false;
+      weaponRig.setTriggerDown(false);
+    }
+
+    // Two-stage DualSense L2 trigger + RMB + Mobile Touch AIM
     const canOperateWeapon = !playerCombat.dead && controller.isActive();
-    const isAiming = canOperateWeapon && (rmbHeld || (ps5Active && gp.aimHeld));
+    const isAiming =
+      canOperateWeapon &&
+      (rmbHeld || (ps5Active && gp.aimHeld) || (touch.active && touch.aimHeld));
     weaponRig.setAiming(isAiming);
     weaponRig.setAnalogFocusAds(canOperateWeapon && ps5Active && gp.focusAdsHeld);
 
     const currentWeaponState = weaponRig.getState();
     const preAdsState = weaponRig.getAdsRenderState();
 
+    // Merge PS5 + Touch analog/stick inputs cleanly for BodycamController
+    let controllerGamepad: GamepadSnapshot | null = gp;
+    let controllerSettings = settings;
+    if (touch.active) {
+      const baseScale = currentWeaponState.isAiming ? 1.55 : 2.65;
+      const touchRadPerPx = 0.0042;
+      const safeDt = Math.max(dt, 0.004);
+      const touchLookX = (touch.lookDeltaX * touchRadPerPx) / (baseScale * safeDt);
+      const touchLookY = (touch.lookDeltaY * touchRadPerPx) / (baseScale * 0.78 * safeDt);
+
+      controllerGamepad = {
+        ...gp,
+        connected: true,
+        moveX: THREE.MathUtils.clamp((ps5Active ? gp.moveX : 0) + touch.moveX, -1, 1),
+        moveY: THREE.MathUtils.clamp((ps5Active ? gp.moveY : 0) + touch.moveY, -1, 1),
+        lookX: (ps5Active ? gp.lookX : 0) + touchLookX,
+        lookY: (ps5Active ? gp.lookY : 0) + touchLookY,
+        sprintHeld: (ps5Active && gp.sprintHeld) || touch.sprint,
+        crouchPressed: (ps5Active && gp.crouchPressed) || touch.crouchTogglePressed,
+        leanLeft: (ps5Active && gp.leanLeft) || touch.leanLeftHeld,
+        leanRight: (ps5Active && gp.leanRight) || touch.leanRightHeld,
+      };
+      controllerSettings =
+        settings.inputMode === 'ps5' ? settings : { ...settings, inputMode: 'ps5' };
+    }
+
     // 1. Update chest-mounted bodycam controller & free-aim deadzone
     const movement = controller.update(
       dt,
       elapsed,
       level.colliders,
-      settings,
+      controllerSettings,
       currentWeaponState.isAiming,
       pendingRecoil,
-      gp,
+      controllerGamepad,
       preAdsState
     );
     pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
@@ -510,11 +765,24 @@ function bootstrap(): void {
     pendingRecoil.yaw += weaponResult.recoilKick.yaw;
     pendingRecoil.roll += weaponResult.recoilKick.roll;
 
+    const mpStatus = mp!.getStatus();
+
     // 3. Spawn real ballistic projectiles for every round fired this frame
     if (!playerCombat.dead && weaponResult.shots.length > 0) {
       for (const shot of weaponResult.shots) {
         ballistics.spawnBullet(shot.origin, shot.direction, shot.weaponType, true);
         audio.playGunshot(shot.weaponType);
+        if (mpStatus.connected && mpStatus.role !== 'solo') {
+          mp!.sendFireEvent({
+            weapon: shot.weaponType,
+            ox: shot.origin.x,
+            oy: shot.origin.y,
+            oz: shot.origin.z,
+            dx: shot.direction.x,
+            dy: shot.direction.y,
+            dz: shot.direction.z,
+          });
+        }
       }
       if (ps5Active) {
         const isCarbine = weaponResult.state.weaponType === 'carbine';
@@ -541,6 +809,10 @@ function bootstrap(): void {
       camera.position.z
     );
 
+    if (mpStatus.role === 'client' && pendingRemoteBotStates) {
+      enemies.applyNetBotStates(pendingRemoteBotStates, dt);
+    }
+
     const enemyUpdate = enemies.update(
       dt,
       elapsed,
@@ -553,6 +825,36 @@ function bootstrap(): void {
       audio.playEnemyShout(shoutCounter++);
     }
 
+    // Broadcast local player & host-authoritative bot states over WebRTC
+    if (mpStatus.connected && mpStatus.role !== 'solo') {
+      _netCamEuler.setFromQuaternion(camera.quaternion, 'YXZ');
+      mp!.sendLocalPlayerState({
+        callsign: osd.getCallsign(),
+        x: _playerFeetPos.x,
+        y: _playerFeetPos.y,
+        z: _playerFeetPos.z,
+        yaw: _netCamEuler.y,
+        pitch: _netCamEuler.x,
+        crouch: movement.isCrouching ? 1 : 0,
+        lean: movement.leanAmount,
+        weapon: weaponResult.state.weaponType,
+        optic: weaponResult.state.opticType,
+        aiming: weaponResult.state.isAiming,
+        focusAds: weaponResult.state.focusAdsActive,
+        flashlight: weaponResult.state.flashlightOn,
+        laser: weaponResult.state.laserOn,
+        hp: Math.round(playerCombat.health),
+        alive: !playerCombat.dead,
+        kills: localKills,
+      });
+      if (mpStatus.role === 'host') {
+        mp!.broadcastBotStates(enemies.getNetBotStates());
+      }
+    }
+
+    // Smoothly interpolate remote operator avatars
+    remotePlayers.update(dt);
+
     // 5. Step ballistic projectiles (gravity, falloff, penetration, ricochet, near-miss)
     const playerCapsule = playerCombat.dead
       ? null
@@ -562,10 +864,16 @@ function bootstrap(): void {
           height: movement.isCrouching ? 1.15 : 1.75,
         };
 
+    _combinedHitboxes.length = 0;
+    for (const hb of enemies.hitboxes) _combinedHitboxes.push(hb);
+    if (lobbyFriendlyFire && mpStatus.connected && mpStatus.role !== 'solo') {
+      for (const hb of remotePlayers.getShootableMeshes()) _combinedHitboxes.push(hb);
+    }
+
     const ballisticResult = ballistics.update(
       dt,
       level.shootableMeshes,
-      enemies.hitboxes,
+      _combinedHitboxes,
       playerCapsule
     );
 
@@ -575,21 +883,51 @@ function bootstrap(): void {
 
     for (const hit of ballisticResult.hits) {
       if (hit.fromPlayer) {
+        const remoteHit = lobbyFriendlyFire ? findRemoteHitMeta(hit.object) : null;
+        if (remoteHit && mpStatus.connected && mpStatus.role !== 'solo') {
+          const baseDmg = weaponResult.state.weaponType === 'carbine' ? 34 : 28;
+          const mult =
+            remoteHit.hitZone === 'head' ? 2.5 : remoteHit.hitZone === 'limb' ? 0.75 : 1.0;
+          const dmg = Math.round(baseDmg * mult);
+          const fleshZone: 'head' | 'torso' | 'limb' =
+            remoteHit.hitZone === 'head' || remoteHit.hitZone === 'limb'
+              ? remoteHit.hitZone
+              : 'torso';
+          mp!.sendPlayerHit(remoteHit.remotePeerId, dmg, fleshZone);
+          audio.playFleshHit(fleshZone, false);
+          audio.playHitMarker(fleshZone === 'head');
+          osd.showHitMarker(fleshZone === 'head', false);
+          continue;
+        }
+
         if (hit.zone === 'head' || hit.zone === 'torso' || hit.zone === 'limb') {
-          const res = enemies.applyHit(hit);
-          if (res) {
-            const fleshZone: 'head' | 'torso' | 'limb' =
-              res.zone === 'head' || res.zone === 'torso' || res.zone === 'limb'
-                ? res.zone
-                : hit.zone;
-            const isHead = fleshZone === 'head';
-            audio.playFleshHit(fleshZone, res.killed);
+          if (mpStatus.role === 'client' && hit.enemyId) {
+            mp!.sendBotHit(hit.enemyId, hit.damage, hit.zone);
+            const isHead = hit.zone === 'head';
+            audio.playFleshHit(hit.zone, false);
             audio.playHitMarker(isHead);
-            osd.showHitMarker(isHead, res.killed);
-            if (res.killed) {
-              audio.playBodyFall();
-              const label = isHead ? 'HEADSHOT' : fleshZone.toUpperCase();
-              osd.pushKillFeed(`HOSTILE DOWN — ${label} ${Math.round(hit.distance)} m`);
+            osd.showHitMarker(isHead, false);
+          } else {
+            const res = enemies.applyHit(hit);
+            if (res) {
+              const fleshZone: 'head' | 'torso' | 'limb' =
+                res.zone === 'head' || res.zone === 'torso' || res.zone === 'limb'
+                  ? res.zone
+                  : hit.zone;
+              const isHead = fleshZone === 'head';
+              audio.playFleshHit(fleshZone, res.killed);
+              audio.playHitMarker(isHead);
+              osd.showHitMarker(isHead, res.killed);
+              if (res.killed) {
+                localKills += 1;
+                audio.playBodyFall();
+                const label = isHead ? 'HEADSHOT' : fleshZone.toUpperCase();
+                const msg = `HOSTILE DOWN — ${label} ${Math.round(hit.distance)} m`;
+                osd.pushKillFeed(msg);
+                if (mpStatus.role === 'host') {
+                  mp!.sendKillfeed(`${osd.getCallsign()} // ${msg}`);
+                }
+              }
             }
           }
         } else if (hit.zone === 'steel') {
@@ -620,31 +958,7 @@ function bootstrap(): void {
       } else {
         // Enemy projectile hit
         if (hit.zone === 'head' || hit.zone === 'torso' || hit.zone === 'limb') {
-          if (!playerCombat.dead) {
-            playerCombat.health = Math.max(0, playerCombat.health - hit.damage);
-            playerCombat.lastDamageTime = elapsed;
-            const towardAttacker = hit.direction.clone().negate();
-            playerCombat.lastDamageDir = towardAttacker;
-
-            osd.showDamageIndicator(computeRelativeAngleRad(towardAttacker));
-            audio.playPlayerHurt(THREE.MathUtils.clamp(hit.damage / 25, 0.25, 1));
-
-            // Visceral bodycam impact flinch
-            pendingRecoil.pitch += (Math.random() - 0.3) * 0.055;
-            pendingRecoil.yaw += (Math.random() - 0.5) * 0.05;
-            pendingRecoil.roll += (Math.random() > 0.5 ? 1 : -1) * 0.075;
-
-            if (playerCombat.health <= 0) {
-              playerCombat.dead = true;
-              rmbHeld = false;
-              weaponRig.setTriggerDown(false);
-              weaponRig.setAiming(false);
-              weaponRig.setFocusAds(false);
-              weaponRig.setAnalogFocusAds(false);
-              document.exitPointerLock?.();
-              osd.showDeathScreen(true, respawnPlayer);
-            }
-          }
+          applyLocalDamage(hit.damage, hit.direction.clone().negate());
         } else {
           level.registerBulletImpact({
             hit: true,

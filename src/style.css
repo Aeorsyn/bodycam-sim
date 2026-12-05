@@ -205,3 +205,307 @@ body,
   gap: 6px;
 }
 
+/* Axon OSD Online Multiplayer Status Badge */
+.bc-axon-mp {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: rgba(186, 210, 224, 0.8);
+  margin-top: 2px;
+}
+.bc-axon-mp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(164, 186, 202, 0.45);
+}
+.bc-axon-mp.bc-mp-live {
+  color: #8bf5b0;
+}
+.bc-axon-mp.bc-mp-live .bc-axon-mp-dot {
+  background: #47e883;
+  box-shadow: 0 0 6px rgba(71, 232, 131, 0.85);
+}
+.bc-axon-mp.bc-mp-connecting {
+  color: #f6c453;
+}
+.bc-axon-mp.bc-mp-connecting .bc-axon-mp-dot {
+  background: #f6c453;
+}
+
+/* Online Multiplayer & Match Setup Panel inside Pause/Briefing Card */
+.bc-briefing-card {
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+
+.bc-mp-panel {
+  background: rgba(4, 7, 10, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.bc-mp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.bc-mp-status-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(206, 220, 230, 0.85);
+  white-space: nowrap;
+}
+.bc-mp-status-pill.bc-mp-live {
+  background: rgba(71, 232, 131, 0.14);
+  border-color: rgba(71, 232, 131, 0.55);
+  color: #8bf5b0;
+}
+
+.bc-mp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  flex-wrap: wrap;
+}
+.bc-mp-row:last-child {
+  margin-bottom: 0;
+}
+
+.bc-mp-input {
+  flex: 1;
+  min-width: 110px;
+  background: rgba(12, 17, 23, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f7fa;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 6px 8px;
+  border-radius: 2px;
+  outline: none;
+  text-transform: uppercase;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.bc-mp-input:focus {
+  border-color: rgba(120, 210, 255, 0.72);
+}
+
+.bc-mp-btn {
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #eaf3f8;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  border-radius: 2px;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.bc-mp-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.bc-mp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bc-mp-btn.bc-mp-btn-accent {
+  background: rgba(76, 198, 255, 0.2);
+  border-color: rgba(120, 218, 255, 0.75);
+  color: #effaff;
+}
+.bc-mp-btn.bc-mp-btn-accent:hover {
+  background: rgba(76, 198, 255, 0.34);
+}
+.bc-mp-btn.bc-mp-btn-danger {
+  background: rgba(255, 76, 76, 0.18);
+  border-color: rgba(255, 102, 102, 0.65);
+  color: #ffd4d4;
+}
+.bc-mp-btn.bc-mp-btn-danger:hover {
+  background: rgba(255, 76, 76, 0.3);
+}
+
+.bc-mp-room-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  margin-bottom: 7px;
+  background: rgba(71, 232, 131, 0.1);
+  border: 1px solid rgba(71, 232, 131, 0.4);
+  border-radius: 2px;
+  font-size: 11px;
+}
+.bc-mp-room-banner.bc-show {
+  display: flex;
+}
+.bc-mp-room-code {
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #a6ffc5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* Bot Spawner & PvP Match Controls */
+.bc-match-controls {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 10px 14px;
+  padding-top: 7px;
+  margin-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.bc-bot-slider-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bc-bot-slider-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(214, 226, 235, 0.85);
+}
+.bc-pvp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgba(232, 240, 246, 0.9);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bc-pvp-toggle input {
+  accent-color: #ff6b6b;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
+/* Mobile / Android Landscape Responsive Layout */
+@media (max-width: 960px), (pointer: coarse) {
+  .bc-axon-osd {
+    top: max(8px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+    font-size: 10.5px;
+    line-height: 1.28;
+  }
+  .bc-axon-time {
+    font-size: 11px;
+  }
+  .bc-axon-unit,
+  .bc-axon-map,
+  .bc-axon-mp {
+    font-size: 9.5px;
+  }
+  .bc-axon-meta {
+    font-size: 9.5px;
+    gap: 6px;
+  }
+
+  .bc-top-left-btn {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+    font-size: 10px;
+    padding: 5px 9px;
+  }
+
+  .bc-tactical-strip {
+    top: max(8px, env(safe-area-inset-top));
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 7px;
+    padding: 4px 8px;
+    font-size: 9.5px;
+    white-space: nowrap;
+    max-width: calc(100vw - 24px);
+    overflow: hidden;
+  }
+  .bc-tac-ammo {
+    min-width: auto;
+  }
+  .bc-tac-targets {
+    display: none;
+  }
+
+  .bc-ads-pill {
+    display: none;
+  }
+
+  .bc-killfeed {
+    top: 62px;
+    right: max(12px, env(safe-area-inset-right));
+    font-size: 9.5px;
+  }
+
+  .bc-briefing-card {
+    width: min(620px, calc(100vw - 20px));
+    max-height: calc(100vh - 16px);
+    padding: 14px 16px 14px;
+  }
+  .bc-briefing-kicker {
+    font-size: 9px;
+    margin-bottom: 3px;
+  }
+  .bc-briefing-title {
+    font-size: 16px;
+    margin: 0 0 10px;
+  }
+  .bc-keybinds {
+    display: none;
+  }
+  .bc-briefing-actions {
+    gap: 8px;
+  }
+  .bc-btn-primary,
+  .bc-btn-secondary {
+    padding: 9px 12px;
+    font-size: 11px;
+  }
+
+  .bc-drawer {
+    width: min(320px, 86vw);
+  }
+  .bc-drawer-header {
+    padding: 10px 14px;
+  }
+  .bc-drawer-body {
+    padding: 10px 14px;
+  }
+  .bc-drawer-footer {
+    padding: 8px 14px 10px;
+  }
+}
+
+

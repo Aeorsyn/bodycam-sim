@@ -6,11 +6,17 @@ import type {
   HitZone,
   LevelContext,
 } from '../types/bodycam';
+import type { NetBotState } from '../types/multiplayer';
 
 // ---------------------------------------------------------------------------
 // Tunables
 // ---------------------------------------------------------------------------
-const ENEMY_COUNT = 6;
+const DEFAULT_MAX_BOTS = 8;
+const MIN_BOTS = 0;
+const MAX_BOTS = 14;
+const REINFORCEMENT_DELAY_MIN = 5.5;
+const REINFORCEMENT_DELAY_MAX = 6.5;
+const REINFORCEMENT_MIN_PLAYER_DIST = 12;
 const ENEMY_RADIUS = 0.36;
 const MAX_SIGHT = 35;
 const HEALTH_MAX = 100;
@@ -28,6 +34,85 @@ const L_FARM = 0.26;
 
 type Mode = 'patrol' | 'alert' | 'engage' | 'cover' | 'flank';
 type CoverPhase = 'move' | 'hide' | 'peek';
+export type BotArchetype = NetBotState['archetype'];
+
+interface ArchetypeSpec {
+  maxHp: number;
+  sightRange: number;
+  idealMinDist: number;
+  idealMaxDist: number;
+  engageSpeed: number;
+  alertSpeed: number;
+  flankSpeed: number;
+  coverSpeed: number;
+  burstMin: number;
+  burstMax: number;
+  shotInterval: number;
+  burstPauseMin: number;
+  burstPauseMax: number;
+  spreadMul: number;
+  reactionMin: number;
+  reactionMax: number;
+}
+
+const ARCHETYPE_SPECS: Record<BotArchetype, ArchetypeSpec> = {
+  rifleman: {
+    maxHp: HEALTH_MAX,
+    sightRange: 36,
+    idealMinDist: 7.5,
+    idealMaxDist: 22,
+    engageSpeed: 1.75,
+    alertSpeed: 2.6,
+    flankSpeed: 3.2,
+    coverSpeed: 3.4,
+    burstMin: 3,
+    burstMax: 5,
+    shotInterval: 0.1,
+    burstPauseMin: 0.8,
+    burstPauseMax: 1.65,
+    spreadMul: 1.0,
+    reactionMin: 0.35,
+    reactionMax: 0.65,
+  },
+  breacher: {
+    maxHp: 135,
+    sightRange: 28,
+    idealMinDist: 3.5,
+    idealMaxDist: 11,
+    engageSpeed: 2.15,
+    alertSpeed: 3.0,
+    flankSpeed: 3.6,
+    coverSpeed: 3.6,
+    burstMin: 4,
+    burstMax: 7,
+    shotInterval: 0.085,
+    burstPauseMin: 0.55,
+    burstPauseMax: 1.15,
+    spreadMul: 1.25,
+    reactionMin: 0.25,
+    reactionMax: 0.5,
+  },
+  marksman: {
+    maxHp: 85,
+    sightRange: 48,
+    idealMinDist: 16,
+    idealMaxDist: 34,
+    engageSpeed: 1.35,
+    alertSpeed: 2.2,
+    flankSpeed: 2.7,
+    coverSpeed: 3.0,
+    burstMin: 1,
+    burstMax: 2,
+    shotInterval: 0.34,
+    burstPauseMin: 1.1,
+    burstPauseMax: 2.0,
+    spreadMul: 0.55,
+    reactionMin: 0.3,
+    reactionMax: 0.6,
+  },
+};
+
+const ARCHETYPE_CYCLE: readonly BotArchetype[] = ['rifleman', 'breacher', 'rifleman', 'marksman'];
 
 interface Palette {
   uniform: number;
@@ -43,15 +128,43 @@ interface Palette {
 }
 
 const PALETTES: Palette[] = [
-  // Ranger Green / OD tactical operator
+  // Ranger Green / OD tactical operator (rifleman)
   { uniform: 0x4b523d, pants: 0x3b4032, vest: 0x32372b, plate: 0x242820, helmet: 0x3d4235, mask: 0x181917, glove: 0x1a1914, headgear: 'helmet', lens: 0x202b32, stowedNvg: true },
-  // Coyote Tan / Multicam arid operator
+  // Coyote Tan / Multicam arid operator (rifleman)
   { uniform: 0x736652, pants: 0x5c5243, vest: 0x544a3a, plate: 0x3b3429, helmet: 0x615644, mask: 0x3d382f, glove: 0x2a251d, headgear: 'helmet', lens: 0x3d2e1b, stowedNvg: false },
-  // Matte Charcoal / Urban CQB operator
+  // Matte Charcoal / Urban CQB operator (rifleman)
   { uniform: 0x2b2f36, pants: 0x22252b, vest: 0x1a1c21, plate: 0x14161a, helmet: 0x1e2026, mask: 0x101114, glove: 0x121214, headgear: 'helmet', lens: 0x1a2634, stowedNvg: true },
-  // Woodland / Earth tactical operator
+  // Woodland / Earth tactical operator (rifleman)
   { uniform: 0x584c3d, pants: 0x3d3932, vest: 0x3c362c, plate: 0x28251e, helmet: 0x35322a, mask: 0x201e1b, glove: 0x1d1b17, headgear: 'helmet', lens: 0x252c22, stowedNvg: false },
 ];
+
+const BREACHER_PALETTE: Palette = {
+  // Heavy slate-charcoal ballistic armor + dark smoked visor
+  uniform: 0x262930,
+  pants: 0x1d2026,
+  vest: 0x14171d,
+  plate: 0x0f1217,
+  helmet: 0x191c22,
+  mask: 0x0d0e11,
+  glove: 0x111214,
+  headgear: 'helmet',
+  lens: 0x162436,
+  stowedNvg: false,
+};
+
+const MARKSMAN_PALETTE: Palette = {
+  // Olive-drab / arid tan overwatch hood & mantle
+  uniform: 0x68614c,
+  pants: 0x4c4839,
+  vest: 0x454634,
+  plate: 0x323426,
+  helmet: 0x595742,
+  mask: 0x2f2e24,
+  glove: 0x25241c,
+  headgear: 'helmet',
+  lens: 0x2f3b2a,
+  stowedNvg: true,
+};
 
 interface Joint {
   obj: THREE.Object3D;
@@ -73,6 +186,7 @@ interface GunRig {
 interface Enemy {
   id: string;
   index: number;
+  archetype: BotArchetype;
   palette: Palette;
   root: THREE.Group;
   pelvis: THREE.Group;
@@ -101,6 +215,7 @@ interface Enemy {
   // state
   alive: boolean;
   health: number;
+  maxHealth: number;
   mode: Mode;
   yaw: number;
   vel: THREE.Vector3;
@@ -133,7 +248,14 @@ interface Enemy {
   lastPos: THREE.Vector3;
   shoutCd: number;
   flashT: number;
+  netFiringT: number;
+  respawnTimer: number;
   scanPhase: number;
+  // network client interpolation state
+  netTargetPos: THREE.Vector3;
+  netTargetYaw: number;
+  netInitialized: boolean;
+  netAlerted: boolean;
   // cover
   cover: ColliderBox | null;
   coverPoint: THREE.Vector3;
@@ -787,6 +909,8 @@ export class EnemyManager {
   });
   private spawnPoints: THREE.Vector3[] = [];
   private spawnsReady = false;
+  private maxBots = DEFAULT_MAX_BOTS;
+  private isAuthoritative = true;
 
   // particles
   private static readonly PCOUNT = 96;
@@ -826,7 +950,7 @@ export class EnemyManager {
     if (level) {
       this.setLevel(level);
     } else {
-      this.syncEnemyCount(ENEMY_COUNT);
+      this.syncEnemyCount(this.maxBots);
       // Provisional spawn (colliders unknown until first update).
       this.placeAtProvisionalSpawns();
       this.syncHitboxes();
@@ -836,6 +960,192 @@ export class EnemyManager {
   // -------------------------------------------------------------------------
   // Public API
   // -------------------------------------------------------------------------
+  setMaxBots(count: number): void {
+    const clamped = clamp(Math.round(count), MIN_BOTS, MAX_BOTS);
+    if (clamped === this.maxBots && this.enemies.length === clamped) return;
+    const prevLen = this.enemies.length;
+    this.maxBots = clamped;
+    this.syncEnemyCount(this.maxBots);
+
+    if (this.isAuthoritative && clamped > prevLen) {
+      for (let i = prevLen; i < clamped; i++) {
+        const e = this.enemies[i];
+        this.restoreEnemy(e);
+        if (this.spawnsReady) {
+          this.spawnReinforcement(e);
+        } else {
+          const c = EnemyManager.SPAWN_CANDIDATES;
+          const pt = c[i % c.length];
+          this.placeEnemy(e, new THREE.Vector3(pt[0], 0, pt[1]));
+        }
+      }
+    }
+    this.syncHitboxes();
+  }
+
+  getMaxBots(): number {
+    return this.maxBots;
+  }
+
+  setNetworkAuthority(isAuthoritative: boolean): void {
+    this.isAuthoritative = isAuthoritative;
+    if (!isAuthoritative) {
+      // Cancel local respawn timers on joined clients
+      for (const e of this.enemyPool) {
+        e.respawnTimer = -1;
+        e.netInitialized = false;
+      }
+    }
+  }
+
+  getNetBotStates(): NetBotState[] {
+    return this.enemies.map((e) => ({
+      id: e.id,
+      archetype: e.archetype,
+      x: e.root.position.x,
+      y: e.root.position.y,
+      z: e.root.position.z,
+      yaw: e.yaw,
+      hp: Math.max(0, Math.round(e.health)),
+      maxHp: e.maxHealth,
+      alive: e.alive,
+      alerted: e.mode !== 'patrol',
+      firing: e.flashT > 0 || e.netFiringT > 0,
+    }));
+  }
+
+  applyNetBotStates(states: NetBotState[], dt: number): void {
+    const safeDt = clamp(dt > 0 ? dt : 1 / 60, 0.001, 0.1);
+    const needed = clamp(states.length, MIN_BOTS, MAX_BOTS);
+    if (this.enemies.length !== needed) {
+      this.syncEnemyCount(needed);
+    }
+
+    let hitboxesDirty = false;
+    for (let i = 0; i < needed; i++) {
+      const s = states[i];
+      const e = this.enemies[i];
+      if (!e) continue;
+
+      // Ensure local enemy id & hitboxes match host bot id
+      if (e.id !== s.id) {
+        e.id = s.id;
+        for (const h of e.hitboxes) h.userData.enemyId = s.id;
+      }
+      e.maxHealth = s.maxHp > 0 ? s.maxHp : e.maxHealth;
+      e.health = clamp(s.hp, 0, e.maxHealth);
+      e.netAlerted = s.alerted;
+      e.netTargetPos.set(s.x, s.y, s.z);
+      e.netTargetYaw = s.yaw;
+
+      // Handle alive/dead state transitions driven by host
+      if (e.alive && !s.alive) {
+        const fallDir = _v1.set(-Math.sin(s.yaw), 0, -Math.cos(s.yaw));
+        this.killEnemy(e, fallDir, 'torso', 50);
+        hitboxesDirty = true;
+      } else if (!e.alive && s.alive) {
+        this.restoreEnemy(e);
+        e.root.position.set(s.x, s.y, s.z);
+        e.home.set(s.x, s.y, s.z);
+        e.yaw = s.yaw;
+        e.root.rotation.set(0, e.yaw, 0);
+        e.netInitialized = true;
+        hitboxesDirty = true;
+      }
+
+      if (s.alive) {
+        if (!e.netInitialized) {
+          e.root.position.set(s.x, s.y, s.z);
+          e.home.set(s.x, s.y, s.z);
+          e.yaw = s.yaw;
+          e.root.rotation.set(0, e.yaw, 0);
+          e.vel.set(0, 0, 0);
+          e.netInitialized = true;
+        } else {
+          const prevX = e.root.position.x;
+          const prevZ = e.root.position.z;
+          e.root.position.x = damp(e.root.position.x, s.x, 14, safeDt);
+          e.root.position.y = damp(e.root.position.y, s.y, 14, safeDt);
+          e.root.position.z = damp(e.root.position.z, s.z, 14, safeDt);
+          e.home.y = e.root.position.y;
+          e.vel.set(
+            (e.root.position.x - prevX) / safeDt,
+            0,
+            (e.root.position.z - prevZ) / safeDt
+          );
+          const dy = angDiff(e.yaw, s.yaw);
+          e.yaw += dy * (1 - Math.exp(-14 * safeDt));
+        }
+        e.aimBlend = damp(e.aimBlend, s.alerted ? 1 : 0.2, 8, safeDt);
+
+        if (s.firing) {
+          e.flashT = 0.06;
+          e.gun.flash.visible = true;
+          e.gun.flash.rotation.z = Math.random() * Math.PI;
+          const fs = rand(0.8, 1.4);
+          e.gun.flash.scale.set(fs, fs, fs);
+        }
+      }
+    }
+
+    if (hitboxesDirty) {
+      this.syncHitboxes();
+    }
+  }
+
+  /**
+   * Host-side helper to apply hit damage reported by a remote client peer.
+   * @returns true if the bot was eliminated by this hit.
+   */
+  applyRemoteBotDamage(botId: string, damage: number, hitZone: HitZone): boolean {
+    if (!this.isAuthoritative) return false;
+    const e = this.enemies.find((x) => x.id === botId);
+    if (!e || !e.alive) return false;
+
+    const dmg = Math.max(0, damage);
+    const hitY = hitZone === 'head' ? 1.6 : hitZone === 'limb' ? 0.75 : 1.25;
+    const hitPt = _v2.set(e.root.position.x, e.root.position.y + hitY, e.root.position.z);
+    const normal = _v3.set(Math.sin(e.yaw), 0.15, Math.cos(e.yaw)).normalize();
+    this.emitImpact(hitPt, normal, hitZone);
+
+    e.health -= dmg;
+    const killed = (hitZone === 'head' && dmg >= 60) || e.health <= 0;
+    if (killed) e.health = 0;
+
+    const pushDir = _v1.set(-Math.sin(e.yaw), 0, -Math.cos(e.yaw)).normalize();
+    if (killed) {
+      this.killEnemy(e, pushDir, hitZone, dmg);
+      return true;
+    }
+
+    const c = Math.cos(-e.yaw);
+    const s = Math.sin(-e.yaw);
+    e.flinchDir.set(pushDir.x * c + pushDir.z * s, -pushDir.x * s + pushDir.z * c);
+    e.flinchT = hitZone === 'limb' ? 0.3 : 0.42;
+    e.knock.addScaledVector(pushDir, hitZone === 'limb' ? 1.0 : 1.8);
+    e.suppressT = 1.5;
+    this.becomeAware(e, this.lastPlayerPos, true);
+    if (Math.random() < 0.6) this.goToCover(e);
+    this.shout(e, 'Taking fire!', 0.3);
+    return false;
+  }
+
+  getShootableMeshes(): THREE.Object3D[] {
+    return this.hitboxes;
+  }
+
+  registerHit(ev: BulletHitEvent): { killed: boolean; zone: HitZone; health: number } | null {
+    return this.applyHit(ev);
+  }
+
+  getAliveCount(): number {
+    return this.aliveCount;
+  }
+
+  getTotalCount(): number {
+    return this.totalCount;
+  }
+
   setLevel(level: LevelContext): void {
     this.level = level;
     this.colliders = level.colliders;
@@ -845,9 +1155,7 @@ export class EnemyManager {
     this.refreshRelevant(level.colliders);
     this.lastPlayerPos.set(level.spawnPosition.x, 0, level.spawnPosition.z);
 
-    const customSpawns = this.getCustomSpawns();
-    const desiredCount = customSpawns ? customSpawns.length : ENEMY_COUNT;
-    this.syncEnemyCount(desiredCount);
+    this.syncEnemyCount(this.maxBots);
     this.reset();
   }
 
@@ -864,18 +1172,20 @@ export class EnemyManager {
   }
 
   private syncEnemyCount(desiredCount: number): void {
-    while (this.enemyPool.length < desiredCount) {
+    const clamped = clamp(desiredCount, MIN_BOTS, MAX_BOTS);
+    while (this.enemyPool.length < clamped) {
       const e = this.buildEnemy(this.enemyPool.length);
       this.enemyPool.push(e);
     }
-    this.enemies = this.enemyPool.slice(0, desiredCount);
+    this.enemies = this.enemyPool.slice(0, clamped);
     for (let i = 0; i < this.enemyPool.length; i++) {
       const e = this.enemyPool[i];
-      if (i < desiredCount) {
+      if (i < clamped) {
         if (e.root.parent !== this.root) this.root.add(e.root);
       } else {
         if (e.root.parent === this.root) this.root.remove(e.root);
         e.alive = false;
+        e.respawnTimer = -1;
         e.root.visible = false;
       }
     }
@@ -940,16 +1250,67 @@ export class EnemyManager {
     this.shotsThisFrame = 0;
     this.shoutGlobalCd = Math.max(0, this.shoutGlobalCd - dt);
 
+    if (!this.isAuthoritative) {
+      // Joined client: interpolate smoothly between host snapshots & animate limbs/corpses
+      for (const e of this.enemies) {
+        if (e.alive) {
+          if (e.netInitialized) {
+            const prevX = e.root.position.x;
+            const prevZ = e.root.position.z;
+            e.root.position.x = damp(e.root.position.x, e.netTargetPos.x, 14, dt);
+            e.root.position.y = damp(e.root.position.y, e.netTargetPos.y, 14, dt);
+            e.root.position.z = damp(e.root.position.z, e.netTargetPos.z, 14, dt);
+            e.home.y = e.root.position.y;
+            const invDt = dt > 1e-4 ? 1 / dt : 60;
+            e.vel.set(
+              (e.root.position.x - prevX) * invDt,
+              0,
+              (e.root.position.z - prevZ) * invDt
+            );
+            e.yaw += angDiff(e.yaw, e.netTargetYaw) * (1 - Math.exp(-14 * dt));
+          }
+          e.flinchT = Math.max(0, e.flinchT - dt);
+          e.aimBlend = damp(e.aimBlend, e.netAlerted ? 1 : 0.2, 8, dt);
+          this.animateAlive(e, dt, elapsed, playerPos);
+        } else if (e.root.visible) {
+          this.updateDead(e, dt);
+        }
+        if (e.flashT > 0) {
+          e.flashT -= dt;
+          e.gun.flash.visible = e.flashT > 0;
+        }
+      }
+      this.updateParticles(dt);
+      return { shotsFired: 0, shoutLines: [] };
+    }
+
+    let respawnedAny = false;
     for (const e of this.enemies) {
       if (e.alive) {
         this.updateAlive(e, dt, elapsed, playerPos, shootableMeshes, fireAtPlayer);
-      } else if (e.root.visible) {
-        this.updateDead(e, dt);
+      } else {
+        if (e.root.visible) {
+          this.updateDead(e, dt);
+        }
+        if (e.respawnTimer >= 0) {
+          e.respawnTimer -= dt;
+          if (e.respawnTimer <= 0 && this.aliveCount < this.maxBots) {
+            this.restoreEnemy(e);
+            this.spawnReinforcement(e);
+            respawnedAny = true;
+          }
+        }
       }
       if (e.flashT > 0) {
         e.flashT -= dt;
         e.gun.flash.visible = e.flashT > 0;
       }
+      if (e.netFiringT > 0) {
+        e.netFiringT = Math.max(0, e.netFiringT - dt);
+      }
+    }
+    if (respawnedAny) {
+      this.syncHitboxes();
     }
     this.updateParticles(dt);
 
@@ -960,12 +1321,26 @@ export class EnemyManager {
 
   applyHit(ev: BulletHitEvent): { killed: boolean; zone: HitZone; health: number } | null {
     const isBody = ev.zone === 'head' || ev.zone === 'torso' || ev.zone === 'limb';
-    if (ev.fromPlayer) this.onPlayerGunfire(ev);
+    if (ev.fromPlayer && this.isAuthoritative) this.onPlayerGunfire(ev);
     if (!isBody || !ev.enemyId) return null;
     const e = this.enemies.find((x) => x.id === ev.enemyId);
     if (!e || !e.alive) return null;
 
     this.emitImpact(ev.point, ev.normal, ev.zone);
+
+    // On non-authoritative clients, show local impact & flinch while host resolves actual HP/death
+    if (!this.isAuthoritative) {
+      const dir = _v1.copy(ev.direction);
+      dir.y = 0;
+      if (dir.lengthSq() < 1e-6) dir.set(Math.sin(e.yaw), 0, Math.cos(e.yaw));
+      dir.normalize();
+      const c = Math.cos(-e.yaw);
+      const s = Math.sin(-e.yaw);
+      e.flinchDir.set(dir.x * c + dir.z * s, -dir.x * s + dir.z * c);
+      e.flinchT = ev.zone === 'limb' ? 0.28 : 0.38;
+      return { killed: false, zone: ev.zone as HitZone, health: e.health };
+    }
+
     e.health -= ev.damage;
     const killed = (ev.zone === 'head' && ev.damage >= 60) || e.health <= 0;
     if (killed) e.health = 0;
@@ -993,6 +1368,7 @@ export class EnemyManager {
 
   /** Optional: call when the player fires (hearing). */
   notifyGunshot(pos: THREE.Vector3, range = 40): void {
+    if (!this.isAuthoritative) return;
     for (const e of this.enemies) {
       if (!e.alive) continue;
       if (e.root.position.distanceTo(pos) < range) this.becomeAware(e, pos, false);
@@ -1038,7 +1414,14 @@ export class EnemyManager {
   // Building the humanoid
   // -------------------------------------------------------------------------
   private buildEnemy(index: number): Enemy {
-    const pal = PALETTES[index % PALETTES.length];
+    const archetype = ARCHETYPE_CYCLE[index % ARCHETYPE_CYCLE.length];
+    const spec = ARCHETYPE_SPECS[archetype];
+    const pal =
+      archetype === 'breacher'
+        ? BREACHER_PALETTE
+        : archetype === 'marksman'
+          ? MARKSMAN_PALETTE
+          : PALETTES[index % PALETTES.length];
     const tex = this.textures;
     const mats: THREE.Material[] = [];
     const mk = (
@@ -1382,6 +1765,24 @@ export class EnemyManager {
     micArm.rotation.z = -0.45;
     part(head, geo.sphere(0.009, 6, 6), mRubber, -0.046, -0.052, 0.082);
 
+    // Archetype-specific subtle tactical silhouette accents
+    if (archetype === 'breacher') {
+      // Heavy ballistic face visor shield + reinforced throat guard + armored shoulder pauldrons
+      part(head, geo.goggleArc('breachVisorFrame', 0.114, 0.078, 2.05), mPlate, 0, -0.004, 0.012);
+      part(head, geo.goggleArc('breachVisorLens', 0.117, 0.062, 1.88), mLens, 0, -0.004, 0.015);
+      part(chest, geo.box(0.19, 0.075, 0.055), mPlate, 0, 0.465, 0.118).rotation.x = -0.22; // throat guard
+      for (const sx of [-1, 1]) {
+        const pauldron = part(chest, geo.box(0.068, 0.145, 0.14), mPlate, sx * 0.235, 0.42, 0);
+        pauldron.rotation.z = -sx * 0.18;
+      }
+    } else if (archetype === 'marksman') {
+      // Olive/tan overwatch scrim hood drape + shoulder mantle
+      const hoodCrown = part(head, geo.fastHelmet('marksmanHood', 0.115), mUniform, 0, 0.028, -0.01);
+      hoodCrown.scale.set(1.04, 1.03, 1.06);
+      part(chest, geo.box(0.36, 0.055, 0.24), mUniform, 0, 0.495, -0.035).rotation.x = 0.08;
+      part(chest, geo.box(0.29, 0.21, 0.035), mUniform, 0, 0.37, -0.175).rotation.x = 0.12;
+    }
+
     // --- arms (rounded deltoids, tapered sleeves, elbow pads, gloved hands) ---
     const makeArm = (side: number) => {
       const sh = grp(chest, side * 0.21, 0.44, 0);
@@ -1539,10 +1940,10 @@ export class EnemyManager {
     const legL = makeLeg(-1);
     const legR = makeLeg(1);
 
-    // --- weapon (compact M4/MK18, compact AK-105, or tactical pistol) ---
-    const pistol = index % 3 === 2;
-    const akVariant = !pistol && index % 2 === 1;
-    const gun = this.buildGun(chest, pistol, akVariant, mMetal, mPoly, mPlate);
+    // --- weapon (compact M4/MK18, compact AK-105, marksman DMR, or tactical pistol) ---
+    const pistol = archetype === 'rifleman' && index % 6 === 5;
+    const akVariant = archetype === 'rifleman' && !pistol && index % 2 === 1;
+    const gun = this.buildGun(chest, pistol, akVariant, archetype === 'marksman', mMetal, mPoly, mPlate);
 
     // --- hitboxes (invisible, kept parented to animated joints) ---
     const hitboxes: THREE.Mesh[] = [];
@@ -1608,6 +2009,7 @@ export class EnemyManager {
     return {
       id: `enemy-${index}`,
       index,
+      archetype,
       palette: pal,
       root,
       pelvis,
@@ -1633,7 +2035,8 @@ export class EnemyManager {
       patrolIndex: 0,
       zone: '',
       alive: true,
-      health: HEALTH_MAX,
+      health: spec.maxHp,
+      maxHealth: spec.maxHp,
       mode: 'patrol',
       yaw: 0,
       vel: new THREE.Vector3(),
@@ -1666,7 +2069,13 @@ export class EnemyManager {
       lastPos: new THREE.Vector3(),
       shoutCd: 0,
       flashT: 0,
+      netFiringT: 0,
+      respawnTimer: -1,
       scanPhase: Math.random() * 6,
+      netTargetPos: new THREE.Vector3(),
+      netTargetYaw: 0,
+      netInitialized: false,
+      netAlerted: false,
       cover: null,
       coverPoint: new THREE.Vector3(),
       coverPhase: 'move',
@@ -1690,6 +2099,7 @@ export class EnemyManager {
     parent: THREE.Object3D,
     pistol: boolean,
     akVariant: boolean,
+    marksmanDmr: boolean,
     mMetal: THREE.Material,
     mPoly: THREE.Material,
     mAccent: THREE.Material
@@ -1710,17 +2120,22 @@ export class EnemyManager {
     const gripL = new THREE.Vector3();
 
     if (!pistol && !akVariant) {
-      // Compact M4 / MK18 carbine silhouette
+      // Compact M4 / MK18 carbine or long-barrel Marksman DMR silhouette
       add(geo.box(0.044, 0.056, 0.24), mMetal, 0, 0.008, 0.06); // upper receiver
       add(geo.box(0.042, 0.046, 0.16), mMetal, 0, -0.022, 0.05); // lower receiver + magwell
-      add(geo.box(0.036, 0.014, 0.44), mMetal, 0, 0.041, 0.16); // full-length top Picatinny rail
+      add(geo.box(0.036, 0.014, marksmanDmr ? 0.56 : 0.44), mMetal, 0, 0.041, marksmanDmr ? 0.22 : 0.16); // top Picatinny rail
       // Slotted M-LOK handguard + angled foregrip + side PEQ-15 laser box
-      add(geo.box(0.048, 0.052, 0.23), mPoly, 0, 0.006, 0.295);
+      add(geo.box(0.048, 0.052, marksmanDmr ? 0.34 : 0.23), mPoly, 0, 0.006, marksmanDmr ? 0.35 : 0.295);
       add(geo.box(0.032, 0.038, 0.075), mAccent, 0, -0.03, 0.275, 0.28); // angled foregrip
       add(geo.box(0.026, 0.026, 0.08), mAccent, -0.032, 0.022, 0.34); // PEQ box
-      // Free-float barrel + gas block + flash hider/suppressor
-      add(geo.cyl(0.009, 0.01, 0.17, 10), mMetal, 0, 0.01, 0.485).rotation.x = Math.PI / 2;
-      add(geo.cyl(0.015, 0.015, 0.075, 10), mMetal, 0, 0.01, 0.595).rotation.x = Math.PI / 2;
+      // Free-float barrel + flash hider / long DMR suppressor
+      if (marksmanDmr) {
+        add(geo.cyl(0.0095, 0.011, 0.34, 10), mMetal, 0, 0.01, 0.64).rotation.x = Math.PI / 2;
+        add(geo.cyl(0.016, 0.016, 0.14, 10), mAccent, 0, 0.01, 0.85).rotation.x = Math.PI / 2;
+      } else {
+        add(geo.cyl(0.009, 0.01, 0.17, 10), mMetal, 0, 0.01, 0.485).rotation.x = Math.PI / 2;
+        add(geo.cyl(0.015, 0.015, 0.075, 10), mMetal, 0, 0.01, 0.595).rotation.x = Math.PI / 2;
+      }
       // Buffer tube + collapsible crane stock + rubber buttpad
       add(geo.cyl(0.015, 0.015, 0.16, 10), mMetal, 0, 0.01, -0.14).rotation.x = Math.PI / 2;
       add(geo.box(0.044, 0.088, 0.14), mPoly, 0, -0.014, -0.185);
@@ -1728,16 +2143,26 @@ export class EnemyManager {
       // Ergonomic pistol grip + trigger guard
       add(geo.box(0.032, 0.098, 0.046), mPoly, 0, -0.076, -0.022, -0.34);
       add(geo.box(0.016, 0.01, 0.055), mMetal, 0, -0.055, 0.025);
-      // Curved 30-round STANAG magazine (two-segment curve)
-      add(geo.box(0.032, 0.085, 0.058), mMetal, 0, -0.08, 0.102, 0.08);
-      add(geo.box(0.031, 0.085, 0.056), mMetal, 0, -0.148, 0.122, 0.3);
-      // Holographic red-dot optic + flip-up front/rear sights
-      add(geo.box(0.038, 0.044, 0.078), mPoly, 0, 0.068, 0.065);
-      add(geo.box(0.028, 0.026, 0.02), mAccent, 0, 0.066, 0.065);
-      add(geo.box(0.018, 0.026, 0.022), mMetal, 0, 0.058, 0.385); // front sight
-      muzzleZ = 0.64;
+      // Magazine (20-round straight DMR mag or curved 30-round STANAG)
+      if (marksmanDmr) {
+        add(geo.box(0.034, 0.11, 0.068), mMetal, 0, -0.085, 0.1, 0.04);
+      } else {
+        add(geo.box(0.032, 0.085, 0.058), mMetal, 0, -0.08, 0.102, 0.08);
+        add(geo.box(0.031, 0.085, 0.056), mMetal, 0, -0.148, 0.122, 0.3);
+      }
+      // Optic: magnified LPVO tube for marksman, holographic red-dot for carbine
+      if (marksmanDmr) {
+        add(geo.cyl(0.019, 0.019, 0.24, 12), mMetal, 0, 0.074, 0.08).rotation.x = Math.PI / 2;
+        add(geo.cyl(0.024, 0.021, 0.065, 12), mMetal, 0, 0.074, 0.205).rotation.x = Math.PI / 2;
+        add(geo.box(0.024, 0.028, 0.11), mPoly, 0, 0.054, 0.075);
+      } else {
+        add(geo.box(0.038, 0.044, 0.078), mPoly, 0, 0.068, 0.065);
+        add(geo.box(0.028, 0.026, 0.02), mAccent, 0, 0.066, 0.065);
+        add(geo.box(0.018, 0.026, 0.022), mMetal, 0, 0.058, 0.385); // front sight
+      }
+      muzzleZ = marksmanDmr ? 0.93 : 0.64;
       gripR.set(0, -0.078, -0.025);
-      gripL.set(-0.01, -0.03, 0.255);
+      gripL.set(-0.01, -0.03, marksmanDmr ? 0.29 : 0.255);
     } else if (!pistol && akVariant) {
       // Compact AK-105 tactical carbine silhouette
       add(geo.box(0.042, 0.062, 0.25), mMetal, 0, 0.002, 0.065); // stamped steel receiver
@@ -1815,8 +2240,92 @@ export class EnemyManager {
   private placeAtProvisionalSpawns(): void {
     const c = EnemyManager.SPAWN_CANDIDATES;
     this.enemies.forEach((e, i) => {
-      this.placeEnemy(e, new THREE.Vector3(c[i][0], 0, c[i][1]));
+      const pt = c[i % c.length];
+      this.placeEnemy(e, new THREE.Vector3(pt[0], 0, pt[1]));
     });
+  }
+
+  /**
+   * Pick an unoccupied spawn point preferably >12m from the player and place `e` there.
+   */
+  private spawnReinforcement(e: Enemy): void {
+    const player = this.lastPlayerPos;
+    const customSpawns = this.getCustomSpawns();
+
+    interface Candidate {
+      pos: THREE.Vector3;
+      spec?: EnemySpawnSpec;
+      distToPlayer: number;
+      occupied: boolean;
+    }
+
+    const candidates: Candidate[] = [];
+    const isOccupied = (px: number, pz: number): boolean => {
+      for (const o of this.enemies) {
+        if (o === e || !o.alive) continue;
+        const dx = o.root.position.x - px;
+        const dz = o.root.position.z - pz;
+        if (dx * dx + dz * dz < 3.5 * 3.5) return true;
+      }
+      return false;
+    };
+
+    if (customSpawns && customSpawns.length > 0) {
+      for (const spec of customSpawns) {
+        const [sx, sy, sz] = spec.position;
+        const free = this.findFree(sx, sz, ENEMY_RADIUS + 0.05);
+        const pos = free ? new THREE.Vector3(free.x, sy, free.z) : new THREE.Vector3(sx, sy, sz);
+        candidates.push({
+          pos,
+          spec,
+          distToPlayer: Math.hypot(pos.x - player.x, pos.z - player.z),
+          occupied: isOccupied(pos.x, pos.z),
+        });
+      }
+    } else if (this.spawnPoints.length > 0) {
+      for (const sp of this.spawnPoints) {
+        candidates.push({
+          pos: sp.clone(),
+          distToPlayer: Math.hypot(sp.x - player.x, sp.z - player.z),
+          occupied: isOccupied(sp.x, sp.z),
+        });
+      }
+    } else {
+      for (const [cx, cz] of EnemyManager.SPAWN_CANDIDATES) {
+        const free = this.findFree(cx, cz, ENEMY_RADIUS + 0.05) ?? new THREE.Vector3(cx, 0, cz);
+        candidates.push({
+          pos: free,
+          distToPlayer: Math.hypot(free.x - player.x, free.z - player.z),
+          occupied: isOccupied(free.x, free.z),
+        });
+      }
+    }
+
+    // Tier 1: unoccupied AND > 12m from player
+    let pool = candidates.filter((c) => !c.occupied && c.distToPlayer > REINFORCEMENT_MIN_PLAYER_DIST);
+    // Tier 2: any unoccupied, sorted farthest from player
+    if (pool.length === 0) {
+      pool = candidates
+        .filter((c) => !c.occupied)
+        .sort((a, b) => b.distToPlayer - a.distToPlayer)
+        .slice(0, 3);
+    }
+    // Tier 3: farthest candidate overall
+    if (pool.length === 0 && candidates.length > 0) {
+      pool = [...candidates].sort((a, b) => b.distToPlayer - a.distToPlayer).slice(0, 2);
+    }
+
+    const picked = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : null;
+    if (picked) {
+      if (picked.spec) {
+        e.zone = picked.spec.zone;
+        e.patrolRoute = picked.spec.patrol.map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
+        e.patrolIndex = 0;
+      }
+      this.placeEnemy(e, picked.pos);
+    } else {
+      this.placeEnemy(e, e.home.clone());
+    }
   }
 
   private computeSpawns(): void {
@@ -1895,8 +2404,10 @@ export class EnemyManager {
   }
 
   private restoreEnemy(e: Enemy): void {
+    const spec = ARCHETYPE_SPECS[e.archetype];
     e.alive = true;
-    e.health = HEALTH_MAX;
+    e.maxHealth = spec.maxHp;
+    e.health = spec.maxHp;
     e.mode = 'patrol';
     e.vel.set(0, 0, 0);
     e.knock.set(0, 0, 0);
@@ -1917,6 +2428,11 @@ export class EnemyManager {
     e.idleT = rand(0.5, 3);
     e.stuckT = 0;
     e.repathT = 0;
+    e.flashT = 0;
+    e.netFiringT = 0;
+    e.respawnTimer = -1;
+    e.netInitialized = false;
+    e.netAlerted = false;
     e.cover = null;
     e.flankTarget = null;
     e.deadT = 0;
@@ -2079,6 +2595,7 @@ export class EnemyManager {
     meshes: THREE.Object3D[],
     fire: (o: THREE.Vector3, d: THREE.Vector3) => void
   ): void {
+    const spec = ARCHETYPE_SPECS[e.archetype];
     const p = e.root.position;
     e.shoutCd = Math.max(0, e.shoutCd - dt);
     e.coverCd = Math.max(0, e.coverCd - dt);
@@ -2095,12 +2612,12 @@ export class EnemyManager {
     if (e.losTimer <= 0) {
       e.losTimer = 0.12 + Math.random() * 0.06;
       let see = false;
-      if (dist < MAX_SIGHT) {
+      if (dist < Math.max(MAX_SIGHT, spec.sightRange)) {
         const fx = Math.sin(e.yaw);
         const fz = Math.cos(e.yaw);
         const dot = fx * toPlayer.x + fz * toPlayer.z;
         const inFov = e.mode === 'patrol' ? dot > 0.3 || dist < 4 : dot > -0.3 || e.mode === 'engage' || e.mode === 'cover';
-        if (inFov) see = this.hasLineOfSight(e, player, meshes);
+        if (inFov && dist < spec.sightRange) see = this.hasLineOfSight(e, player, meshes);
       }
       if (see && !e.hasLOS && e.mode !== 'engage' && !(e.mode === 'cover')) {
         this.beginEngage(e, player);
@@ -2140,8 +2657,8 @@ export class EnemyManager {
         const to = _v2.set(e.lastKnown.x - p.x, 0, e.lastKnown.z - p.z);
         const d = to.length();
         if (d > 1.8) {
-          this.moveTo(e, e.lastKnown, 2.6, dt, 1.5);
-          moveSpeed = 2.6;
+          this.moveTo(e, e.lastKnown, spec.alertSpeed, dt, 1.5);
+          moveSpeed = spec.alertSpeed;
           faceYaw = Math.atan2(e.vel.x, e.vel.z);
         } else {
           e.vel.multiplyScalar(0.85);
@@ -2268,9 +2785,10 @@ export class EnemyManager {
   }
 
   private beginEngage(e: Enemy, player: THREE.Vector3): void {
+    const spec = ARCHETYPE_SPECS[e.archetype];
     const wasUnaware = e.mode === 'patrol' || e.mode === 'alert' || e.mode === 'flank';
     e.mode = 'engage';
-    e.reactionT = wasUnaware ? rand(0.35, 0.7) : rand(0.2, 0.4);
+    e.reactionT = wasUnaware ? rand(spec.reactionMin, spec.reactionMax) : rand(0.18, 0.38);
     e.burstLeft = 0;
     e.burstPause = rand(0.2, 0.5);
     e.burstsDone = 0;
@@ -2308,6 +2826,7 @@ export class EnemyManager {
     toPlayer: THREE.Vector3,
     fire: (o: THREE.Vector3, d: THREE.Vector3) => void
   ): number {
+    const spec = ARCHETYPE_SPECS[e.archetype];
     const p = e.root.position;
     if (e.reactionT > 0) e.reactionT -= dt;
 
@@ -2324,7 +2843,7 @@ export class EnemyManager {
     else e.timeOnTarget = Math.max(0, e.timeOnTarget - dt * 1.5);
 
     // shooting
-    this.tryShoot(e, dt, player, dist, fire, 1);
+    this.tryShoot(e, dt, player, dist, fire, spec.spreadMul);
 
     // cover decision after a couple of bursts or when hurt
     if (e.coverCd <= 0 && (e.burstsDone >= 2 + Math.floor(Math.random() * 2) || (e.suppressT > 0 && e.coverCd <= 0))) {
@@ -2333,7 +2852,7 @@ export class EnemyManager {
       e.coverCd = 3;
     }
 
-    // movement: strafe + range keeping
+    // movement: strafe + archetype range keeping
     e.strafeT -= dt;
     if (e.strafeT <= 0) {
       e.strafeDir *= Math.random() < 0.75 ? -1 : 1;
@@ -2341,12 +2860,12 @@ export class EnemyManager {
     }
     const side = _v2.set(toPlayer.z * e.strafeDir, 0, -toPlayer.x * e.strafeDir);
     const desired = _v3.copy(side);
-    if (dist > 22) desired.addScaledVector(toPlayer, 0.9);
-    else if (dist < 6) desired.addScaledVector(toPlayer, -0.9);
+    if (dist > spec.idealMaxDist) desired.addScaledVector(toPlayer, 0.95);
+    else if (dist < spec.idealMinDist) desired.addScaledVector(toPlayer, -0.9);
     else if (!e.hasLOS) desired.addScaledVector(toPlayer, 0.6);
     desired.y = 0;
     desired.normalize();
-    const sp = e.reactionT > 0 ? 0.0 : 1.7;
+    const sp = e.reactionT > 0 ? 0.0 : spec.engageSpeed;
     if (sp > 0) {
       const head = this.steer(e, desired, _v4);
       const heading = e.repathT > 0 ? e.repathDir : head;
@@ -2368,19 +2887,23 @@ export class EnemyManager {
     fire: (o: THREE.Vector3, d: THREE.Vector3) => void,
     accMul: number
   ): void {
+    const spec = ARCHETYPE_SPECS[e.archetype];
     if (e.reactionT > 0 || !e.hasLOS || e.flinchT > 0.2) return;
     if (e.aimBlend < 0.8) return;
     e.shotTimer -= dt;
     if (e.burstLeft <= 0) {
       e.burstPause -= dt;
       if (e.burstPause <= 0) {
-        e.burstLeft = e.gun.pistol ? 1 + Math.floor(Math.random() * 3) : 3 + Math.floor(Math.random() * 3);
-        e.burstPause = rand(0.8, 1.8);
+        const span = Math.max(1, spec.burstMax - spec.burstMin + 1);
+        e.burstLeft = e.gun.pistol
+          ? 1 + Math.floor(Math.random() * 3)
+          : spec.burstMin + Math.floor(Math.random() * span);
+        e.burstPause = rand(spec.burstPauseMin, spec.burstPauseMax);
       }
       return;
     }
     if (e.shotTimer > 0) return;
-    e.shotTimer = e.gun.pistol ? 0.24 : 0.1;
+    e.shotTimer = e.gun.pistol ? 0.24 : spec.shotInterval;
     e.burstLeft--;
     if (e.burstLeft <= 0) e.burstsDone++;
 
@@ -2404,6 +2927,7 @@ export class EnemyManager {
     fire(origin, dir);
     this.shotsThisFrame++;
     e.flashT = 0.05;
+    e.netFiringT = 0.16;
     e.gun.flash.visible = true;
     e.gun.flash.rotation.z = Math.random() * Math.PI;
     const s = rand(0.8, 1.4);
@@ -2727,7 +3251,13 @@ export class EnemyManager {
 
     // Pelvis rotation resets (crouch etc. captured through height)
     e.vel.set(0, 0, 0);
+    e.netFiringT = 0;
+    if (this.isAuthoritative) {
+      e.respawnTimer = rand(REINFORCEMENT_DELAY_MIN, REINFORCEMENT_DELAY_MAX);
+    }
     this.syncHitboxes();
+
+    if (!this.isAuthoritative) return;
 
     // team reaction
     for (const o of this.enemies) {
