@@ -68,3 +68,11 @@ The generated debug APK is written to `android/app/build/outputs/apk/debug/app-d
 adb install -r dreadcam-debug.apk
 ```
 
+## License
+
+Copyright 2026 Aeorsyn.
+
+Licensed under the **Apache License, Version 2.0** (the "License"); you may not use this project except in compliance with the License. You may obtain a copy of the License in the [LICENSE](./LICENSE) file or at http://www.apache.org/licenses/LICENSE-2.0.
+
+- **Permitted:** You are free to build, use, modify, and distribute this software (including commercially) with attribution and a copy of the license.
+- **Trademarks:** This license does not grant permission to use the **DREADCAM** or **Aeorsyn** trade names, trademarks, or branding except as required to describe the origin of the work.
