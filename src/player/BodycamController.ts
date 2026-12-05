@@ -88,6 +88,27 @@ export class BodycamController {
   private smoothTurnVelX = 0;
   private smoothTurnVelY = 0;
 
+  // Extra organic motion springs (footstep impact, accel lean, head lag, settle, tremor)
+  private stepDip = 0;
+  private stepDipVel = 0;
+  private accelPitch = 0;
+  private accelPitchVel = 0;
+  private accelRoll = 0;
+  private accelRollVel = 0;
+  private headLagYaw = 0;
+  private headLagYawVel = 0;
+  private settleY = 0;
+  private settleYVel = 0;
+  private prevSpeedVec = new THREE.Vector2();
+  private prevMoving = false;
+  private tremorT = 0;
+  private breathHold = 0;
+  private extraX = 0;
+  private extraY = 0;
+  private extraPitch = 0;
+  private extraYaw = 0;
+  private extraRoll = 0;
+
   // Input state
   private readonly keys = new Set<string>();
   private crouchToggled = false;
@@ -222,6 +243,13 @@ export class BodycamController {
     this.exertion = 0;
     this.smoothTurnVelX = 0;
     this.smoothTurnVelY = 0;
+    this.stepDip = this.stepDipVel = 0;
+    this.accelPitch = this.accelPitchVel = this.accelRoll = this.accelRollVel = 0;
+    this.headLagYaw = this.headLagYawVel = this.settleY = this.settleYVel = 0;
+    this.prevSpeedVec.set(0, 0);
+    this.prevMoving = false;
+    this.breathHold = 0;
+    this.extraX = this.extraY = this.extraPitch = this.extraYaw = this.extraRoll = 0;
 
     this.syncCameraTransform(0, 0, 0, 0, 0, 0);
   }
@@ -598,7 +626,7 @@ export class BodycamController {
       shakeScale;
 
     // Breathing chest rise/fall & subtle micro-sway
-    const breathAmp = (1 + this.exertion * 1.45) * Math.max(0.25, shakeScale);
+    const breathAmp = (1 + this.exertion * 1.45) * Math.max(0.25, shakeScale) * (1 - this.breathHold * 0.7);
     const breathY = Math.sin(this.breathPhase) * 0.0045 * breathAmp;
     const breathX = Math.sin(this.breathPhase * 0.5) * 0.0025 * breathAmp;
     const breathPitch = Math.cos(this.breathPhase) * 0.0028 * breathAmp;
@@ -610,6 +638,66 @@ export class BodycamController {
     const bobX = (Math.sin(p) * stepAmpX + breathX) * adsBobDamp;
     const bobPitch = (stepPitch + breathPitch) * adsBobDamp;
     const bobRoll = (stepRoll + breathRoll) * adsBobDamp;
+
+    // Extra organic motion layers
+    const spr = (x: number, v: number, target: number, k: number, c: number): [number, number] => {
+      const nv = v + (k * (target - x) - c * v) * dt;
+      return [x + nv * dt, nv];
+    };
+    const fwdSpeed = this.velocity.x * this.tempForward.x + this.velocity.z * this.tempForward.z;
+    const sideSpeed = this.velocity.x * this.tempRight.x + this.velocity.z * this.tempRight.z;
+    const accX = (this.velocity.x - this.prevSpeedVec.x) / dt;
+    const accZ = (this.velocity.z - this.prevSpeedVec.y) / dt;
+    this.prevSpeedVec.set(this.velocity.x, this.velocity.z);
+    const accFwd = THREE.MathUtils.clamp(accX * this.tempForward.x + accZ * this.tempForward.z, -25, 25);
+    const accSide = THREE.MathUtils.clamp(accX * this.tempRight.x + accZ * this.tempRight.z, -25, 25);
+
+    // Footstep impact impulse (small camera dip on heel strike)
+    if (footstepTriggered) {
+      this.stepDipVel -= (0.22 + this.sprintIntensity * 0.35) * Math.min(1.4, this.moveIntensity) * (isCrouching ? 0.6 : 1);
+    }
+    [this.stepDip, this.stepDipVel] = spr(this.stepDip, this.stepDipVel, 0, 420, 26);
+
+    // Stop settle: small downward bump when movement ceases
+    if (this.prevMoving && !isMoving) {
+      this.settleYVel -= 0.18 + this.sprintIntensity * 0.25;
+      this.accelPitchVel += 0.25 + this.sprintIntensity * 0.3;
+    }
+    this.prevMoving = isMoving;
+    [this.settleY, this.settleYVel] = spr(this.settleY, this.settleYVel, 0, 180, 11);
+
+    // Acceleration/decel body lean (pitch forward on accel, roll on strafe accel), underdamped
+    [this.accelPitch, this.accelPitchVel] = spr(
+      this.accelPitch, this.accelPitchVel, -accFwd * 0.0016 + fwdSpeed * 0.0025 * (isSprinting ? 1.6 : 0.6), 60, 7.5);
+    [this.accelRoll, this.accelRollVel] = spr(
+      this.accelRoll, this.accelRollVel, -accSide * 0.0012 - sideSpeed * 0.004, 60, 8);
+
+    // Head lag behind turning
+    [this.headLagYaw, this.headLagYawVel] = spr(
+      this.headLagYaw, this.headLagYawVel, THREE.MathUtils.clamp(this.smoothTurnVelX * 0.018, -0.07, 0.07), 90, 10);
+    const turnRoll = THREE.MathUtils.clamp(-this.smoothTurnVelX * 0.012, -0.05, 0.05);
+
+    // Held breath during ADS, deeper breathing afterwards
+    this.breathHold += ((adsBlend > 0.6 && opticType !== 'iron' ? 1 : adsBlend > 0.6 ? 0.8 : 0) - this.breathHold) * (1 - Math.exp(-2.5 * dt));
+    const breathDampen = 1 - this.breathHold * 0.7;
+
+    // Micro-jitter / hand tremor scaled by fatigue, suppressed in ADS
+    this.tremorT += dt;
+    const tt = this.tremorT;
+    const tremAmp = (0.00025 + this.exertion * 0.0016) * (1 - adsBlend * 0.85) * Math.max(0.2, shakeScale) * breathDampen;
+    const trP = (Math.sin(tt * 17.3) + Math.sin(tt * 29.1 + 1.3) * 0.6) * tremAmp;
+    const trY = (Math.sin(tt * 13.7 + 2.1) + Math.sin(tt * 23.9) * 0.6) * tremAmp;
+    const trR = Math.sin(tt * 11.1 + 0.4) * tremAmp * 0.8;
+
+    const moveGate = (1 - adsBlend * 0.6) * shakeScale;
+    // Figure-8 lateral sway with stride + sprint roll
+    const fig8 = Math.sin(2 * p + 0.6) * 0.004 * this.moveIntensity * moveGate * (isCrouching ? 0.7 : 1);
+
+    this.extraY = (this.stepDip * 0.02 + this.settleY * 0.05) * moveGate;
+    this.extraX = fig8;
+    this.extraPitch = (this.accelPitch + this.stepDip * 0.18) * moveGate + trP;
+    this.extraYaw = this.headLagYaw * moveGate + trY;
+    this.extraRoll = (this.accelRoll + turnRoll * (1 - adsBlend * 0.7)) * moveGate + trR;
 
     // 9. Apply final transform to chest-mounted camera
     this.syncCameraTransform(
@@ -658,18 +746,18 @@ export class BodycamController {
   ): void {
     const rightX = Math.cos(this.bodyYaw);
     const rightZ = -Math.sin(this.bodyYaw);
-    const lateralTotal = CHEST_MOUNT_RIGHT_OFFSET + leanOffset + bobX;
+    const lateralTotal = CHEST_MOUNT_RIGHT_OFFSET + leanOffset + bobX + this.extraX;
 
     this.camera.position.set(
       this.position.x + rightX * lateralTotal,
-      this.position.y + this.currentHeight + bobY,
+      this.position.y + this.currentHeight + bobY + this.extraY,
       this.position.z + rightZ * lateralTotal
     );
 
     this.camera.rotation.set(
-      THREE.MathUtils.clamp(this.bodyPitch + this.recoilPitch + bobPitch, -MAX_PITCH, MAX_PITCH),
-      this.bodyYaw + this.recoilYaw,
-      leanRoll + this.recoilRoll + bobRoll,
+      THREE.MathUtils.clamp(this.bodyPitch + this.recoilPitch + bobPitch + this.extraPitch, -MAX_PITCH, MAX_PITCH),
+      this.bodyYaw + this.recoilYaw + this.extraYaw,
+      leanRoll + this.recoilRoll + bobRoll + this.extraRoll,
       'YXZ'
     );
   }

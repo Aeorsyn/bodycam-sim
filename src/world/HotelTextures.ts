@@ -1,4 +1,12 @@
 import * as THREE from 'three';
+import {
+  acquireMaterialDetail,
+  applyMaterialDetail,
+  createSmudgeRoughnessCanvas,
+  paintSurfaceWear,
+  releaseMaterialDetail,
+  type WearKind,
+} from './MaterialDetail';
 
 export interface HotelMaterialLibrary {
   wetAsphalt: THREE.MeshStandardMaterial;
@@ -186,6 +194,7 @@ function addSpeckleGrit(
 }
 
 export function createHotelMaterialLibrary(): HotelMaterialLibrary {
+  acquireMaterialDetail();
   const textures: THREE.Texture[] = [];
   const materials: THREE.Material[] = [];
 
@@ -1549,6 +1558,7 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
     carPaintSilver,
     glassTinted,
     dispose(): void {
+      releaseMaterialDetail();
       for (const tex of textures) {
         tex.dispose();
       }
@@ -1559,6 +1569,52 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       materials.length = 0;
     },
   };
+
+  // Extra per-pixel detail: wear painted on canvases + shader detail layer.
+  const specs: Array<[keyof HotelMaterialLibrary, WearKind, number, number, number]> = [
+    ['wetAsphalt', 'asphalt', 7, 0.7, 0.35],
+    ['sidewalkConcrete', 'concrete', 6, 0.6, 0.35],
+    ['hotelStucco', 'concrete', 6, 0.6, 0.3],
+    ['lobbyMarble', 'stone', 8, 0.3, 0.1],
+    ['hallwayCarpet', 'fabric', 12, 0.7, 0.3],
+    ['hotelWall', 'paint', 6, 0.35, 0.3],
+    ['woodPanel', 'wood', 7, 0.5, 0.25],
+    ['darkMetal', 'metal', 9, 0.4, 0.3],
+    ['brassTrim', 'metal', 9, 0.4, 0.2],
+    ['bedFabric', 'fabric', 12, 0.6, 0.15],
+    ['bathTile', 'tile', 8, 0.35, 0.25],
+    ['steelTarget', 'metal', 9, 0.4, 0.2],
+    ['ceilingPlaster', 'paint', 6, 0.4, 0.2],
+    ['sofaFabric', 'fabric', 12, 0.6, 0.2],
+    ['foliage', 'organic', 8, 0.4, 0.1],
+  ];
+  specs.forEach(([key, kind, scale, nStr, grime], idx) => {
+    const mat = library[key] as THREE.MeshStandardMaterial;
+    const map = mat.map;
+    const rmap = mat.roughnessMap;
+    paintSurfaceWear(
+      map ? (map.image as HTMLCanvasElement) : null,
+      rmap ? (rmap.image as HTMLCanvasElement) : null,
+      kind,
+      301 + idx
+    );
+    if (map) map.needsUpdate = true;
+    if (rmap) rmap.needsUpdate = true;
+    applyMaterialDetail(mat, { detailScale: scale, normalStrength: nStr, grime });
+  });
+
+  // Plain-colour glossy materials: add smudge/fingerprint/scratch roughness maps.
+  const glossy: Array<[THREE.MeshStandardMaterial, WearKind, number]> = [
+    [library.carPaintDark, 'paint', 401],
+    [library.carPaintSilver, 'paint', 402],
+    [library.glassTinted, 'glass', 403],
+  ];
+  for (const [mat, kind, seed] of glossy) {
+    const tex = toTexture(createSmudgeRoughnessCanvas(512, seed, kind), false);
+    mat.roughnessMap = tex;
+    mat.roughness = Math.min(1.4, mat.roughness / 0.7);
+    applyMaterialDetail(mat, { detailScale: 10, normalStrength: 0.2, macroStrength: 0.1, grime: 0.1, edgeWear: 0.05, roughnessVariation: 0.08 });
+  }
 
   return library;
 }

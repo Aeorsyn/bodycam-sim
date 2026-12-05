@@ -179,6 +179,14 @@ export class WeaponRig {
   private smoothFreePitch = 0;
   private swayLagX = 0;
   private swayLagY = 0;
+  private stepBump = 0;
+  private stepBumpVel = 0;
+  private speedLag = 0;
+  private speedLagVel = 0;
+  private prevSpeed = 0;
+  private climb = 0;
+  private reboundPitch = 0;
+  private reboundVel = 0;
 
   private recoilZ = 0;
   private recoilZVel = 0;
@@ -468,6 +476,7 @@ export class WeaponRig {
 
     this.recoilZ = 0;
     this.recoilZVel = 0;
+    this.stepBump = this.stepBumpVel = this.speedLag = this.speedLagVel = this.climb = this.reboundPitch = this.reboundVel = 0;
     this.recoilPitch = 0;
     this.recoilPitchVel = 0;
     this.recoilRoll = 0;
@@ -970,6 +979,25 @@ export class WeaponRig {
     this.recoilRollVel += (-150 * this.recoilRoll - 18 * this.recoilRollVel) * dt;
     this.recoilRoll += this.recoilRollVel * dt;
 
+    // Multi-stage recoil: sharp kick (above), delayed rebound overshoot, and slow muzzle climb recovery
+    if (this.slideKick >= 0.999) {
+      this.climb = Math.min(0.14, this.climb + 0.028);
+      this.reboundVel -= 1.6;
+    }
+    this.climb *= Math.exp(-4.2 * dt);
+    this.reboundVel += (-60 * this.reboundPitch - 5.5 * this.reboundVel) * dt;
+    this.reboundPitch += this.reboundVel * dt;
+
+    // Footstep impact bump and speed-change inertia (weapon lags body accel/decel)
+    if (movement.footstepTriggered) this.stepBumpVel -= 0.35 * (movement.isSprinting ? 1.6 : 1);
+    this.stepBumpVel += (-320 * this.stepBump - 20 * this.stepBumpVel) * dt;
+    this.stepBump += this.stepBumpVel * dt;
+    const accel = (movement.speed - this.prevSpeed) / Math.max(dt, 0.0001);
+    this.prevSpeed = movement.speed;
+    const accTarget = THREE.MathUtils.clamp(-accel * 0.0018, -0.03, 0.03);
+    this.speedLagVel += (70 * (accTarget - this.speedLag) - 9 * this.speedLagVel) * dt;
+    this.speedLag += this.speedLagVel * dt;
+
     // Slide / bolt snap back
     this.slideKick = Math.max(0, this.slideKick - dt * 15);
 
@@ -1120,6 +1148,27 @@ export class WeaponRig {
         }
       }
     }
+
+    // Reload hand-like motion: support-hand dip to mag well, rock while seating, and charging shove
+    if (this.isReloading) {
+      const t = this.reloadTimer;
+      const seat = Math.exp(-Math.pow((t - (this.reloadIsEmpty ? 1.1 : 0.92)) / 0.07, 2));
+      posY -= seat * 0.012;
+      rotX -= seat * 0.06;
+      posZ += seat * 0.01;
+      rotZ += Math.sin(t * 9) * 0.012 * (1 - this.adsBlend);
+      posX -= chargingPull * 0.012;
+      rotY -= chargingPull * 0.05;
+    }
+
+    // Inertia layers (reduced under ADS), sprint-bob, strafe-ish sway, idle breathing
+    const inertiaK = 1 - this.adsBlend * 0.75;
+    posY += (this.stepBump * 0.03 + this.speedLag * 0.5) * inertiaK;
+    posZ += this.speedLag * 1.2 * inertiaK;
+    rotX += (this.stepBump * 0.25 + this.speedLag * 2) * inertiaK;
+    rotZ += -movement.leanAmount * 0.02 * inertiaK;
+    posX += Math.sin(movement.breathPhase * 0.5 + 1.1) * 0.002 * inertiaK * shake;
+    rotX += this.reboundPitch * 0.03 * inertiaK - this.climb * 0.6;
 
     // Apply recoil to weapon pivot
     posZ += this.recoilZ;

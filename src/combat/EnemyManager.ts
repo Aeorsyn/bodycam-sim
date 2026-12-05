@@ -220,7 +220,13 @@ interface Enemy {
   yaw: number;
   vel: THREE.Vector3;
   knock: THREE.Vector3;
-  walkPhase: number;
+  walkPhase: number; // gait cycle in [0,1)
+  svx: number; // smoothed local velocity (right)
+  svz: number; // smoothed local velocity (forward)
+  gaitW: number;
+  recoil: number;
+  prevFlash: number;
+  lookYaw: number;
   crouch: number;
   crouchTarget: number;
   aimBlend: number;
@@ -291,6 +297,53 @@ const _hintR = new THREE.Vector3(0.55, -1, -0.35);
 const _hintL = new THREE.Vector3(-0.6, -1, -0.25);
 const DOWN = new THREE.Vector3(0, -1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
+
+function smoothstep(e0: number, e1: number, v: number): number {
+  const t = clamp((v - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+/** Per-archetype gait character (multipliers). */
+const GAIT: Record<BotArchetype, { stride: number; bob: number; sway: number; lean: number }> = {
+  rifleman: { stride: 1, bob: 1, sway: 1, lean: 1 },
+  breacher: { stride: 0.92, bob: 1.35, sway: 1.25, lean: 1.5 }, // heavy, driving forward
+  marksman: { stride: 0.9, bob: 0.7, sway: 0.7, lean: 0.6 }, // measured, quiet
+};
+
+const _lq1 = new THREE.Quaternion();
+const _lq2 = new THREE.Quaternion();
+const _lT = new THREE.Vector3();
+const _lAx = new THREE.Vector3();
+const _lD = new THREE.Vector3();
+const L_FWD = new THREE.Vector3(0, 0, 1);
+const L_X = new THREE.Vector3(1, 0, 0);
+
+/** Two-bone leg IK in hip space (character faces +Z; knee bends forward). Boot stays flat. */
+function solveEnemyLeg(
+  hip: THREE.Object3D,
+  knee: THREE.Object3D,
+  ankle: THREE.Object3D,
+  tx: number,
+  ty: number,
+  tz: number,
+  toePitch: number
+): void {
+  _lT.set(tx, ty, tz);
+  const d = clamp(_lT.length(), 0.2, (L_THIGH + L_SHIN) * 0.998);
+  _lT.normalize();
+  const flex = Math.PI - Math.acos(clamp((L_THIGH * L_THIGH + L_SHIN * L_SHIN - d * d) / (2 * L_THIGH * L_SHIN), -1, 1));
+  const alpha = Math.acos(clamp((L_THIGH * L_THIGH + d * d - L_SHIN * L_SHIN) / (2 * L_THIGH * d), -1, 1));
+  _lAx.crossVectors(_lT, L_FWD);
+  if (_lAx.lengthSq() < 1e-6) _lAx.copy(L_X);
+  else _lAx.normalize();
+  _lq1.setFromAxisAngle(_lAx, alpha);
+  _lD.copy(_lT).applyQuaternion(_lq1);
+  hip.quaternion.setFromUnitVectors(DOWN, _lD);
+  knee.rotation.set(flex, 0, 0);
+  _lq2.copy(hip.quaternion).multiply(knee.quaternion).invert();
+  _lq1.setFromAxisAngle(L_X, toePitch);
+  ankle.quaternion.copy(_lq2).multiply(_lq1);
+}
 
 function clamp(v: number, a: number, b: number): number {
   return v < a ? a : v > b ? b : v;
@@ -2041,7 +2094,13 @@ export class EnemyManager {
       yaw: 0,
       vel: new THREE.Vector3(),
       knock: new THREE.Vector3(),
-      walkPhase: Math.random() * 6,
+      walkPhase: Math.random(),
+      svx: 0,
+      svz: 0,
+      gaitW: 0,
+      recoil: 0,
+      prevFlash: 0,
+      lookYaw: 0,
       crouch: 0,
       crouchTarget: 0,
       aimBlend: 0,
@@ -3137,50 +3196,112 @@ export class EnemyManager {
   // Animation (alive)
   // -------------------------------------------------------------------------
   private animateAlive(e: Enemy, dt: number, elapsed: number, player: THREE.Vector3): void {
-    const speed = Math.hypot(e.vel.x, e.vel.z);
+    const g = GAIT[e.archetype];
     const fx = Math.sin(e.yaw);
     const fz = Math.cos(e.yaw);
     const fwd = e.vel.x * fx + e.vel.z * fz;
     const rgt = e.vel.x * fz - e.vel.z * fx;
-    const moveAmt = clamp(speed / 2.4, 0, 1.3);
-    e.walkPhase += dt * speed * 4.2;
-    const ph = e.walkPhase;
+
+    // smoothed local velocity (x right, z forward) drives the whole gait
+    const vk = 1 - Math.exp(-10 * dt);
+    e.svx += (rgt - e.svx) * vk;
+    e.svz += (fwd - e.svz) * vk;
+    const speed = Math.hypot(e.svx, e.svz);
+    const run = clamp((speed - 2.6) / 1.4, 0, 1);
+    e.gaitW += (smoothstep(0.18, 0.6, speed) - e.gaitW) * (1 - Math.exp(-9 * dt));
+    const w = e.gaitW;
     const c = e.crouch;
-    const sgn = fwd >= -0.05 ? 1 : -1;
-    const amp = clamp(speed * 0.3, 0, 0.75) * (Math.abs(fwd) > Math.abs(rgt) ? 1 : 0.6);
+    const aim = e.aimBlend;
+
+    // stride length matches ground speed -> planted feet don't slide
+    const stride = Math.min(1.25, (0.4 + 0.2 * speed) * g.stride * (1 - 0.35 * c));
+    const duty = 0.6 - 0.1 * run;
+    if (speed > 0.12) e.walkPhase = (e.walkPhase + ((duty * speed) / stride) * dt) % 1;
+    const p0 = e.walkPhase;
+    const dirX = speed > 0.05 ? e.svx / speed : 0;
+    const dirZ = speed > 0.05 ? e.svz / speed : 1;
+
+    // timers
+    const flAmp = e.flinchT > 0 ? Math.min(1, e.flinchT / 0.42) : 0;
+    const flK = flAmp * flAmp; // sharp onset, soft decay
+    if (e.flashT > e.prevFlash) e.recoil = 1;
+    e.prevFlash = e.flashT;
+    e.recoil = Math.max(0, e.recoil - dt * 12);
+    const rc = e.recoil;
 
     e.root.position.y = e.home.y;
     e.root.rotation.set(0, e.yaw, 0);
 
-    const sw = Math.sin(ph) * amp * sgn;
-    const bob = Math.abs(Math.sin(ph)) * 0.03 * moveAmt;
-    e.pelvis.position.y = 0.95 - 0.36 * c - bob;
-    e.pelvis.rotation.y = Math.sin(ph) * 0.1 * moveAmt;
+    // pelvis: step bob, lateral weight shift, counter-rotation, hit-react dip
+    const bobAmp = (0.018 + 0.022 * run) * g.bob * w;
+    const bob = bobAmp * (0.5 + 0.5 * Math.cos(4 * Math.PI * p0));
+    const sway = -0.02 * g.sway * Math.cos(2 * Math.PI * (p0 - 0.3)) * w;
+    const hipY = 0.89 - 0.42 * c - bob - flK * 0.05;
+    const pelYaw = Math.sin(2 * Math.PI * p0) * 0.09 * g.sway * w;
+    e.pelvis.position.set(sway + flK * e.flinchDir.x * 0.02, hipY + 0.05, 0);
+    e.pelvis.rotation.set(0, pelYaw, -sway * 1.2);
+    const cp = Math.cos(pelYaw);
+    const sp = Math.sin(pelYaw);
 
-    const thL = sw - 1.0 * c;
-    const thR = -sw - 1.0 * c;
-    const knL = (0.08 + Math.max(0, Math.sin(ph + 1.2)) * 0.9 * moveAmt * (amp > 0.05 ? 1 : 0)) + 1.9 * c;
-    const knR = (0.08 + Math.max(0, Math.sin(ph + 1.2 + Math.PI)) * 0.9 * moveAmt * (amp > 0.05 ? 1 : 0)) + 1.9 * c;
-    e.hipL.rotation.set(thL, 0, -0.04 + clamp(rgt * 0.05, -0.15, 0.15));
-    e.hipR.rotation.set(thR, 0, 0.04 + clamp(rgt * 0.05, -0.15, 0.15));
-    e.kneeL.rotation.set(knL, 0, 0);
-    e.kneeR.rotation.set(knR, 0, 0);
-    e.ankleL.rotation.set(-(thL + knL), 0, 0);
-    e.ankleR.rotation.set(-(thR + knR), 0, 0);
+    // legs: foot trajectory IK (stance foot slides back at ground speed, swing foot lifts)
+    for (let i = 0; i < 2; i++) {
+      const side = i === 0 ? -1 : 1;
+      const p = i === 0 ? p0 : (p0 + 0.5) % 1;
+      let f: number;
+      let lift = 0;
+      let toe = 0;
+      if (p < duty) {
+        const u = p / duty;
+        f = stride * 0.5 * (1 - 2 * u);
+        toe = u > 0.8 ? (u - 0.8) * 2 * w : 0; // heel rises at push-off (toe down)
+      } else {
+        const u = (p - duty) / (1 - duty);
+        const s = u * u * (3 - 2 * u);
+        f = -stride * 0.5 + stride * s;
+        lift = Math.sin(Math.PI * u) * (0.08 + 0.09 * run) * w;
+        toe = -Math.sin(Math.PI * u) * 0.25 * w;
+      }
+      f *= w;
+      // foot target in root frame relative to hip, then into rotated pelvis frame
+      const hxr = side * 0.098 * cp + sway;
+      const hzr = -side * 0.098 * sp;
+      const rx = side * 0.098 + dirX * f + side * 0.025 * c - hxr;
+      const rz = dirZ * f + 0.03 * c - hzr;
+      const lx = rx * cp - rz * sp;
+      const lz = rx * sp + rz * cp;
+      const j = i === 0 ? e.hipL : e.hipR;
+      const kn = i === 0 ? e.kneeL : e.kneeR;
+      const an = i === 0 ? e.ankleL : e.ankleR;
+      solveEnemyLeg(j, kn, an, lx, 0.08 + lift - hipY, lz, toe);
+    }
 
-    // torso
-    const aimPitch = Math.atan2(clamp(player.y - 1.3, -2, 2), Math.max(1, Math.hypot(player.x - e.root.position.x, player.z - e.root.position.z)));
-    const flAmp = e.flinchT > 0 ? Math.sin((e.flinchT / 0.42) * Math.PI * 0.5) : 0;
-    const aim = e.aimBlend;
+    // look: head/spine turn toward the target when engaged, with smoothing
+    const dxp = player.x - e.root.position.x;
+    const dzp = player.z - e.root.position.z;
+    const horiz = Math.max(1, Math.hypot(dxp, dzp));
+    const aimPitch = Math.atan2(clamp(player.y - 1.3, -2, 2), horiz);
+    let bearing = angDiff(e.yaw, Math.atan2(dxp, dzp));
+    bearing = clamp(bearing, -1.2, 1.2);
+    const lookT = aim > 0.5 && horiz < 60 ? bearing : 0;
+    e.lookYaw += (lookT - e.lookYaw) * (1 - Math.exp(-7 * dt));
+    const breath = Math.sin(elapsed * 1.7 + e.index);
+    const twist = Math.sin(2 * Math.PI * p0) * -0.08 * g.sway * w;
+    const fwdLean = clamp(e.svz / 4, -0.4, 1);
+    const lean = (0.05 + 0.1 * run) * g.lean * fwdLean * w + (fwdLean < 0 ? fwdLean * 0.1 * w : 0);
+    const gunPitchUp = -aimPitch * 0.25;
+
     e.chest.rotation.set(
-      0.22 * c + 0.06 * aim + e.flinchDir.y * 0.45 * flAmp,
-      -0.25 * aim + Math.sin(ph) * -0.1 * moveAmt + e.flinchDir.x * 0.5 * flAmp,
-      -e.flinchDir.x * 0.3 * flAmp + clamp(rgt * -0.03, -0.08, 0.08)
+      0.22 * c + 0.06 * aim + lean + breath * 0.008 + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03,
+      -0.25 * aim + twist + e.lookYaw * 0.3 + e.flinchDir.x * 0.5 * flAmp,
+      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.5
     );
-    e.neck.rotation.set(-aimPitch * 0.3 - e.chest.rotation.x * 0.5 - flAmp * 0.2, 0.25 * aim, 0);
-    void elapsed;
+    e.neck.rotation.set(
+      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 - flAmp * 0.2 + rc * 0.04,
+      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 - twist * 0.6,
+      -e.flinchDir.x * 0.12 * flAmp
+    );
 
-    // gun pose: blend low-ready -> shouldered
+    // gun pose: blend low-ready -> shouldered, plus recoil kick, sway, flinch
     const gp = e.gun.group;
     if (!e.gun.pistol) {
       gp.position.set(lerp(0.11, 0.095, aim), lerp(0.22, 0.4, aim), lerp(0.24, 0.19, aim));
@@ -3189,8 +3310,12 @@ export class EnemyManager {
       gp.position.set(lerp(0.09, 0.05, aim), lerp(0.22, 0.42, aim), lerp(0.25, 0.28, aim));
       gp.rotation.set(lerp(0.68, -aimPitch * 0.6, aim), lerp(-0.1, 0.0, aim), 0);
     }
-    // breathing/sway
-    gp.position.y += Math.sin(elapsed * 1.7 + e.index) * 0.003;
+    const moveSway = w * (1 - aim * 0.6);
+    gp.position.x += Math.sin(2 * Math.PI * p0) * 0.008 * moveSway;
+    gp.position.y += Math.sin(elapsed * 1.7 + e.index) * 0.003 + Math.abs(Math.sin(2 * Math.PI * p0)) * 0.01 * moveSway * (0.5 + run);
+    gp.position.z -= rc * 0.045 + flK * 0.03;
+    gp.rotation.x -= rc * 0.07 + flK * 0.12;
+    gp.rotation.z += flK * e.flinchDir.x * 0.1;
     gp.updateMatrix();
     const gq = gp.quaternion;
     // wrist offset: hand centre is ~0.04 beyond wrist along the forearm, shift target slightly
@@ -3223,7 +3348,8 @@ export class EnemyManager {
     // axis rotating UP toward fallDir
     e.toppleAxis.crossVectors(UP, e.fallDir).normalize();
     e.toppleAng = 0;
-    e.toppleVel = zone === 'head' ? 2.2 : 1.4 + Math.min(1.5, damage / 60);
+    // start slow: knees buckle first, then gravity takes over (weighty fall)
+    e.toppleVel = (zone === 'head' ? 2.2 : 1.4 + Math.min(1.5, damage / 60)) * 0.45;
     e.slide.copy(e.fallDir).multiplyScalar(1.6 + (damage > 60 ? 1.2 : 0.4));
     e.slide.addScaledVector(e.vel, 0.5);
 
@@ -3241,10 +3367,10 @@ export class EnemyManager {
     jt[3].target.set(rand(-0.2, 0.5), 0, rand(0.2, 0.7)); // shoulder R
     jt[4].target.set(-rand(0.2, 1.1), 0, 0);
     jt[5].target.set(-rand(0.2, 1.1), 0, 0);
-    jt[6].target.set(rand(-0.4, 0.4), 0, -rand(0.05, 0.3));
-    jt[7].target.set(rand(-0.4, 0.4), 0, rand(0.05, 0.3));
-    jt[8].target.set(rand(0.1, 0.9), 0, 0);
-    jt[9].target.set(rand(0.1, 0.9), 0, 0);
+    jt[6].target.set(-rand(0.2, 0.8), 0, -rand(0.05, 0.3)); // thighs fold forward as legs give out
+    jt[7].target.set(-rand(0.2, 0.8), 0, rand(0.05, 0.3));
+    jt[8].target.set(rand(0.6, 1.6), 0, 0); // knees buckle
+    jt[9].target.set(rand(0.6, 1.6), 0, 0);
     // Shot zone kicks a joint
     if (zone === 'head') jt[1].vel.add(_v1.set(rand(-6, 6), rand(-4, 4), 0));
     if (zone === 'limb') jt[Math.floor(rand(2, 10))].vel.multiplyScalar(2.5);
@@ -3314,7 +3440,9 @@ export class EnemyManager {
 
     // pelvis drops as the body falls
     const ang = e.toppleAng;
-    e.pelvis.position.y = lerp(e.pelvis.position.y, 0.9 - 0.12 * e.crouch, 0.2);
+    // pelvis sinks with the buckling legs (frame-rate independent)
+    e.pelvis.position.y = damp(e.pelvis.position.y, 0.74 - 0.12 * e.crouch, 9, dt);
+    e.pelvis.position.x = damp(e.pelvis.position.x, 0, 8, dt);
     _q1.setFromAxisAngle(e.toppleAxis, ang);
     _q2.setFromAxisAngle(UP, e.yaw);
     e.root.quaternion.copy(_q1.multiply(_q2));

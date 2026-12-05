@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { acquireMaterialDetail, applyMaterialDetail, paintSurfaceWear, type WearKind } from './MaterialDetail';
 
 export interface ProceduralMaterialLibrary {
   concreteFloor: THREE.MeshStandardMaterial;
@@ -1763,7 +1764,8 @@ export function createProceduralMaterialLibrary(): ProceduralMaterialLibrary {
     0.72
   );
 
-  return {
+  acquireMaterialDetail();
+  const lib: ProceduralMaterialLibrary = {
     concreteFloor: buildConcreteFloor(coarseNoise, fineNoise, microNoise),
     concreteWall: buildConcreteWall(coarseNoise, fineNoise, microNoise),
     brickOrBlockWall: buildBrickOrBlockWall(coarseNoise, fineNoise, microNoise),
@@ -1774,4 +1776,32 @@ export function createProceduralMaterialLibrary(): ProceduralMaterialLibrary {
     steelTarget: buildSteelTarget(fineNoise, microNoise),
     darkSteel: buildDarkSteel(coarseNoise, fineNoise, microNoise),
   };
+
+  const specs: Array<[keyof ProceduralMaterialLibrary, WearKind, number, number, number]> = [
+    ['concreteFloor', 'concrete', 6, 0.7, 0.4],
+    ['concreteWall', 'concrete', 6, 0.6, 0.35],
+    ['brickOrBlockWall', 'stone', 7, 0.7, 0.3],
+    ['rustedMetal', 'rust', 8, 0.5, 0.3],
+    ['woodCrate', 'wood', 7, 0.5, 0.25],
+    ['ceilingConcrete', 'concrete', 6, 0.6, 0.35],
+    ['hazardStripe', 'paint', 8, 0.5, 0.3],
+    ['steelTarget', 'metal', 9, 0.4, 0.2],
+    ['darkSteel', 'metal', 9, 0.4, 0.3],
+  ];
+  specs.forEach(([key, kind, scale, nStr, grime], idx) => {
+    const mat = lib[key];
+    const map = mat.map;
+    const rmap = mat.roughnessMap;
+    paintSurfaceWear(
+      map ? (map.image as HTMLCanvasElement) : null,
+      rmap ? (rmap.image as HTMLCanvasElement) : null,
+      kind,
+      101 + idx
+    );
+    if (map) map.needsUpdate = true;
+    if (rmap) rmap.needsUpdate = true;
+    applyMaterialDetail(mat, { detailScale: scale, normalStrength: nStr, grime, edgeWear: kind === 'metal' || kind === 'rust' ? 0.3 : 0.2 });
+  });
+
+  return lib;
 }

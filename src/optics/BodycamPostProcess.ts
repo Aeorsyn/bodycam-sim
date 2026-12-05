@@ -105,8 +105,32 @@ uniform float uMuzzleFlash;
 uniform float uAdsBlend;
 uniform float uScopeBlend;
 uniform float uFocusVignetteBlend;
+uniform sampler2D tDepth;
+uniform float uCamNear;
+uniform float uCamFar;
+uniform float uCamOrtho;
+uniform float uQuality;     // 0 = cheap path (low DPR / mobile), 1 = full detail
+uniform vec2 uMotion;       // camera-induced screen-space motion (uv per frame)
 
 varying vec2 vUv;
+
+// Linearized view-space distance from a [0,1] depth buffer sample
+float linearizeDepth(float d) {
+  float n = max(uCamNear, 1e-4);
+  float f = max(uCamFar, n + 1e-3);
+  if (uCamOrtho > 0.5) return n + d * (f - n);
+  float denom = f + n - (2.0 * d - 1.0) * (f - n);
+  return (2.0 * n * f) / max(denom, 1e-5);
+}
+
+float sampleLinDepth(vec2 uv) {
+  return linearizeDepth(texture2D(tDepth, clamp(uv, vec2(0.001), vec2(0.999))).r);
+}
+
+// Interleaved gradient noise (static per pixel, used to rotate AO kernel)
+float ign(vec2 p) {
+  return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
 
 // Fast deterministic hash for high-ISO CMOS grain
 float hash12(vec2 p) {
@@ -250,6 +274,11 @@ void main() {
   float effectiveRolling = uRollingShutter * mix(1.0, 0.35, uAdsBlend);
   float skew = (vUv.y - 0.5) * clampedTurn * effectiveRolling * 0.009;
   scanUv.x += skew;
+  // CMOS jello: slight vertical-wobble wave on fast turns (handheld/chest-mount vibration)
+  if (uQuality > 0.25) {
+    float jello = sin(vUv.y * 11.0 + uTime * 41.0) * clampedTurn * effectiveRolling * 0.00045;
+    scanUv.x += jello * (1.0 - uAdsBlend * 0.6);
+  }
 
   // 2. Axon wide-angle fisheye / barrel distortion (dampened during focused ADS)
   float effectiveFisheye = uFisheyeStrength * mix(1.0, 0.22, uAdsBlend) * mix(1.0, 0.15, uScopeBlend);
@@ -347,6 +376,14 @@ void main() {
     sceneCol.b = max(sceneCol.b + (bSample - cRaw.b), 0.0);
   }
 
+  float depthEdgeEarly = 0.0;
+  if (uQuality > 0.1) {
+    float dC = linearizeDepth(texture2D(tDepth, uvG).r);
+    float dN = sampleLinDepth(uvG + vec2(0.0, texel.y));
+    float dE = sampleLinDepth(uvG + vec2(texel.x, 0.0));
+    depthEdgeEarly = clamp(max(abs(dN - dC), abs(dE - dC)) / max(dC * 0.06, 0.02), 0.0, 1.0);
+  }
+
   // 4. 8-tap Contrast-Adaptive Sharpening (CAS) in HDR-compressed space (zero haloing)
   if (uSharpenStrength > 0.001) {
     vec3 cR  = hdrCompress(aaCol);
@@ -375,7 +412,68 @@ void main() {
     vec3 ring = (nR + sR + eR + wR) * 0.8 + (nwR + neR + swR + seR) * 0.2;
     vec3 casR = clamp((cR + wCas * ring) / max(vec3(1.0) + 4.0 * wCas, vec3(0.15)), vec3(0.0), vec3(0.999));
     vec3 casGain = clamp((casR + vec3(0.004)) / (cR + vec3(0.004)), vec3(0.65), vec3(1.45));
-    sceneCol = max(sceneCol * casGain, vec3(0.0));
+    // Depth-aware: relax sharpening on silhouettes where depth jumps (avoids halos)
+    sceneCol = max(sceneCol * mix(casGain, vec3(1.0), depthEdgeEarly * 0.55), vec3(0.0));
+  }
+
+  // 4b. Depth-aware tweaks: contact shadow (SSAO-lite) + halo suppression at depth edges + clarity
+  float depthRaw = texture2D(tDepth, uvG).r;
+  bool isSky = depthRaw >= 0.99995;
+  float zC = linearizeDepth(depthRaw);
+  float depthEdge = 0.0;
+  if (!isSky && uQuality > 0.1) {
+    float zN = sampleLinDepth(uvG + vec2(0.0,  texel.y));
+    float zS = sampleLinDepth(uvG + vec2(0.0, -texel.y));
+    float zE = sampleLinDepth(uvG + vec2( texel.x, 0.0));
+    float zW = sampleLinDepth(uvG + vec2(-texel.x, 0.0));
+    float zMaxDiff = max(max(abs(zN - zC), abs(zS - zC)), max(abs(zE - zC), abs(zW - zC)));
+    depthEdge = clamp(zMaxDiff / max(zC * 0.06, 0.02), 0.0, 1.0);
+  }
+
+  // Local contrast (clarity): midtone-weighted detail boost using the existing 3x3 neighborhood
+  {
+    float lC = hdrPerceptualLuma(aaCol);
+    float lBlur = (hdrPerceptualLuma(cN) + hdrPerceptualLuma(cS) + hdrPerceptualLuma(cE) + hdrPerceptualLuma(cW)
+                 + lNW + lNE + lSW + lSE + lC) * (1.0 / 9.0);
+    float midW = 1.0 - abs(lC * 2.0 - 1.0);
+    float clarity = clamp((lC - lBlur) * 1.1 * midW, -0.12, 0.12) * (1.0 - depthEdge * 0.6) * (1.0 - uAdsBlend * 0.4);
+    sceneCol *= 1.0 + clarity;
+  }
+
+  if (!isSky && uQuality > 0.5) {
+    float ao = 0.0;
+    float rad = clamp(18.0 / max(zC, 0.5), 3.0, 22.0) * (uResolution.y / 1080.0 + 0.35);
+    float ang0 = ign(floor(gl_FragCoord.xy)) * 6.2831853;
+    for (int i = 0; i < 8; i++) {
+      float fi = float(i);
+      float a = ang0 + fi * 2.399963;
+      float rr = rad * sqrt((fi + 0.5) / 8.0);
+      vec2 off = vec2(cos(a), sin(a)) * rr * texel;
+      float zS = sampleLinDepth(uvG + off);
+      float dz = zC - zS; // positive when the neighbor is closer to camera
+      float range = 1.0 - smoothstep(0.0, 1.4, abs(dz));
+      ao += smoothstep(0.03 + zC * 0.004, 0.25 + zC * 0.02, dz) * range;
+    }
+    ao = clamp(ao * 0.125, 0.0, 1.0);
+    float aoFade = 1.0 - smoothstep(18.0, 60.0, zC);
+    sceneCol *= 1.0 - ao * 0.42 * aoFade * (1.0 - uScopeBlend * 0.5);
+  }
+
+  // 4c. Soft camera-motion blur from yaw/pitch velocity (cheap 4-tap line integral)
+  if (uQuality > 0.4) {
+    vec2 mv = clamp(uMotion, vec2(-0.03), vec2(0.03)) * 0.5;
+    if (dot(mv, mv) > 1e-8) {
+      vec3 acc = sceneCol;
+      float wsum = 1.0;
+      for (int i = 1; i <= 4; i++) {
+        float t = float(i) / 4.0 - 0.5;
+        vec3 sm = clamp(texture2D(tScene, clamp(uvG + mv * t * 2.0, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+        float w = 1.0 - abs(t) * 0.8;
+        acc += sm * w;
+        wsum += w;
+      }
+      sceneCol = mix(sceneCol, acc / max(wsum, 1e-3), 0.7 * (1.0 - uScopeBlend * 0.5));
+    }
   }
 
   // 5. Add 1/4-res highlight bloom & halation + muzzle flash bloom boost
@@ -383,11 +481,47 @@ void main() {
   float bloomLuma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
   sceneCol += bloom * (0.46 + uMuzzleFlash * 0.75);
 
+  // 5b. Anamorphic horizontal streak + lens ghosts from very bright sources
+  float flareEnergy = 0.0;
+  if (uQuality > 0.5) {
+    float bTexel = texel.x * 4.0;
+    vec3 streak = vec3(0.0);
+    float sw = 0.0;
+    for (int i = 1; i <= 6; i++) {
+      float fi = float(i);
+      float w = exp(-fi * fi * 0.045);
+      vec2 o = vec2(fi * bTexel * 2.6, 0.0);
+      streak += (texture2D(tBloom, clamp(uvG + o, vec2(0.001), vec2(0.999))).rgb
+               + texture2D(tBloom, clamp(uvG - o, vec2(0.001), vec2(0.999))).rgb) * w;
+      sw += 2.0 * w;
+    }
+    streak /= max(sw, 1e-3);
+    float sLuma = dot(streak, vec3(0.2126, 0.7152, 0.0722));
+    float streakGate = smoothstep(0.6, 2.5, sLuma + uMuzzleFlash * 0.8);
+    sceneCol += streak * vec3(0.55, 0.78, 1.15) * streakGate * 0.55 * (1.0 - uScopeBlend * 0.7);
+    flareEnergy += sLuma * streakGate;
+
+    vec2 gDir = vec2(0.5) - uvG;
+    vec3 ghosts = vec3(0.0);
+    float gScales[3];
+    gScales[0] = 0.55; gScales[1] = -0.35; gScales[2] = 1.35;
+    for (int g = 0; g < 3; g++) {
+      vec2 gUv = clamp(vec2(0.5) + gDir * gScales[g], vec2(0.001), vec2(0.999));
+      vec3 gs = texture2D(tBloom, gUv).rgb;
+      float gl = dot(gs, vec3(0.2126, 0.7152, 0.0722));
+      float gGate = smoothstep(1.0, 3.0, gl);
+      float edgeFall = 1.0 - smoothstep(0.35, 0.75, length((gUv - 0.5) * vec2(aspect, 1.0)));
+      ghosts += gs * gGate * edgeFall * (g == 1 ? vec3(0.7, 1.0, 0.8) : vec3(1.0, 0.75, 0.55));
+    }
+    sceneCol += ghosts * 0.07 * (1.0 - uAdsBlend * 0.5) * (1.0 - uScopeBlend);
+    flareEnergy += dot(ghosts, vec3(0.333)) * 0.5;
+  }
+
   // Subtle dirty-glass smudge & micro-dust illuminated only by bright sources
   float smudge = valueNoise(vUv * vec2(7.0 * aspect, 7.0) + vec2(1.3, 4.7)) * 0.65
                + valueNoise(vUv * vec2(21.0 * aspect, 21.0) + vec2(8.1, 2.4)) * 0.35;
   float dustSpecks = smoothstep(0.965, 0.995, hash12(floor(vUv * uResolution * 0.25)));
-  float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.09 + dustSpecks * 0.06) * clamp(bloomLuma * 0.85 + uMuzzleFlash * 0.4, 0.0, 1.0);
+  float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.09 + dustSpecks * 0.06) * clamp(bloomLuma * 0.85 + uMuzzleFlash * 0.4 + flareEnergy * 0.5, 0.0, 1.4);
   sceneCol += vec3(0.95, 0.97, 1.02) * dirtyLens * mix(1.0, 0.45, uScopeBlend);
 
   // 6. Apply auto-exposure + subtle muzzle flash overexposure pulse
@@ -433,6 +567,36 @@ void main() {
     float noiseAmp = uIsoNoise * 0.115 * shadowMask * isoGain * adsGrainScale;
     col += vec3(lumaGrain) * noiseAmp;
     col += chromaGrain * (noiseAmp * 0.34);
+  }
+
+  // 7b. Temporal shimmer, hot pixels and mild H.264-style macroblock / banding in dark areas
+  {
+    vec2 pxc = floor(gl_FragCoord.xy);
+    float lumaS = dot(col, vec3(0.299, 0.587, 0.114));
+    float darkW = 1.0 - smoothstep(0.05, 0.38, lumaS);
+    float frameIdx = floor(uTime * 24.0);
+
+    if (uIsoNoise > 0.001 && uQuality > 0.25) {
+      // Low-frequency per-block luminance shimmer (temporal noise reduction residue)
+      vec2 blk4 = floor(pxc / 4.0);
+      float shimmer = hash12(blk4 + frameIdx * 7.13) - 0.5;
+      col += vec3(shimmer) * 0.012 * uIsoNoise * darkW;
+
+      // Sensor hot pixels (fixed positions, faintly flickering)
+      float hp = hash12(pxc * 1.37 + 91.7);
+      float hot = step(0.99993, hp) * (0.45 + 0.55 * hash12(vec2(frameIdx, hp * 977.0)));
+      col += vec3(hot * 0.30, hot * 0.26, hot * 0.34) * uIsoNoise * (0.4 + darkW);
+    }
+
+    if (uQuality > 0.5) {
+      // Macroblock DC drift + banding (quantization) only in deep shadows
+      vec2 mb = floor(pxc / 16.0);
+      float dc = (hash12(mb + floor(uTime * 3.0) * 3.7) - 0.5) * 0.010;
+      float levels = 56.0;
+      float dith = hash12(pxc + frameIdx) - 0.5;
+      vec3 quant = floor((col + dc) * levels + 0.5 + dith * 0.35) / levels;
+      col = mix(col, quant, darkW * darkW * 0.65);
+    }
   }
 
   // 8. Optical lens vignette (bodycam housing)
@@ -501,6 +665,11 @@ export class BodycamPostProcess {
   private rtWidth = 1;
   private rtHeight = 1;
   private disposed = false;
+  private readonly prevCamQuat = new THREE.Quaternion();
+  private readonly deltaQuat = new THREE.Quaternion();
+  private hasPrevCamQuat = false;
+  private smoothedMotionX = 0;
+  private smoothedMotionY = 0;
 
   constructor(renderer: THREE.WebGLRenderer, width: number, height: number) {
     this.renderer = renderer;
@@ -523,6 +692,10 @@ export class BodycamPostProcess {
       stencilBuffer: false,
       samples,
     });
+    this.sceneTarget.depthTexture = new THREE.DepthTexture(this.rtWidth, this.rtHeight);
+    this.sceneTarget.depthTexture.type = THREE.UnsignedIntType;
+    this.sceneTarget.depthTexture.minFilter = THREE.NearestFilter;
+    this.sceneTarget.depthTexture.magFilter = THREE.NearestFilter;
 
     const bloomW = Math.max(1, Math.floor(this.rtWidth / 4));
     const bloomH = Math.max(1, Math.floor(this.rtHeight / 4));
@@ -610,6 +783,12 @@ export class BodycamPostProcess {
         uAdsBlend: { value: 0 },
         uScopeBlend: { value: 0 },
         uFocusVignetteBlend: { value: 0 },
+        tDepth: { value: this.sceneTarget.depthTexture },
+        uCamNear: { value: 0.1 },
+        uCamFar: { value: 100 },
+        uCamOrtho: { value: 0 },
+        uQuality: { value: 1 },
+        uMotion: { value: new THREE.Vector2(0, 0) },
       },
       depthTest: false,
       depthWrite: false,
@@ -725,6 +904,50 @@ export class BodycamPostProcess {
     u.uAdsBlend.value = adsBlend;
     u.uScopeBlend.value = scopeBlend;
     u.uFocusVignetteBlend.value = focusVignetteBlend;
+    u.tDepth.value = this.sceneTarget.depthTexture;
+
+    // Camera params for depth linearization
+    const persp = camera as THREE.PerspectiveCamera;
+    const ortho = camera as THREE.OrthographicCamera;
+    if (persp.isPerspectiveCamera) {
+      u.uCamNear.value = persp.near;
+      u.uCamFar.value = persp.far;
+      u.uCamOrtho.value = 0;
+    } else if (ortho.isOrthographicCamera) {
+      u.uCamNear.value = ortho.near;
+      u.uCamFar.value = ortho.far;
+      u.uCamOrtho.value = 1;
+    }
+
+    // Internal quality scaling: cheap path for small / low-DPR render targets
+    const pixels = this.rtWidth * this.rtHeight;
+    const quality = pixels > 2_600_000 ? 0.45 : pixels < 450_000 ? 0.3 : 1;
+    u.uQuality.value = quality;
+
+    // Camera yaw/pitch velocity -> screen-space motion vector (uv per frame)
+    camera.getWorldQuaternion(this.deltaQuat);
+    let motionX = 0;
+    let motionY = 0;
+    if (this.hasPrevCamQuat) {
+      const rel = this.prevCamQuat.clone().invert().multiply(this.deltaQuat);
+      if (rel.w < 0) {
+        rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
+      }
+      const yawAng = 2 * rel.y;
+      const pitchAng = 2 * rel.x;
+      if (Math.abs(yawAng) < 0.5 && Math.abs(pitchAng) < 0.5 && persp.isPerspectiveCamera) {
+        const vFov = Math.max(THREE.MathUtils.degToRad(persp.fov) / Math.max(persp.zoom, 0.01), 0.05);
+        const asp = Math.max(this.rtWidth / Math.max(this.rtHeight, 1), 0.1);
+        motionX = yawAng / (vFov * asp);
+        motionY = -pitchAng / vFov;
+      }
+    }
+    this.prevCamQuat.copy(this.deltaQuat);
+    this.hasPrevCamQuat = true;
+    const mAlpha = 1 - Math.exp(-30 * safeDt);
+    this.smoothedMotionX += (motionX - this.smoothedMotionX) * mAlpha;
+    this.smoothedMotionY += (motionY - this.smoothedMotionY) * mAlpha;
+    u.uMotion.value.set(this.smoothedMotionX, this.smoothedMotionY);
 
     this.quadMesh.material = this.compositeMat;
     this.renderer.setRenderTarget(prevTarget);
@@ -742,6 +965,7 @@ export class BodycamPostProcess {
     if (this.disposed) return;
     this.disposed = true;
 
+    this.sceneTarget.depthTexture?.dispose();
     this.sceneTarget.dispose();
     this.bloomTargetA.dispose();
     this.bloomTargetB.dispose();
