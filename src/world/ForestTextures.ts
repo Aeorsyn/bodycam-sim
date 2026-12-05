@@ -6,7 +6,11 @@ import {
   releaseMaterialDetail,
   type WearKind,
 } from './MaterialDetail';
-import { applyTreeBarkShader, applyTreeCanopyShader } from './FoliageShaders';
+import {
+  applyForestGroundShader,
+  applyTreeBarkShader,
+  applyTreeCanopyShader,
+} from './FoliageShaders';
 
 export interface ForestMaterialLibrary {
   wetForestFloor: THREE.MeshStandardMaterial;
@@ -17,6 +21,7 @@ export interface ForestMaterialLibrary {
   corrugatedTin: THREE.MeshStandardMaterial;
   bunkerConcrete: THREE.MeshStandardMaterial;
   pineCanopy: THREE.MeshStandardMaterial;
+  understoryCanopy: THREE.MeshStandardMaterial;
   creekWater: THREE.MeshStandardMaterial;
   steelTarget: THREE.MeshStandardMaterial;
   darkMetal: THREE.MeshStandardMaterial;
@@ -1419,11 +1424,12 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
   };
 
   // ==========================================================================
-  // 8. pineCanopy (512) — crisp alpha-cutout conifer needle bough spray with
-  //    woody twigs, radiating layered pine needles, Scharr normals & wet gloss
+  // 8. pineCanopy (1024) — ultra-detailed alpha-cutout conifer needle bough
+  //    spray with crisp individual pine needles, woody lateral twigs, tiny
+  //    scaly pine cones, subtle wet sheen variation, Scharr normals & AO
   // ==========================================================================
   const buildPineCanopy = (): THREE.MeshStandardMaterial => {
-    const S = ACCENT_SIZE;
+    const S = HERO_SIZE;
     const rng = createRng(3108);
     const [aC, aCtx] = makeCanvas(S);
     const [hC, hCtx] = makeCanvas(S);
@@ -1444,6 +1450,7 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
       thickness: number;
       needleLen: number;
       density: number;
+      isLateral: boolean;
     }
 
     const twigs: TwigSeg[] = [];
@@ -1454,7 +1461,7 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
       [S * 0.506, S * 0.78],
       [S * 0.494, S * 0.56],
       [S * 0.504, S * 0.34],
-      [S * 0.5, S * 0.11],
+      [S * 0.5, S * 0.1],
     ];
     for (let i = 0; i < spinePts.length - 1; i++) {
       const t = i / (spinePts.length - 1);
@@ -1463,61 +1470,64 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
         y0: spinePts[i][1],
         x1: spinePts[i + 1][0],
         y1: spinePts[i + 1][1],
-        thickness: 6.2 - t * 3.8,
-        needleLen: 36 - t * 12,
-        density: 34,
+        thickness: 12.0 - t * 7.2,
+        needleLen: 68 - t * 22,
+        density: 58,
+        isLateral: false,
       });
     }
 
-    // 7 pairs of alternating lateral conifer sub-branches + secondary side-sprigs
-    const branchPairs = 7;
+    // 8 pairs of alternating lateral conifer sub-branches + secondary side-sprigs
+    const branchPairs = 8;
     for (let p = 0; p < branchPairs; p++) {
       const frac = p / (branchPairs - 1); // 0 = near base, 1 = near tip
-      const baseY = S * (0.91 - frac * 0.73);
+      const baseY = S * (0.91 - frac * 0.74);
       // Natural teardrop-triangular conifer bough envelope
       const env = Math.sin(Math.pow(1 - frac * 0.88, 0.85) * Math.PI * 0.78);
-      const maxReach = S * (0.14 + 0.34 * env);
+      const maxReach = S * (0.14 + 0.35 * env);
 
       for (const side of [-1, 1]) {
-        const yOff = side > 0 ? -S * 0.022 : 0;
-        const sx = S * 0.5 + (rng() - 0.5) * 4;
-        const sy = Math.max(S * 0.14, Math.min(S * 0.95, baseY + yOff));
+        const yOff = side > 0 ? -S * 0.02 : 0;
+        const sx = S * 0.5 + (rng() - 0.5) * 8;
+        const sy = Math.max(S * 0.13, Math.min(S * 0.95, baseY + yOff));
         const reach = maxReach * (0.86 + rng() * 0.24);
-        const angleUp = 0.42 + frac * 0.46 + (rng() - 0.5) * 0.14;
-        const ex = Math.max(S * 0.05, Math.min(S * 0.95, sx + side * Math.cos(angleUp) * reach));
-        const ey = Math.max(S * 0.05, sy - Math.sin(angleUp) * reach * 0.92);
+        const angleUp = 0.4 + frac * 0.48 + (rng() - 0.5) * 0.14;
+        const ex = Math.max(S * 0.04, Math.min(S * 0.96, sx + side * Math.cos(angleUp) * reach));
+        const ey = Math.max(S * 0.04, sy - Math.sin(angleUp) * reach * 0.92);
 
         twigs.push({
           x0: sx,
           y0: sy,
           x1: ex,
           y1: ey,
-          thickness: Math.max(1.8, 4.2 - frac * 2.2),
-          needleLen: 30 - frac * 11,
-          density: Math.round(28 - frac * 8),
+          thickness: Math.max(3.2, 8.2 - frac * 4.4),
+          needleLen: 58 - frac * 20,
+          density: Math.round(48 - frac * 14),
+          isLateral: true,
         });
 
         // Secondary sub-twigs branching off the wider lower/mid lateral branches
-        if (frac < 0.78) {
-          const subCount = frac < 0.45 ? 2 : 1;
+        if (frac < 0.82) {
+          const subCount = frac < 0.48 ? 2 : 1;
           for (let sb = 0; sb < subCount; sb++) {
-            const st = 0.36 + sb * 0.3 + (rng() - 0.5) * 0.08;
+            const st = 0.34 + sb * 0.31 + (rng() - 0.5) * 0.08;
             const mx = sx + (ex - sx) * st;
             const my = sy + (ey - sy) * st;
             const subSide = sb % 2 === 0 ? 1 : -1;
             const mainAng = Math.atan2(ey - sy, ex - sx);
-            const subAng = mainAng + subSide * (0.48 + rng() * 0.28);
-            const subLen = reach * (0.38 + rng() * 0.18);
-            const subEx = Math.max(S * 0.04, Math.min(S * 0.96, mx + Math.cos(subAng) * subLen));
-            const subEy = Math.max(S * 0.04, Math.min(S * 0.96, my + Math.sin(subAng) * subLen));
+            const subAng = mainAng + subSide * (0.46 + rng() * 0.28);
+            const subLen = reach * (0.38 + rng() * 0.2);
+            const subEx = Math.max(S * 0.03, Math.min(S * 0.97, mx + Math.cos(subAng) * subLen));
+            const subEy = Math.max(S * 0.03, Math.min(S * 0.97, my + Math.sin(subAng) * subLen));
             twigs.push({
               x0: mx,
               y0: my,
               x1: subEx,
               y1: subEy,
-              thickness: 1.6,
-              needleLen: 22 - frac * 6,
-              density: 16,
+              thickness: 2.8,
+              needleLen: 42 - frac * 12,
+              density: 28,
+              isLateral: false,
             });
           }
         }
@@ -1533,18 +1543,22 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
         const dx = tw.x1 - tw.x0;
         const dy = tw.y1 - tw.y0;
         const segAng = Math.atan2(dy, dx);
-        const count = Math.round(tw.density * (pass === 0 ? 1.0 : pass === 1 ? 1.15 : 0.85));
+        const count = Math.round(tw.density * (pass === 0 ? 1.0 : pass === 1 ? 1.2 : 0.95));
 
         for (let i = 0; i < count; i++) {
           const t = (i + rng() * 0.85) / Math.max(1, count);
           const ox = tw.x0 + dx * t;
           const oy = tw.y0 + dy * t;
           const side = i % 2 === 0 ? 1 : -1;
-          // Needles splay forward along the twig with organic angle variation
-          const splay = side * (0.38 + rng() * 0.72) + (rng() - 0.5) * 0.22;
+          // Crisp radiating individual pine needles splaying forward along the twig
+          const splay = side * (0.35 + rng() * 0.74) + (rng() - 0.5) * 0.2;
           const ang = segAng + splay;
           const tipTaper = 1.0 - t * 0.28;
-          const len = tw.needleLen * tipTaper * (0.68 + rng() * 0.56) * (pass === 0 ? 1.08 : pass === 2 ? 0.92 : 1.0);
+          const len =
+            tw.needleLen *
+            tipTaper *
+            (0.66 + rng() * 0.56) *
+            (pass === 0 ? 1.08 : pass === 2 ? 0.92 : 1.0);
           const nx = ox + Math.cos(ang) * len;
           const ny = oy + Math.sin(ang) * len;
 
@@ -1557,29 +1571,30 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
 
           if (pass === 0) {
             // Deep shadowed inner conifer needles (builds lush dark core)
-            r = Math.round(13 + rng() * 10);
-            g = Math.round(28 + rng() * 16);
-            b = Math.round(14 + rng() * 9);
-            lw = 2.6 + rng() * 1.4;
-            hv = Math.round(82 + rng() * 38);
-            rv = Math.round(168 + rng() * 32);
+            r = Math.round(12 + rng() * 10);
+            g = Math.round(26 + rng() * 16);
+            b = Math.round(13 + rng() * 9);
+            lw = 4.4 + rng() * 2.2;
+            hv = Math.round(80 + rng() * 38);
+            rv = Math.round(172 + rng() * 34);
           } else if (pass === 1) {
             // Mid-layer Douglas fir needles
-            r = Math.round(20 + rng() * 14);
-            g = Math.round(46 + rng() * 24);
-            b = Math.round(20 + rng() * 12);
-            lw = 1.85 + rng() * 1.05;
-            hv = Math.round(132 + rng() * 48);
-            rv = Math.round(112 + rng() * 36);
+            r = Math.round(19 + rng() * 15);
+            g = Math.round(45 + rng() * 26);
+            b = Math.round(19 + rng() * 13);
+            lw = 2.9 + rng() * 1.5;
+            hv = Math.round(136 + rng() * 52);
+            rv = Math.round(108 + rng() * 42);
           } else {
-            // Wet outer needle tips & sunlit emerald-olive highlights
-            const tipBoost = t > 0.55 ? 1.15 : 1.0;
-            r = Math.min(255, Math.round((30 + rng() * 22) * tipBoost));
-            g = Math.min(255, Math.round((64 + rng() * 32) * tipBoost));
-            b = Math.min(255, Math.round((26 + rng() * 16) * tipBoost));
-            lw = 1.25 + rng() * 0.85;
-            hv = Math.round(192 + rng() * 58);
-            rv = Math.round(64 + rng() * 42);
+            // Crisp individual rain-wet outer needle tips & emerald-olive highlights
+            const tipBoost = t > 0.55 ? 1.18 : 1.0;
+            const wetDrop = rng() > 0.82;
+            r = Math.min(255, Math.round((28 + rng() * 22) * tipBoost));
+            g = Math.min(255, Math.round((62 + rng() * 34) * tipBoost));
+            b = Math.min(255, Math.round((25 + rng() * 16) * tipBoost));
+            lw = 1.85 + rng() * 1.15;
+            hv = Math.round(198 + rng() * 54);
+            rv = wetDrop ? Math.round(34 + rng() * 26) : Math.round(62 + rng() * 48);
           }
 
           aCtx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
@@ -1590,14 +1605,14 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
           aCtx.stroke();
 
           hCtx.strokeStyle = `rgb(${hv}, ${hv}, ${hv})`;
-          hCtx.lineWidth = lw + 0.5;
+          hCtx.lineWidth = lw + 0.8;
           hCtx.beginPath();
           hCtx.moveTo(ox, oy);
           hCtx.lineTo(nx, ny);
           hCtx.stroke();
 
           rCtx.strokeStyle = `rgb(${rv}, ${rv}, ${rv})`;
-          rCtx.lineWidth = lw + 0.4;
+          rCtx.lineWidth = lw + 0.6;
           rCtx.beginPath();
           rCtx.moveTo(ox, oy);
           rCtx.lineTo(nx, ny);
@@ -1611,7 +1626,7 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
 
     // Woody dark-brown bough stem & lateral twigs peeking between needles
     for (const tw of twigs) {
-      aCtx.strokeStyle = '#302216';
+      aCtx.strokeStyle = '#2d1f14';
       aCtx.lineWidth = tw.thickness;
       aCtx.beginPath();
       aCtx.moveTo(tw.x0, tw.y0);
@@ -1619,22 +1634,22 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
       aCtx.stroke();
 
       // Subtle bark highlight along stem centerline
-      aCtx.strokeStyle = '#473423';
-      aCtx.lineWidth = Math.max(1.0, tw.thickness * 0.42);
+      aCtx.strokeStyle = '#4c3624';
+      aCtx.lineWidth = Math.max(1.4, tw.thickness * 0.42);
       aCtx.beginPath();
       aCtx.moveTo(tw.x0, tw.y0);
       aCtx.lineTo(tw.x1, tw.y1);
       aCtx.stroke();
 
-      hCtx.strokeStyle = '#9c9c9c';
-      hCtx.lineWidth = tw.thickness + 1.0;
+      hCtx.strokeStyle = '#a2a2a2';
+      hCtx.lineWidth = tw.thickness + 1.6;
       hCtx.beginPath();
       hCtx.moveTo(tw.x0, tw.y0);
       hCtx.lineTo(tw.x1, tw.y1);
       hCtx.stroke();
 
-      rCtx.strokeStyle = '#d4d4d4';
-      rCtx.lineWidth = tw.thickness + 0.6;
+      rCtx.strokeStyle = '#d6d6d6';
+      rCtx.lineWidth = tw.thickness + 1.0;
       rCtx.beginPath();
       rCtx.moveTo(tw.x0, tw.y0);
       rCtx.lineTo(tw.x1, tw.y1);
@@ -1645,33 +1660,85 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     drawNeedlePass(1);
     drawNeedlePass(2);
 
+    // Tiny scaly Douglas-fir pine cones nestled along mid & lower lateral woody twigs
+    const drawPineCone = (cx: number, cy: number, ang: number, len: number, wid: number): void => {
+      const drawConeOn = (
+        ctx: CanvasRenderingContext2D,
+        baseFill: string,
+        scaleStroke: string,
+        scaleHighlight: string
+      ): void => {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = baseFill;
+        ctx.beginPath();
+        ctx.ellipse(len * 0.42, 0, len * 0.5, wid * 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Overlapping woody cone scales
+        const rows = 5;
+        for (let r = 0; r < rows; r++) {
+          const rx = len * (0.14 + r * 0.16);
+          const rw = wid * (0.44 - Math.abs(r - 2) * 0.08);
+          ctx.strokeStyle = scaleStroke;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.arc(rx, 0, Math.max(2.5, rw), -Math.PI * 0.45, Math.PI * 0.45);
+          ctx.stroke();
+
+          ctx.strokeStyle = scaleHighlight;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(rx + 1.8, 0, Math.max(2.0, rw * 0.85), -Math.PI * 0.38, Math.PI * 0.38);
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+
+      drawConeOn(aCtx, '#3f2a1a', '#24160c', '#6a4a30');
+      drawConeOn(hCtx, '#cccccc', '#909090', '#f0f0f0');
+      drawConeOn(rCtx, '#989898', '#c6c6c6', '#6e6e6e');
+    };
+
+    const lateralTwigs = twigs.filter((t) => t.isLateral);
+    for (let i = 0; i < lateralTwigs.length; i++) {
+      if (i % 2 !== 0 || i >= lateralTwigs.length - 2) continue;
+      const tw = lateralTwigs[i];
+      const ct = 0.28 + rng() * 0.36;
+      const cx = tw.x0 + (tw.x1 - tw.x0) * ct;
+      const cy = tw.y0 + (tw.y1 - tw.y0) * ct;
+      const coneAng = Math.atan2(tw.y1 - tw.y0, tw.x1 - tw.x0) + (rng() > 0.5 ? 0.55 : -0.55);
+      drawPineCone(cx, cy, coneAng, 26 + rng() * 14, 15 + rng() * 7);
+    }
+
     // Feathery crown tip tuft at the very apex of the bough
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 42; i++) {
       const ang = -Math.PI * 0.5 + (rng() - 0.5) * 1.45;
-      const len = 14 + rng() * 24;
-      const ox = S * 0.5 + (rng() - 0.5) * 8;
-      const oy = S * 0.12 + rng() * 14;
+      const len = 26 + rng() * 44;
+      const ox = S * 0.5 + (rng() - 0.5) * 16;
+      const oy = S * 0.11 + rng() * 24;
       const nx = ox + Math.cos(ang) * len;
-      const ny = Math.max(4, oy + Math.sin(ang) * len);
+      const ny = Math.max(8, oy + Math.sin(ang) * len);
       const r = Math.round(28 + rng() * 20);
-      const g = Math.round(62 + rng() * 30);
+      const g = Math.round(62 + rng() * 32);
       const b = Math.round(24 + rng() * 14);
       aCtx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
-      aCtx.lineWidth = 1.4 + rng() * 0.9;
+      aCtx.lineWidth = 2.0 + rng() * 1.3;
       aCtx.beginPath();
       aCtx.moveTo(ox, oy);
       aCtx.lineTo(nx, ny);
       aCtx.stroke();
 
-      hCtx.strokeStyle = '#d8d8d8';
-      hCtx.lineWidth = 2.0;
+      hCtx.strokeStyle = '#dedede';
+      hCtx.lineWidth = 3.0;
       hCtx.beginPath();
       hCtx.moveTo(ox, oy);
       hCtx.lineTo(nx, ny);
       hCtx.stroke();
 
-      rCtx.strokeStyle = '#585858';
-      rCtx.lineWidth = 2.0;
+      rCtx.strokeStyle = '#545454';
+      rCtx.lineWidth = 2.8;
       rCtx.beginPath();
       rCtx.moveTo(ox, oy);
       rCtx.lineTo(nx, ny);
@@ -1679,9 +1746,9 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     }
 
     const albedoMap = toTexture(aC, true);
-    const normalMap = heightToNormalTexture(hC, 2.8);
+    const normalMap = heightToNormalTexture(hC, 3.1);
     const roughnessMap = toTexture(rC, false);
-    const aoMap = heightToAOTexture(hC, 1.35);
+    const aoMap = heightToAOTexture(hC, 1.4);
 
     for (const t of [albedoMap, normalMap, roughnessMap, aoMap]) {
       t.wrapS = THREE.ClampToEdgeWrapping;
@@ -1692,11 +1759,251 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
       new THREE.MeshStandardMaterial({
         map: albedoMap,
         normalMap,
-        normalScale: new THREE.Vector2(1.25, 1.25),
+        normalScale: new THREE.Vector2(1.28, 1.28),
         roughnessMap,
         roughness: 1.0,
         aoMap,
-        aoMapIntensity: 0.65,
+        aoMapIntensity: 0.68,
+        metalness: 0.02,
+        alphaTest: 0.38,
+        side: THREE.DoubleSide,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 8b. understoryCanopy (512) — alpha-cutout mossy Pacific Northwest red-alder
+  //     & understory sapling leaf bough spray with serrated ovate leaves, veins,
+  //     forked mossy stems, Scharr normals & rain-wet sheen
+  // ==========================================================================
+  const buildUnderstoryCanopy = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3188);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    aCtx.clearRect(0, 0, S, S);
+    hCtx.fillStyle = '#242424';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#c4c4c4';
+    rCtx.fillRect(0, 0, S, S);
+
+    interface AlderStem {
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      w: number;
+    }
+
+    const stems: AlderStem[] = [];
+    // Main slender forked alder shoot
+    const mainPts: Array<[number, number]> = [
+      [S * 0.5, S * 0.98],
+      [S * 0.49, S * 0.72],
+      [S * 0.51, S * 0.46],
+      [S * 0.5, S * 0.16],
+    ];
+    for (let i = 0; i < mainPts.length - 1; i++) {
+      stems.push({
+        x0: mainPts[i][0],
+        y0: mainPts[i][1],
+        x1: mainPts[i + 1][0],
+        y1: mainPts[i + 1][1],
+        w: 4.6 - i * 1.1,
+      });
+    }
+
+    // 6 alternating lateral alder twigs
+    for (let i = 0; i < 6; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const frac = i / 5;
+      const sx = S * 0.5 + (rng() - 0.5) * 6;
+      const sy = S * (0.84 - frac * 0.56);
+      const reach = S * (0.24 + (1 - Math.abs(frac - 0.45)) * 0.16);
+      const ang = (side > 0 ? -0.45 : Math.PI + 0.45) - side * frac * 0.35 + (rng() - 0.5) * 0.2;
+      const ex = Math.max(S * 0.08, Math.min(S * 0.92, sx + Math.cos(ang) * reach));
+      const ey = Math.max(S * 0.08, Math.min(S * 0.92, sy + Math.sin(ang) * reach));
+      stems.push({ x0: sx, y0: sy, x1: ex, y1: ey, w: 2.8 - frac * 0.8 });
+    }
+
+    aCtx.lineCap = 'round';
+    hCtx.lineCap = 'round';
+    rCtx.lineCap = 'round';
+
+    const drawAlderLeaf = (
+      lx: number,
+      ly: number,
+      ang: number,
+      len: number,
+      wid: number,
+      layer: 0 | 1
+    ): void => {
+      const drawShape = (ctx: CanvasRenderingContext2D): void => {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(len * 0.25, -wid * 0.62, len * 0.72, -wid * 0.48, len, 0);
+        ctx.bezierCurveTo(len * 0.72, wid * 0.48, len * 0.25, wid * 0.62, 0, 0);
+        ctx.closePath();
+      };
+
+      // Albedo leaf fill with mossy Pacific NW olive-emerald variation
+      const shade = layer === 0 ? 0.72 : 1.0;
+      const warmShift = rng();
+      const r = Math.min(255, Math.round((28 + warmShift * 26) * shade));
+      const g = Math.min(255, Math.round((58 + rng() * 34) * shade));
+      const b = Math.min(255, Math.round((20 + rng() * 14) * shade));
+
+      aCtx.save();
+      aCtx.translate(lx, ly);
+      aCtx.rotate(ang);
+      drawShape(aCtx);
+      aCtx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+      aCtx.fill();
+
+      // Subtle darker leaf margin + lighter central midrib & lateral veins
+      aCtx.strokeStyle = `rgba(${Math.max(0, r - 14)}, ${Math.max(0, g - 20)}, ${Math.max(0, b - 10)}, 0.8)`;
+      aCtx.lineWidth = 1.2;
+      aCtx.stroke();
+
+      aCtx.strokeStyle = `rgba(${Math.min(255, r + 24)}, ${Math.min(255, g + 30)}, ${Math.min(255, b + 14)}, 0.62)`;
+      aCtx.lineWidth = 1.1;
+      aCtx.beginPath();
+      aCtx.moveTo(len * 0.06, 0);
+      aCtx.lineTo(len * 0.9, 0);
+      for (let v = 1; v <= 3; v++) {
+        const vx = len * (v * 0.22);
+        const vw = wid * (0.34 - v * 0.04);
+        aCtx.moveTo(vx, 0);
+        aCtx.lineTo(vx + len * 0.14, -vw);
+        aCtx.moveTo(vx, 0);
+        aCtx.lineTo(vx + len * 0.14, vw);
+      }
+      aCtx.stroke();
+      aCtx.restore();
+
+      // Heightfield leaf cushion & raised midrib
+      const hv = layer === 0 ? Math.round(115 + rng() * 35) : Math.round(178 + rng() * 56);
+      hCtx.save();
+      hCtx.translate(lx, ly);
+      hCtx.rotate(ang);
+      drawShape(hCtx);
+      hCtx.fillStyle = `rgb(${hv}, ${hv}, ${hv})`;
+      hCtx.fill();
+      hCtx.strokeStyle = `rgb(${Math.min(255, hv + 26)}, ${Math.min(255, hv + 26)}, ${Math.min(255, hv + 26)})`;
+      hCtx.lineWidth = 1.6;
+      hCtx.beginPath();
+      hCtx.moveTo(len * 0.05, 0);
+      hCtx.lineTo(len * 0.9, 0);
+      hCtx.stroke();
+      hCtx.restore();
+
+      // Rain-wet waxy leaf roughness (glossy upper leaves, damp matte underside)
+      const rv = layer === 0 ? Math.round(138 + rng() * 34) : Math.round(62 + rng() * 48);
+      rCtx.save();
+      rCtx.translate(lx, ly);
+      rCtx.rotate(ang);
+      drawShape(rCtx);
+      rCtx.fillStyle = `rgb(${rv}, ${rv}, ${rv})`;
+      rCtx.fill();
+      rCtx.restore();
+    };
+
+    // Pass 0: deeper shadowed background leaves
+    for (const st of stems) {
+      const dx = st.x1 - st.x0;
+      const dy = st.y1 - st.y0;
+      const baseAng = Math.atan2(dy, dx);
+      for (let k = 0; k < 5; k++) {
+        const t = 0.22 + (k / 4) * 0.76;
+        const side = k % 2 === 0 ? 1 : -1;
+        const lx = st.x0 + dx * t;
+        const ly = st.y0 + dy * t;
+        drawAlderLeaf(
+          lx,
+          ly,
+          baseAng + side * (0.45 + rng() * 0.45),
+          40 + rng() * 22,
+          24 + rng() * 12,
+          0
+        );
+      }
+    }
+
+    // Draw mossy alder stems
+    for (const st of stems) {
+      aCtx.strokeStyle = '#342c20';
+      aCtx.lineWidth = st.w;
+      aCtx.beginPath();
+      aCtx.moveTo(st.x0, st.y0);
+      aCtx.lineTo(st.x1, st.y1);
+      aCtx.stroke();
+
+      aCtx.strokeStyle = '#475432';
+      aCtx.lineWidth = Math.max(1.0, st.w * 0.42);
+      aCtx.beginPath();
+      aCtx.moveTo(st.x0, st.y0);
+      aCtx.lineTo(st.x1, st.y1);
+      aCtx.stroke();
+
+      hCtx.strokeStyle = '#9c9c9c';
+      hCtx.lineWidth = st.w + 1.0;
+      hCtx.beginPath();
+      hCtx.moveTo(st.x0, st.y0);
+      hCtx.lineTo(st.x1, st.y1);
+      hCtx.stroke();
+
+      rCtx.strokeStyle = '#d4d4d4';
+      rCtx.lineWidth = st.w + 0.6;
+      rCtx.beginPath();
+      rCtx.moveTo(st.x0, st.y0);
+      rCtx.lineTo(st.x1, st.y1);
+      rCtx.stroke();
+    }
+
+    // Pass 1: foreground rain-glistening mossy alder leaves + apex leaf cluster
+    for (const st of stems) {
+      const dx = st.x1 - st.x0;
+      const dy = st.y1 - st.y0;
+      const baseAng = Math.atan2(dy, dx);
+      for (let k = 0; k < 5; k++) {
+        const t = 0.18 + (k / 4) * 0.8;
+        const side = k % 2 === 0 ? -1 : 1;
+        const lx = st.x0 + dx * t;
+        const ly = st.y0 + dy * t;
+        drawAlderLeaf(
+          lx,
+          ly,
+          baseAng + side * (0.38 + rng() * 0.42),
+          36 + rng() * 22,
+          22 + rng() * 12,
+          1
+        );
+      }
+      // Terminal leaf at twig tip
+      drawAlderLeaf(st.x1, st.y1, baseAng + (rng() - 0.5) * 0.25, 34 + rng() * 16, 20 + rng() * 9, 1);
+    }
+
+    const albedoMap = toTexture(aC, true);
+    const normalMap = heightToNormalTexture(hC, 2.5);
+    const roughnessMap = toTexture(rC, false);
+    const aoMap = heightToAOTexture(hC, 1.3);
+
+    for (const t of [albedoMap, normalMap, roughnessMap, aoMap]) {
+      t.wrapS = THREE.ClampToEdgeWrapping;
+      t.wrapT = THREE.ClampToEdgeWrapping;
+    }
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: albedoMap,
+        normalMap,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap,
+        roughness: 1.0,
+        aoMap,
+        aoMapIntensity: 0.62,
         metalness: 0.02,
         alphaTest: 0.38,
         side: THREE.DoubleSide,
@@ -2634,6 +2941,7 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     corrugatedTin: buildCorrugatedTin(),
     bunkerConcrete: buildBunkerConcrete(),
     pineCanopy: buildPineCanopy(),
+    understoryCanopy: buildUnderstoryCanopy(),
     creekWater: buildCreekWater(),
     steelTarget: buildSteelTarget(),
     darkMetal: buildDarkMetal(),
@@ -2692,7 +3000,11 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     applyMaterialDetail(mat, { detailScale: scale, normalStrength: nStr, grime });
   });
 
-  // Dedicated tree bark & alpha-cutout conifer canopy shaders
+  // Chain animated puddle raindrop ripples + swaying dappled canopy light onto forest ground
+  applyForestGroundShader(library.wetForestFloor, { puddleRipple: 0.88, dappledLight: 0.78 });
+  applyForestGroundShader(library.dirtTrack, { puddleRipple: 0.92, dappledLight: 0.56 });
+
+  // Dedicated tree bark & alpha-cutout conifer / understory canopy shaders
   paintSurfaceWear(
     library.mossyBark.map ? (library.mossyBark.map.image as HTMLCanvasElement) : null,
     library.mossyBark.roughnessMap ? (library.mossyBark.roughnessMap.image as HTMLCanvasElement) : null,
@@ -2708,6 +3020,12 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     windStrength: 1.0,
     translucency: 0.78,
     wetness: 0.8,
+  });
+
+  applyTreeCanopyShader(library.understoryCanopy, {
+    windStrength: 1.15,
+    translucency: 0.88,
+    wetness: 0.76,
   });
 
   return library;

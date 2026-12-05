@@ -193,6 +193,63 @@ function createSunbeamTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Soft translucent horizontal drifting forest ground-fog ribbon texture */
+function createFogRibbonTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d')!;
+  const rnd = makeRng(0x9f3c21);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Layered wispy mist puffs fading softly toward all 4 borders
+  for (let i = 0; i < 18; i++) {
+    const cx = w * (0.18 + rnd() * 0.64);
+    const cy = h * (0.3 + rnd() * 0.42);
+    const rx = 38 + rnd() * 68;
+    const ry = 18 + rnd() * 28;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, rx * 0.08, 0, 0, rx);
+    const a = (0.14 + rnd() * 0.14).toFixed(3);
+    g.addColorStop(0, `rgba(255, 255, 255, ${a})`);
+    g.addColorStop(0.55, `rgba(245, 250, 255, ${(Number(a) * 0.48).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(240, 248, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Soft edge feather mask so ribbon planes never show hard borders
+  ctx.globalCompositeOperation = 'destination-in';
+  const hMask = ctx.createLinearGradient(0, 0, w, 0);
+  hMask.addColorStop(0.0, 'rgba(255,255,255,0)');
+  hMask.addColorStop(0.18, 'rgba(255,255,255,1)');
+  hMask.addColorStop(0.82, 'rgba(255,255,255,1)');
+  hMask.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hMask;
+  ctx.fillRect(0, 0, w, h);
+
+  const vMask = ctx.createLinearGradient(0, 0, 0, h);
+  vMask.addColorStop(0.0, 'rgba(255,255,255,0)');
+  vMask.addColorStop(0.28, 'rgba(255,255,255,1)');
+  vMask.addColorStop(0.76, 'rgba(255,255,255,0.85)');
+  vMask.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = vMask;
+  ctx.fillRect(0, 0, w, h);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /** Weathered wooden trail / ranger station sign texture */
 function createForestSignTexture(title: string, subtitle: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -304,6 +361,18 @@ interface FireFlameEntity {
   baseScaleXZ: number;
   phase: number;
   speed: number;
+}
+
+interface FogRibbonEntity {
+  mesh: THREE.Mesh;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  driftDirX: number;
+  driftDirZ: number;
+  driftSpeed: number;
+  driftSpan: number;
+  phase: number;
 }
 
 // ============================================================================
@@ -1234,9 +1303,248 @@ export function buildForestLevel(
     return geo;
   };
 
-  // Shared procedural geometries for 144+ trees (fast batching & clean dispose)
+  /**
+   * Builds a single merged woody branch-limb skeleton for conifer trees:
+   * 3 whorls of angled tapered lateral limbs + forked secondary sub-branches
+   * positioned right underneath the feathered needle-bough whorls, plus low
+   * gnarled dead-branch stubs — 1 draw call per tree for crisp upward sightlines.
+   */
+  const createConiferBranchSkeletonGeometry = (seed: number): THREE.BufferGeometry => {
+    const bRng = makeRng(seed);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let cursor = 0;
+
+    const pushTaperedLimb = (
+      x0: number,
+      y0: number,
+      z0: number,
+      x1: number,
+      y1: number,
+      z1: number,
+      r0: number,
+      r1: number,
+      sides = 5
+    ): void => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dz = z1 - z0;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const ax = dx / len;
+      const ay = dy / len;
+      const az = dz / len;
+
+      // Construct orthonormal basis (uVec, vVec) perpendicular to limb axis
+      const refX = Math.abs(ay) > 0.9 ? 1 : 0;
+      const refY = Math.abs(ay) > 0.9 ? 0 : 1;
+      const refZ = 0;
+      let ux = refY * az - refZ * ay;
+      let uy = refZ * ax - refX * az;
+      let uz = refX * ay - refY * ax;
+      const uLen = Math.hypot(ux, uy, uz) || 1;
+      ux /= uLen;
+      uy /= uLen;
+      uz /= uLen;
+
+      const vx = ay * uz - az * uy;
+      const vy = az * ux - ax * uz;
+      const vz = ax * uy - ay * ux;
+
+      for (let ring = 0; ring < 2; ring++) {
+        const cx = ring === 0 ? x0 : x1;
+        const cy = ring === 0 ? y0 : y1;
+        const cz = ring === 0 ? z0 : z1;
+        const rad = ring === 0 ? r0 : r1;
+        for (let s = 0; s <= sides; s++) {
+          const theta = (s / sides) * Math.PI * 2;
+          const ct = Math.cos(theta);
+          const st = Math.sin(theta);
+          const nx = ux * ct + vx * st;
+          const ny = uy * ct + vy * st;
+          const nz = uz * ct + vz * st;
+          positions.push(cx + nx * rad, cy + ny * rad, cz + nz * rad);
+          normals.push(nx, ny, nz);
+          uvs.push(s / sides, ring * Math.max(0.5, len * 0.8));
+        }
+      }
+
+      const stride = sides + 1;
+      for (let s = 0; s < sides; s++) {
+        const a = cursor + s;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        indices.push(a, c, b, b, c, d);
+      }
+      cursor += stride * 2;
+    };
+
+    // 3 primary live-limb whorls sitting directly beneath boughGeo1..boughGeo3
+    const whorlSpecs: Array<{ y: number; count: number; len: number; rBase: number; droop: number }> = [
+      { y: 0.42, count: 5, len: 2.35, rBase: 0.092, droop: 0.68 },
+      { y: 1.72, count: 5, len: 1.98, rBase: 0.076, droop: 0.56 },
+      { y: 2.98, count: 4, len: 1.56, rBase: 0.062, droop: 0.42 },
+    ];
+
+    for (let w = 0; w < whorlSpecs.length; w++) {
+      const ws = whorlSpecs[w];
+      const baseSpin = w * 2.15;
+      for (let i = 0; i < ws.count; i++) {
+        const az = baseSpin + (i / ws.count) * Math.PI * 2 + (bRng() - 0.5) * 0.36;
+        const cosA = Math.cos(az);
+        const sinA = Math.sin(az);
+        const lLen = ws.len * (0.86 + bRng() * 0.24);
+        const midR = lLen * 0.54;
+        const yStart = ws.y + (bRng() - 0.5) * 0.22;
+        const yMid = yStart - ws.droop * 0.36 + 0.08;
+        const yEnd = yStart - ws.droop * (0.88 + bRng() * 0.24);
+
+        const x0 = cosA * 0.06;
+        const z0 = sinA * 0.06;
+        const xm = cosA * midR;
+        const zm = sinA * midR;
+        const x1 = cosA * lLen;
+        const z1 = sinA * lLen;
+
+        // Inner & outer arched limb segments
+        pushTaperedLimb(x0, yStart, z0, xm, yMid, zm, ws.rBase, ws.rBase * 0.62, 5);
+        pushTaperedLimb(xm, yMid, zm, x1, yEnd, z1, ws.rBase * 0.62, ws.rBase * 0.24, 5);
+
+        // Forked secondary lateral sub-branch splitting off at mid-limb
+        const forkSide = (i + w) % 2 === 0 ? 1 : -1;
+        const forkAz = az + forkSide * (0.52 + bRng() * 0.22);
+        const forkLen = lLen * (0.44 + bRng() * 0.14);
+        const fx1 = xm + Math.cos(forkAz) * forkLen;
+        const fz1 = zm + Math.sin(forkAz) * forkLen;
+        const fy1 = yMid - ws.droop * 0.32;
+        pushTaperedLimb(xm, yMid, zm, fx1, fy1, fz1, ws.rBase * 0.44, ws.rBase * 0.16, 4);
+      }
+    }
+
+    // 3 low gnarled dead-branch stubs below the lowest live whorl (classic Douglas fir look)
+    for (let s = 0; s < 3; s++) {
+      const az = s * 2.25 + bRng() * 0.6;
+      const stubLen = 0.52 + bRng() * 0.45;
+      const sy = -0.35 - s * 0.42 + (bRng() - 0.5) * 0.18;
+      pushTaperedLimb(
+        Math.cos(az) * 0.12,
+        sy,
+        Math.sin(az) * 0.12,
+        Math.cos(az) * (0.12 + stubLen),
+        sy - 0.18 - bRng() * 0.16,
+        Math.sin(az) * (0.12 + stubLen),
+        0.048,
+        0.018,
+        4
+      );
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
+    return geo;
+  };
+
+  /**
+   * Builds a multi-layered Pacific Northwest red-alder / understory sapling crown
+   * from arched leafy bough sprays (uses mats.understoryCanopy).
+   */
+  const createUnderstoryCrownGeometry = (seed: number): THREE.BufferGeometry => {
+    const uRng = makeRng(seed);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let cursor = 0;
+
+    const pushSpray = (
+      azim: number,
+      yBase: number,
+      len: number,
+      width: number,
+      pitch: number,
+      droop: number,
+      roll: number
+    ): void => {
+      const cosA = Math.cos(azim);
+      const sinA = Math.sin(azim);
+      const tanX = -sinA;
+      const tanZ = cosA;
+      const cosR = Math.cos(roll);
+      const sinR = Math.sin(roll);
+
+      const vSteps = [0, 0.5, 1];
+      const uSteps = [0, 0.5, 1];
+      for (let vi = 0; vi < 3; vi++) {
+        const v = vSteps[vi];
+        const radial = 0.05 + v * len * Math.cos(pitch);
+        const yCurve = yBase + v * len * Math.sin(pitch) - droop * v * v + 0.14 * Math.sin(v * Math.PI);
+        const halfW = width * 0.5 * (v === 0 ? 0.5 : v === 0.5 ? 1.05 : 0.72);
+        for (let ui = 0; ui < 3; ui++) {
+          const u = uSteps[ui];
+          const side = (u - 0.5) * 2.0;
+          const cupY = (1.0 - Math.abs(side)) * 0.12 * width;
+          const ls = side * halfW;
+          const rs = ls * cosR - cupY * sinR;
+          const ry = ls * sinR + cupY * cosR;
+          positions.push(cosA * radial + tanX * rs, yCurve + ry, sinA * radial + tanZ * rs);
+          const nx = cosA * 0.35 + tanX * side * 0.25;
+          const ny = 0.88;
+          const nz = sinA * 0.35 + tanZ * side * 0.25;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          normals.push(nx / nl, ny / nl, nz / nl);
+          uvs.push(u, v);
+        }
+      }
+      for (let vi = 0; vi < 2; vi++) {
+        for (let ui = 0; ui < 2; ui++) {
+          const a = cursor + vi * 3 + ui;
+          const b = a + 1;
+          const c = a + 3;
+          const d = c + 1;
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+      cursor += 9;
+    };
+
+    // Lower airy alder spray ring (6 sprays)
+    for (let i = 0; i < 6; i++) {
+      const az = (i / 6) * Math.PI * 2 + (uRng() - 0.5) * 0.4;
+      pushSpray(az, 0.15 + uRng() * 0.35, 1.45 + uRng() * 0.35, 1.35 + uRng() * 0.28, 0.32, 0.24, (uRng() - 0.5) * 0.35);
+    }
+    // Mid-upper fullness (5 upward-reaching sprays)
+    for (let i = 0; i < 5; i++) {
+      const az = ((i + 0.5) / 5) * Math.PI * 2 + (uRng() - 0.5) * 0.45;
+      pushSpray(az, 0.82 + uRng() * 0.38, 1.25 + uRng() * 0.3, 1.2 + uRng() * 0.24, 0.62, 0.18, (uRng() - 0.5) * 0.35);
+    }
+    // Crown apex tuft (3 upright leafy shoots)
+    for (let i = 0; i < 3; i++) {
+      const az = (i / 3) * Math.PI * 2 + uRng() * 0.4;
+      pushSpray(az, 1.45 + uRng() * 0.2, 1.0 + uRng() * 0.2, 0.95, 1.05, 0.08, (uRng() - 0.5) * 0.25);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
+    return geo;
+  };
+
+  // Shared procedural geometries for 144+ trees & saplings (fast batching & clean dispose)
   const trunkGeo = new THREE.CylinderGeometry(0.06, 0.34, 1.0, 9);
   const rootFlareGeo = new THREE.CylinderGeometry(0.07, 0.25, 1.15, 6);
+  const coniferBranchSkeletonGeo = createConiferBranchSkeletonGeometry(9201);
+  const understoryCrownGeo = createUnderstoryCrownGeometry(9301);
+  const saplingTrunkGeo = new THREE.CylinderGeometry(0.025, 0.075, 1.0, 6);
+  const stumpGeo = new THREE.CylinderGeometry(0.32, 0.44, 0.75, 9);
   const boughGeo1 = createConiferBoughTierGeometry({
     seed: 9101,
     primaryFans: 7,
@@ -1317,22 +1625,23 @@ export function buildForestLevel(
     treeRoot.add(trunk);
     shootableMeshes.push(trunk);
 
-    // 4 Flared root buttresses anchoring the trunk into the wet humus floor
+    // 5 Flared gnarled mossy root buttresses anchoring the trunk into the wet humus floor
     const rootBaseAngle = rng() * Math.PI * 2;
-    for (let rIdx = 0; rIdx < 4; rIdx++) {
-      const ang = rootBaseAngle + (rIdx / 4) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+    const rootCount = 5;
+    for (let rIdx = 0; rIdx < rootCount; rIdx++) {
+      const ang = rootBaseAngle + (rIdx / rootCount) * Math.PI * 2 + (rng() - 0.5) * 0.38;
       const buttress = new THREE.Mesh(rootFlareGeo, mats.mossyBark);
-      const rScale = scale * (0.85 + rng() * 0.32);
-      buttress.scale.set(rScale, rScale, rScale);
-      buttress.position.set(Math.cos(ang) * 0.28 * scale, 0.34 * scale, Math.sin(ang) * 0.28 * scale);
+      const rScale = scale * (0.85 + rng() * 0.38);
+      buttress.scale.set(rScale * 0.92, rScale * (1.02 + rng() * 0.24), rScale * 0.92);
+      buttress.position.set(Math.cos(ang) * 0.34 * scale, 0.32 * scale, Math.sin(ang) * 0.34 * scale);
       buttress.rotation.y = -ang;
-      buttress.rotation.z = -0.48 - rng() * 0.14;
+      buttress.rotation.z = -0.54 - rng() * 0.18;
       buttress.castShadow = false;
       buttress.receiveShadow = true;
       treeRoot.add(buttress);
     }
 
-    // 5 stacked irregular drooping feathered needle-bough whorls + hanging moss strands
+    // 5 stacked irregular drooping feathered needle-bough whorls + visible branch skeleton + moss
     const canopy = new THREE.Group();
     canopy.position.y = height * 0.29;
     treeRoot.add(canopy);
@@ -1340,6 +1649,19 @@ export function buildForestLevel(
     const crownWidthVar = 0.9 + rng() * 0.22;
     const crownHeightVar = 0.92 + rng() * 0.18;
     const baseSpin = rng() * Math.PI * 2;
+
+    // Visible woody lateral branch limbs & forks right underneath the needle-bough whorls
+    const branchSkeleton = new THREE.Mesh(coniferBranchSkeletonGeo, mats.mossyBark);
+    branchSkeleton.scale.set(
+      scale * crownWidthVar,
+      scale * crownHeightVar,
+      scale * crownWidthVar
+    );
+    branchSkeleton.rotation.y = baseSpin;
+    branchSkeleton.castShadow = false;
+    branchSkeleton.receiveShadow = true;
+    canopy.add(branchSkeleton);
+
     const tiers: Array<[THREE.BufferGeometry, number, number]> = [
       [boughGeo1, 0.65 * scale * crownHeightVar, 1.05],
       [boughGeo2, 1.95 * scale * crownHeightVar, 1.01],
@@ -1396,6 +1718,59 @@ export function buildForestLevel(
         tag: 'pine-trunk',
       });
     }
+  };
+
+  /** Slender Pacific Northwest red-alder / understory sapling (non-blocking visual foliage) */
+  const addUnderstorySapling = (x: number, z: number, scale = 1.0): void => {
+    const trunkH = (2.1 + rng() * 1.35) * scale;
+    const sapRoot = new THREE.Group();
+    sapRoot.position.set(x, 0, z);
+    group.add(sapRoot);
+
+    const leanX = (rng() - 0.5) * 0.14;
+    const leanZ = (rng() - 0.5) * 0.14;
+    const stem = new THREE.Mesh(saplingTrunkGeo, mats.mossyBark);
+    stem.scale.set(scale, trunkH, scale);
+    stem.position.y = trunkH * 0.5;
+    stem.rotation.set(leanX, rng() * Math.PI * 2, leanZ);
+    stem.castShadow = false;
+    stem.receiveShadow = true;
+    sapRoot.add(stem);
+
+    // Subtle secondary forked shoot on taller saplings
+    if (scale > 0.85) {
+      const forkAng = rng() * Math.PI * 2;
+      const fork = new THREE.Mesh(saplingTrunkGeo, mats.mossyBark);
+      fork.scale.set(scale * 0.62, trunkH * 0.55, scale * 0.62);
+      fork.position.set(Math.cos(forkAng) * 0.18 * scale, trunkH * 0.58, Math.sin(forkAng) * 0.18 * scale);
+      fork.rotation.y = -forkAng;
+      fork.rotation.z = -0.34;
+      fork.castShadow = false;
+      fork.receiveShadow = true;
+      sapRoot.add(fork);
+    }
+
+    const crown = new THREE.Group();
+    crown.position.set(leanZ * trunkH * 0.35, trunkH * 0.62, -leanX * trunkH * 0.35);
+    sapRoot.add(crown);
+
+    const foliage = new THREE.Mesh(understoryCrownGeo, mats.understoryCanopy);
+    foliage.scale.set(
+      scale * (0.88 + rng() * 0.28),
+      scale * (0.85 + rng() * 0.25),
+      scale * (0.88 + rng() * 0.28)
+    );
+    foliage.rotation.y = rng() * Math.PI * 2;
+    foliage.castShadow = true;
+    foliage.receiveShadow = true;
+    crown.add(foliage);
+
+    swayingTrees.push({
+      canopy: crown,
+      phase: rng() * Math.PI * 2,
+      speed: 0.85 + rng() * 0.65,
+      amp: 0.015 + rng() * 0.012,
+    });
   };
 
   /** Artillery-shattered gnarled dead snag with jagged broken limbs & charred base */
@@ -1652,6 +2027,119 @@ export function buildForestLevel(
       box: new THREE.Box3().setFromObject(log),
       tag: 'fallen-log',
     });
+  }
+
+  // 26 Multi-Species Pacific Northwest Understory Alder Saplings (along creek banks,
+  // cabin perimeter, camp clearing borders & trail edges — non-blocking visual foliage)
+  const understorySaplingPositions: Array<[number, number, number]> = [
+    // Creek south & north banks
+    [-25.8, -5.0, 0.92],
+    [-20.4, -4.6, 1.05],
+    [-12.6, -4.4, 0.88],
+    [-6.2, -4.2, 0.96],
+    [3.8, -4.0, 1.02],
+    [10.8, -4.2, 0.94],
+    [18.2, -3.9, 1.06],
+    [25.6, -3.5, 0.98],
+    [-23.2, 0.4, 0.95],
+    [-11.8, 0.5, 0.86],
+    [5.6, 0.8, 1.0],
+    [13.4, 0.9, 0.92],
+    [21.4, 1.2, 1.04],
+    // Ranger Cabin clearing borders
+    [-25.2, 4.2, 1.08],
+    [-25.4, 11.8, 0.96],
+    [-16.2, 14.6, 0.9],
+    [-9.8, 14.2, 0.94],
+    [-9.4, 3.2, 0.88],
+    // Tactical Camp & clearing borders
+    [7.2, 12.2, 0.96],
+    [13.6, 10.6, 1.02],
+    [25.2, 14.2, 1.05],
+    [25.4, 22.8, 0.98],
+    // South trailhead & north bunker approach borders
+    [-4.8, 26.8, 0.92],
+    [4.6, 23.4, 0.95],
+    [-5.4, -18.5, 1.04],
+    [8.8, -15.6, 0.96],
+  ];
+  for (const [ux, uz, usc] of understorySaplingPositions) {
+    addUnderstorySapling(ux, uz, usc);
+  }
+
+  // 12 Scattered Mossy Tree Stumps (with flared roots along clearing edges & woods)
+  const mossyStumpPositions: Array<[number, number, number]> = [
+    [-6.4, 27.2, 1.05],
+    [6.6, 28.4, 0.92],
+    [-10.4, 15.8, 1.12],
+    [-25.8, 8.6, 1.0],
+    [-19.6, -3.8, 0.96],
+    [8.2, -5.2, 1.08],
+    [20.4, -4.6, 0.94],
+    [-12.8, -11.4, 1.02],
+    [-21.2, -22.6, 1.15],
+    [6.2, -25.6, 0.98],
+    [11.8, 11.4, 0.9],
+    [24.6, 26.2, 1.06],
+  ];
+  for (const [stx, stz, stSc] of mossyStumpPositions) {
+    const stumpRoot = new THREE.Group();
+    stumpRoot.position.set(stx, 0, stz);
+    group.add(stumpRoot);
+
+    const stH = 0.58 + rng() * 0.42;
+    const stump = new THREE.Mesh(stumpGeo, mats.mossyBark);
+    stump.scale.set(stSc, stH * stSc, stSc);
+    stump.position.y = 0.36 * stH * stSc;
+    stump.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
+    stump.castShadow = true;
+    stump.receiveShadow = true;
+    stumpRoot.add(stump);
+
+    for (let r = 0; r < 4; r++) {
+      const ang = (r / 4) * Math.PI * 2 + rng() * 0.45;
+      const flare = new THREE.Mesh(rootFlareGeo, mats.mossyBark);
+      flare.scale.set(stSc * 0.72, stSc * 0.65, stSc * 0.72);
+      flare.position.set(Math.cos(ang) * 0.34 * stSc, 0.18 * stSc, Math.sin(ang) * 0.34 * stSc);
+      flare.rotation.y = -ang;
+      flare.rotation.z = -0.68;
+      flare.receiveShadow = true;
+      stumpRoot.add(flare);
+    }
+  }
+
+  // 5 Low Decaying Mossy Fallen Nurse Logs (with broken branch stubs, decorative ground layer)
+  const nurseLogSpecs: Array<[number, number, number, number, number]> = [
+    [-26.2, 16.4, 3.6, 0.24, 0.62],
+    [-20.8, -11.6, 3.8, 0.26, -0.44],
+    [9.4, -10.8, 3.4, 0.23, 0.38],
+    [24.2, 7.8, 3.7, 0.25, -0.52],
+    [-7.2, 16.4, 3.2, 0.22, 0.26],
+  ];
+  const nurseLogGeo = new THREE.CylinderGeometry(0.82, 1.0, 1.0, 8);
+  for (const [nx, nz, nLen, nRad, nRotY] of nurseLogSpecs) {
+    const nurseRoot = new THREE.Group();
+    nurseRoot.position.set(nx, nRad * 0.74, nz);
+    nurseRoot.rotation.y = nRotY;
+    group.add(nurseRoot);
+
+    const body = new THREE.Mesh(nurseLogGeo, mats.mossyBark);
+    body.scale.set(nRad, nLen, nRad);
+    body.rotation.z = Math.PI * 0.5;
+    body.castShadow = false;
+    body.receiveShadow = true;
+    nurseRoot.add(body);
+
+    // 2 short broken branch stubs jutting off the decaying nurse log
+    for (let b = 0; b < 2; b++) {
+      const stub = new THREE.Mesh(snagBranchGeo, mats.mossyBark);
+      const side = b === 0 ? 1 : -1;
+      stub.scale.set(0.75, 0.55 + rng() * 0.35, 0.75);
+      stub.position.set((b === 0 ? -0.28 : 0.24) * nLen, nRad * 0.75, side * nRad * 0.45);
+      stub.rotation.set(side * 0.45, 0, -0.35);
+      stub.receiveShadow = true;
+      nurseRoot.add(stub);
+    }
   }
 
   // 13 Mossy Granite Boulder Clusters (natural forest hard cover — shifted clear of trenches)
@@ -2431,6 +2919,69 @@ export function buildForestLevel(
     }
   }
 
+  // Low-Hanging Drifting Forest Fog Ribbons threading between tree trunks & over the creek
+  const fogRibbonTex = trackTex(createFogRibbonTexture());
+  const fogRibbonMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: fogRibbonTex,
+      color: 0x4e6884,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      fog: true,
+    })
+  );
+  const fogRibbonGeo = new THREE.PlaneGeometry(11.5, 2.6);
+  const fogRibbons: FogRibbonEntity[] = [];
+  const fogRibbonSpecs: Array<[number, number, number, number, number]> = [
+    // Hovering along the shallow forest creek
+    [-25.0, 1.05, -2.8, 0.12, 1.1],
+    [-16.0, 1.2, -2.3, -0.06, 1.0],
+    [-7.5, 1.0, -2.1, 0.08, 1.15],
+    [2.5, 1.15, -1.9, -0.1, 1.05],
+    [11.5, 1.05, -1.6, 0.06, 1.1],
+    [21.0, 1.25, -1.0, -0.08, 1.15],
+    // Threading through the NW & SW pine hollows
+    [-24.0, 1.45, -16.5, 0.42, 1.2],
+    [-15.5, 1.3, -22.0, -0.35, 1.1],
+    [-22.0, 1.5, -27.5, 0.25, 1.15],
+    [-22.5, 1.25, 19.5, 0.55, 1.1],
+    [-14.5, 1.35, 24.5, -0.28, 1.05],
+    [-26.5, 1.4, 7.5, 1.48, 1.0],
+    // Cabin clearing, logging trail & bunker ridge mist wisps
+    [-9.5, 1.15, 11.5, 0.72, 0.95],
+    [-1.2, 1.1, 22.5, 0.18, 1.0],
+    [-1.5, 1.2, 11.0, -0.22, 0.95],
+    [1.0, 1.25, -14.5, 0.3, 1.05],
+    [7.5, 1.35, -25.0, -0.4, 1.1],
+    // East creek woods & camp perimeter
+    [21.5, 1.4, -10.5, 0.5, 1.15],
+    [14.5, 1.25, 8.5, -0.45, 1.0],
+    [24.5, 1.35, 18.0, 1.25, 1.05],
+  ];
+  for (let i = 0; i < fogRibbonSpecs.length; i++) {
+    const [fx, fy, fz, rotY, sc] = fogRibbonSpecs[i];
+    const ribbon = new THREE.Mesh(fogRibbonGeo, fogRibbonMat);
+    ribbon.position.set(fx, fy, fz);
+    ribbon.rotation.y = rotY;
+    ribbon.scale.set(sc, 0.85 + (i % 3) * 0.14, 1);
+    ribbon.renderOrder = 2;
+    group.add(ribbon);
+
+    fogRibbons.push({
+      mesh: ribbon,
+      baseX: fx,
+      baseY: fy,
+      baseZ: fz,
+      driftDirX: Math.cos(rotY),
+      driftDirZ: -Math.sin(rotY),
+      driftSpeed: 0.12 + (i % 4) * 0.035,
+      driftSpan: 2.2 + (i % 3) * 0.8,
+      phase: i * 1.13,
+    });
+  }
+
   // Live Falling Rain Particle System (pooled THREE.Points with in-place Float32Array)
   const RAIN_COUNT = 1600;
   const RAIN_HALF_SPAN = 34.0;
@@ -2945,6 +3496,8 @@ export function buildForestLevel(
       rainMat.size = 0.44;
       rainSpeedScale = 1.15;
       sunbeamGroup.visible = false;
+      fogRibbonMat.color.setHex(0x4b6582);
+      fogRibbonMat.opacity = 0.16;
 
       headlightMat.emissiveIntensity = 2.4;
       taillightMat.emissiveIntensity = 2.2;
@@ -2973,6 +3526,8 @@ export function buildForestLevel(
       rainMat.size = 0.4;
       rainSpeedScale = 0.95;
       sunbeamGroup.visible = false;
+      fogRibbonMat.color.setHex(0x96a8b6);
+      fogRibbonMat.opacity = 0.22;
 
       headlightMat.emissiveIntensity = 1.1;
       taillightMat.emissiveIntensity = 1.2;
@@ -3002,6 +3557,8 @@ export function buildForestLevel(
       rainMat.size = 0.24;
       rainSpeedScale = 0.28;
       sunbeamGroup.visible = true;
+      fogRibbonMat.color.setHex(0xffecd0);
+      fogRibbonMat.opacity = 0.1;
 
       headlightMat.emissiveIntensity = 0.45;
       taillightMat.emissiveIntensity = 0.6;
@@ -3068,6 +3625,15 @@ export function buildForestLevel(
       const creekY = 0.016 + Math.sin(elapsed * 2.1) * 0.003;
       for (const cw of creekWaterMeshes) {
         cw.position.y = creekY;
+      }
+
+      // 2b. Low-hanging drifting forest ground-fog ribbons
+      const fogDriftScale = currentPreset === 'harsh_sun' ? 0.55 : 1.0;
+      for (const rib of fogRibbons) {
+        const slide = Math.sin(elapsed * rib.driftSpeed * fogDriftScale + rib.phase) * rib.driftSpan;
+        rib.mesh.position.x = rib.baseX + rib.driftDirX * slide;
+        rib.mesh.position.z = rib.baseZ + rib.driftDirZ * slide;
+        rib.mesh.position.y = rib.baseY + Math.sin(elapsed * 0.42 + rib.phase) * 0.14;
       }
 
       // 3. Organic conifer canopy wind sway (GPU hierarchical wind + gentle crown sway)

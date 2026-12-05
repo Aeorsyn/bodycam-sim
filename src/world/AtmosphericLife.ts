@@ -101,17 +101,20 @@ function createMistTexture(): THREE.CanvasTexture {
   const ctx = c.getContext('2d')!;
 
   const puffs: Array<[number, number, number, number]> = [
-    [64, 66, 56, 0.42],
-    [46, 58, 38, 0.32],
-    [84, 60, 36, 0.3],
-    [60, 48, 32, 0.25],
-    [72, 76, 40, 0.26],
+    [64, 68, 56, 0.36],
+    [40, 62, 38, 0.28],
+    [88, 62, 36, 0.27],
+    [54, 52, 34, 0.24],
+    [76, 74, 42, 0.25],
+    [28, 70, 26, 0.18],
+    [100, 68, 26, 0.17],
   ];
 
   for (const [px, py, r, alpha] of puffs) {
-    const g = ctx.createRadialGradient(px, py, r * 0.08, px, py, r);
+    const g = ctx.createRadialGradient(px, py, r * 0.06, px, py, r);
     g.addColorStop(0, `rgba(255, 255, 255, ${alpha})`);
-    g.addColorStop(0.55, `rgba(242, 246, 250, ${(alpha * 0.42).toFixed(3)})`);
+    g.addColorStop(0.45, `rgba(244, 248, 252, ${(alpha * 0.48).toFixed(3)})`);
+    g.addColorStop(0.78, `rgba(238, 244, 250, ${(alpha * 0.16).toFixed(3)})`);
     g.addColorStop(1, 'rgba(240, 245, 250, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -128,13 +131,17 @@ function createMistTexture(): THREE.CanvasTexture {
 /**
  * Builds an arched, tapered botanical frond geometry (origin at stem base,
  * extending along +Z and arching upward then gracefully drooping).
+ * Optional serration adds scalloped pinnae undulations along fern edges,
+ * and tipCurl adds natural downward tip curvature.
  */
 function createArchedFrondGeometry(
   length: number,
   maxWidth: number,
   archHeight: number,
   droop: number,
-  segments = 7
+  segments = 7,
+  serration = 0,
+  tipCurl = 0
 ): THREE.BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -144,18 +151,25 @@ function createArchedFrondGeometry(
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
     const z = t * length;
-    // Arch rises quickly then droops smoothly toward tip
-    const y = Math.sin(t * Math.PI * 0.85) * archHeight - t * t * droop;
-    // Tapered organic width profile (narrow base, broad middle, pointed tip)
-    const widthProfile = Math.sin(Math.pow(t, 0.65) * Math.PI);
-    const halfW = maxWidth * 0.5 * widthProfile;
-    // Slight V-fold along midrib for 3D catch-light depth
-    const foldDrop = halfW * 0.22;
+    // Arch rises smoothly then droops with optional delicate tip curl
+    const curlDrop = tipCurl > 0 ? t * t * t * t * tipCurl : 0;
+    const y = Math.sin(t * Math.PI * 0.84) * archHeight - t * t * droop - curlDrop;
+    // Tapered organic width profile (narrow stem base, broad middle, pointed tip)
+    const baseProfile = Math.sin(Math.pow(t, 0.62) * Math.PI);
+    const pinnaScallop =
+      serration > 0 && i > 0 && i < segments
+        ? 1.0 - serration * (i % 2 === 0 ? 0.15 : 0.85)
+        : 1.0;
+    const halfW = maxWidth * 0.5 * baseProfile * pinnaScallop;
+    // Slight V-fold along midrib + subtle upward cup near base for 3D catch-light depth
+    const foldDrop = halfW * (0.24 + t * 0.08);
+    // Subtle organic lateral curve so fronds don't look ruler-straight
+    const lateralSway = Math.sin(t * Math.PI) * maxWidth * 0.06;
 
     // Left edge, center midrib, right edge
-    positions.push(-halfW, y - foldDrop, z);
-    positions.push(0, y, z);
-    positions.push(halfW, y - foldDrop, z);
+    positions.push(-halfW + lateralSway, y - foldDrop, z);
+    positions.push(lateralSway, y, z);
+    positions.push(halfW + lateralSway, y - foldDrop, z);
 
     normals.push(-0.28, 0.94, 0.15);
     normals.push(0, 1, 0);
@@ -188,15 +202,15 @@ function createArchedFrondGeometry(
 
 /** Curved grass/weed blade geometry (origin at ground base, curving upward + outward) */
 function createWeedBladeGeometry(height: number, width: number, bend: number): THREE.BufferGeometry {
-  const segments = 4;
+  const segments = 5;
   const positions: number[] = [];
   const indices: number[] = [];
 
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
-    const y = t * height;
+    const y = t * height - t * t * t * (height * 0.12);
     const z = t * t * bend;
-    const halfW = width * 0.5 * (1 - t * 0.88);
+    const halfW = width * 0.5 * (1 - t * 0.9);
     positions.push(-halfW, y, z);
     positions.push(halfW, y, z);
 
@@ -215,21 +229,29 @@ function createWeedBladeGeometry(height: number, width: number, bend: number): T
   return geo;
 }
 
-/** Tapered organic diamond leaf geometry for shrubs & ivy */
+/** Tapered cupped organic leaf geometry with arched midrib and drooping tip for shrubs, brambles & ivy */
 function createLeafCardGeometry(length: number, width: number): THREE.BufferGeometry {
   const hw = width * 0.5;
+  const hwUpper = width * 0.34;
   const positions = new Float32Array([
-    0, 0, 0,
-    -hw, 0.015, length * 0.38,
-    0, 0.032, length * 0.45,
-    hw, 0.015, length * 0.38,
-    0, -0.02, length,
+    0, 0, 0, // 0: petiole base
+    -hw, 0.012, length * 0.32, // 1: lower-left margin
+    0, 0.036, length * 0.36, // 2: lower midrib arch
+    hw, 0.012, length * 0.32, // 3: lower-right margin
+    -hwUpper, 0.008, length * 0.68, // 4: upper-left margin
+    0, 0.024, length * 0.72, // 5: upper midrib arch
+    hwUpper, 0.008, length * 0.68, // 6: upper-right margin
+    0, -0.028, length, // 7: drooping pointed tip
   ]);
   const indices = [
     0, 1, 2,
     0, 2, 3,
     1, 4, 2,
-    2, 4, 3,
+    2, 4, 5,
+    2, 5, 6,
+    2, 6, 3,
+    4, 7, 5,
+    5, 7, 6,
   ];
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -240,10 +262,10 @@ function createLeafCardGeometry(length: number, width: number): THREE.BufferGeom
 
 /**
  * Arched thorny bramble cane geometry (origin at root base, arching upward
- * along +Y/+Z with alternating sharp thorns jutting off the stem).
+ * along +Y/+Z with organic whip-droop and alternating sharp thorns jutting off the stem).
  */
 function createBrambleCaneGeometry(length: number, archHeight: number): THREE.BufferGeometry {
-  const segments = 7;
+  const segments = 9;
   const sides = 4;
   const positions: number[] = [];
   const indices: number[] = [];
@@ -251,16 +273,20 @@ function createBrambleCaneGeometry(length: number, archHeight: number): THREE.Bu
   for (let i = 0; i <= segments; i++) {
     const t = i / segments;
     const z = t * length;
-    const y = Math.sin(t * Math.PI * 0.88) * archHeight - t * t * (archHeight * 0.35);
-    const xWobble = Math.sin(t * Math.PI * 2.2) * 0.045;
-    const radius = 0.017 * (1 - t * 0.62);
+    const y =
+      Math.sin(t * Math.PI * 0.86) * archHeight -
+      t * t * (archHeight * 0.36) -
+      t * t * t * (archHeight * 0.14);
+    const xWobble = Math.sin(t * Math.PI * 2.35) * 0.055 + Math.cos(t * Math.PI * 1.1) * 0.018;
+    const radius = 0.018 * (1 - t * 0.68);
 
     // Approximate tangent for cross-section orientation
     const tNext = Math.min(1, t + 0.02);
     const dz = tNext * length - z;
     const dy =
-      Math.sin(tNext * Math.PI * 0.88) * archHeight -
-      tNext * tNext * (archHeight * 0.35) -
+      Math.sin(tNext * Math.PI * 0.86) * archHeight -
+      tNext * tNext * (archHeight * 0.36) -
+      tNext * tNext * tNext * (archHeight * 0.14) -
       y;
     const tLen = Math.max(1e-4, Math.hypot(dy, dz));
     const ny = dz / tLen;
@@ -287,7 +313,7 @@ function createBrambleCaneGeometry(length: number, archHeight: number): THREE.Bu
     if (i >= 1 && i <= segments - 1) {
       const baseIdx = positions.length / 3;
       const sideSign = i % 2 === 0 ? 1 : -1;
-      const thornLen = 0.048 * (1 - t * 0.3);
+      const thornLen = 0.052 * (1 - t * 0.32);
       positions.push(
         xWobble + sideSign * radius * 0.8,
         y + 0.008,
@@ -296,8 +322,8 @@ function createBrambleCaneGeometry(length: number, archHeight: number): THREE.Bu
         y - 0.008,
         z + 0.014,
         xWobble + sideSign * (radius + thornLen),
-        y + 0.018,
-        z - 0.006
+        y + 0.02,
+        z - 0.01
       );
       indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
       indices.push(baseIdx, baseIdx + 2, baseIdx + 1);
@@ -312,13 +338,14 @@ function createBrambleCaneGeometry(length: number, archHeight: number): THREE.Bu
 }
 
 /**
- * Compound dense tuft of 6 arched wild sedge / tall forest grass blades merged
- * into a single BufferGeometry to keep draw calls low.
+ * Compound dense tuft of 7 gracefully arched wild sedge / tall forest grass blades
+ * merged into a single BufferGeometry to keep draw calls low while adding organic
+ * parabolic bend, tip curl, and subtle lateral twist.
  */
 function createTallGrassTuftGeometry(): THREE.BufferGeometry {
   const positions: number[] = [];
   const indices: number[] = [];
-  const segments = 5;
+  const segments = 7;
 
   const bladeSpecs: ReadonlyArray<{
     angle: number;
@@ -327,13 +354,15 @@ function createTallGrassTuftGeometry(): THREE.BufferGeometry {
     width: number;
     bend: number;
     droop: number;
+    twist: number;
   }> = [
-    { angle: 0.0, offsetR: 0.02, height: 0.96, width: 0.052, bend: 0.34, droop: 0.12 },
-    { angle: 1.05, offsetR: 0.05, height: 0.84, width: 0.046, bend: 0.28, droop: 0.09 },
-    { angle: 2.18, offsetR: 0.04, height: 1.08, width: 0.055, bend: 0.42, droop: 0.16 },
-    { angle: 3.14, offsetR: 0.06, height: 0.78, width: 0.044, bend: 0.25, droop: 0.08 },
-    { angle: 4.25, offsetR: 0.03, height: 0.92, width: 0.048, bend: 0.36, droop: 0.14 },
-    { angle: 5.32, offsetR: 0.05, height: 0.88, width: 0.045, bend: 0.31, droop: 0.1 },
+    { angle: 0.0, offsetR: 0.02, height: 0.98, width: 0.054, bend: 0.38, droop: 0.18, twist: 0.18 },
+    { angle: 0.92, offsetR: 0.05, height: 0.85, width: 0.046, bend: 0.31, droop: 0.13, twist: -0.22 },
+    { angle: 1.86, offsetR: 0.04, height: 1.12, width: 0.056, bend: 0.46, droop: 0.24, twist: 0.15 },
+    { angle: 2.78, offsetR: 0.06, height: 0.78, width: 0.044, bend: 0.27, droop: 0.11, twist: -0.16 },
+    { angle: 3.74, offsetR: 0.03, height: 0.94, width: 0.05, bend: 0.39, droop: 0.19, twist: 0.24 },
+    { angle: 4.65, offsetR: 0.05, height: 0.89, width: 0.045, bend: 0.34, droop: 0.15, twist: -0.19 },
+    { angle: 5.52, offsetR: 0.02, height: 1.04, width: 0.048, bend: 0.42, droop: 0.22, twist: 0.12 },
   ];
 
   for (const spec of bladeSpecs) {
@@ -345,15 +374,17 @@ function createTallGrassTuftGeometry(): THREE.BufferGeometry {
 
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
-      const y = t * spec.height - t * t * t * spec.droop;
-      const radial = t * t * spec.bend;
-      const halfW = spec.width * 0.5 * (1 - t * 0.92);
+      // Graceful parabolic rise with heavier gravity droop toward the fine tip
+      const y = t * spec.height - t * t * t * spec.droop - t * t * t * t * (spec.droop * 0.35);
+      const radial = (t * t * 0.72 + t * t * t * 0.28) * spec.bend;
+      const halfW = spec.width * 0.5 * (1 - t * 0.93);
 
-      // Local forward along (cosA, sinA), lateral along (-sinA, cosA)
+      // Subtle twist along blade length so specular light glints naturally
+      const twistAng = spec.angle + t * spec.twist;
       const cx = ox + cosA * radial;
       const cz = oz + sinA * radial;
-      const lx = -sinA * halfW;
-      const lz = cosA * halfW;
+      const lx = -Math.sin(twistAng) * halfW;
+      const lz = Math.cos(twistAng) * halfW;
 
       positions.push(cx - lx, y, cz - lz);
       positions.push(cx + lx, y, cz + lz);
@@ -379,14 +410,14 @@ function createTallGrassTuftGeometry(): THREE.BufferGeometry {
  * underside junction, dome rising along +Y with slight flared rim).
  */
 function createMushroomCapGeometry(radius: number, height: number): THREE.BufferGeometry {
-  const radialSegs = 9;
+  const radialSegs = 10;
   const ringProfile: ReadonlyArray<[number, number]> = [
     [0.0, height],
-    [0.34, height * 0.94],
-    [0.68, height * 0.7],
-    [0.95, height * 0.28],
-    [1.0, 0.0],
-    [0.86, -height * 0.08],
+    [0.32, height * 0.95],
+    [0.65, height * 0.72],
+    [0.93, height * 0.31],
+    [1.02, 0.02 * height],
+    [0.88, -height * 0.09],
     [0.24, 0.0],
   ];
 
@@ -401,7 +432,7 @@ function createMushroomCapGeometry(radius: number, height: number): THREE.Buffer
     for (let s = 0; s < radialSegs; s++) {
       const a = (s / radialSegs) * Math.PI * 2;
       // Subtle organic rim undulation
-      const wobble = r >= 3 && r <= 5 ? 1 + Math.sin(a * 3) * 0.06 : 1;
+      const wobble = r >= 3 && r <= 5 ? 1 + Math.sin(a * 3) * 0.065 + Math.cos(a * 2) * 0.03 : 1;
       const rad = radius * rFrac * wobble;
       positions.push(Math.cos(a) * rad, y, Math.sin(a) * rad);
     }
@@ -433,10 +464,11 @@ function createMushroomCapGeometry(radius: number, height: number): THREE.Buffer
 
 /**
  * Drooping mossy lichen / Spanish moss curtain geometry (origin at top
- * attachment point y=0, hanging downward along -Y with scalloped taper).
+ * attachment point y=0, hanging downward along -Y with scalloped taper
+ * and subtle helical twist so curtains read volumetrically from all angles).
  */
 function createHangingMossGeometry(length: number, maxWidth: number): THREE.BufferGeometry {
-  const segments = 7;
+  const segments = 9;
   const positions: number[] = [];
   const indices: number[] = [];
 
@@ -444,15 +476,23 @@ function createHangingMossGeometry(length: number, maxWidth: number): THREE.Buff
     const t = i / segments;
     const y = -t * length;
     // Irregular scalloped lichen taper: fuller near top, frayed wisps at tip
-    const scallop = 0.78 + 0.22 * Math.sin(t * Math.PI * 4.5);
-    const taper = Math.pow(1 - t, 0.72) * (0.35 + 0.65 * Math.sin(Math.min(1, t * 2.4) * Math.PI * 0.5));
+    const scallop = 0.74 + 0.26 * Math.sin(t * Math.PI * 5.2);
+    const taper = Math.pow(1 - t, 0.7) * (0.35 + 0.65 * Math.sin(Math.min(1, t * 2.5) * Math.PI * 0.5));
     const halfW = maxWidth * 0.5 * taper * scallop;
-    const zWave = Math.sin(t * Math.PI * 2.1) * 0.04;
-    const fold = halfW * 0.25;
+    const zWave = Math.sin(t * Math.PI * 2.3) * 0.048;
+    const twist = t * 0.85;
+    const cosT = Math.cos(twist);
+    const sinT = Math.sin(twist);
+    const fold = halfW * 0.28;
 
-    positions.push(-halfW, y, zWave - fold);
-    positions.push(0, y, zWave + fold);
-    positions.push(halfW, y, zWave - fold);
+    const lx = -halfW * cosT;
+    const lz = -halfW * sinT;
+    const rx = halfW * cosT;
+    const rz = halfW * sinT;
+
+    positions.push(lx, y, zWave + lz - fold * cosT);
+    positions.push(0, y, zWave + fold * cosT);
+    positions.push(rx, y, zWave + rz - fold * cosT);
 
     if (i < segments) {
       const row = i * 3;
@@ -466,6 +506,55 @@ function createHangingMossGeometry(length: number, maxWidth: number): THREE.Buff
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Slender slightly curved fallen pine needle geometry for airborne forest debris */
+function createPineNeedleGeometry(): THREE.BufferGeometry {
+  const len = 0.095;
+  const hw = 0.0045;
+  const positions = new Float32Array([
+    0, 0, -len * 0.5,
+    -hw, 0.003, -len * 0.12,
+    hw, 0.003, -len * 0.12,
+    -hw * 0.85, 0.004, len * 0.22,
+    hw * 0.85, 0.004, len * 0.22,
+    0, -0.002, len * 0.5,
+  ]);
+  const indices = [
+    0, 1, 2,
+    1, 3, 2,
+    2, 3, 4,
+    3, 5, 4,
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Tiny curled drifting forest leaf fleck geometry that glints in sunlight & flashlights */
+function createAirborneLeafFleckGeometry(): THREE.BufferGeometry {
+  const l = 0.056;
+  const hw = 0.019;
+  const positions = new Float32Array([
+    0, 0.002, -l * 0.5,
+    -hw, -0.004, -l * 0.06,
+    0, 0.007, 0.0,
+    hw, -0.004, -l * 0.06,
+    0, -0.005, l * 0.5,
+  ]);
+  const indices = [
+    0, 1, 2,
+    0, 2, 3,
+    1, 4, 2,
+    2, 4, 3,
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -609,6 +698,7 @@ interface FoliageSwayEntry {
   ampX: number;
   ampZ: number;
   freq: number;
+  gustWeight?: number;
 }
 
 export function createAtmosphericLife(config: AtmosphericLifeConfig): AtmosphericLifeSystem {
@@ -620,6 +710,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
+  const instancedMeshes: THREE.InstancedMesh[] = [];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -632,6 +723,10 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
   const trackTex = <T extends THREE.Texture>(t: T): T => {
     textures.push(t);
     return t;
+  };
+  const trackInstanced = (im: THREE.InstancedMesh): THREE.InstancedMesh => {
+    instancedMeshes.push(im);
+    return im;
   };
 
   const { bounds } = config;
@@ -749,6 +844,129 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     const pollenPoints = new THREE.Points(pollenGeo, pollenMat);
     pollenPoints.frustumCulled = false;
     group.add(pollenPoints);
+  }
+
+  // ==========================================================================
+  // 2b. Slow-Tumbling Airborne Forest Debris / Fallen Pine Needles
+  //     (lit InstancedMeshes catching sunlight & flashlight beams naturally)
+  // ==========================================================================
+  const hasForestFlora =
+    (config.fireflyCount ?? 0) > 0 ||
+    (config.foliage?.some(
+      (f) =>
+        f.kind === 'fern' ||
+        f.kind === 'bramble' ||
+        f.kind === 'tallgrass' ||
+        f.kind === 'mushroom' ||
+        f.kind === 'hanging_moss'
+    ) ??
+      false);
+
+  const debrisTotal =
+    pollenCount > 0 ? Math.min(84, Math.max(20, Math.floor(pollenCount * (hasForestFlora ? 0.34 : 0.16)))) : 0;
+  const needleCount = hasForestFlora ? Math.floor(debrisTotal * 0.6) : Math.floor(debrisTotal * 0.25);
+  const leafFleckCount = Math.max(0, debrisTotal - needleCount);
+
+  let debrisX: Float32Array | null = null;
+  let debrisY: Float32Array | null = null;
+  let debrisZ: Float32Array | null = null;
+  let debrisRotX: Float32Array | null = null;
+  let debrisRotY: Float32Array | null = null;
+  let debrisRotZ: Float32Array | null = null;
+  let debrisSpinX: Float32Array | null = null;
+  let debrisSpinY: Float32Array | null = null;
+  let debrisSpinZ: Float32Array | null = null;
+  let debrisFall: Float32Array | null = null;
+  let debrisDrift: Float32Array | null = null;
+  let debrisPhase: Float32Array | null = null;
+  let debrisScale: Float32Array | null = null;
+  let needleInstanced: THREE.InstancedMesh | null = null;
+  let leafFleckInstanced: THREE.InstancedMesh | null = null;
+  const debrisDummy = new THREE.Object3D();
+
+  if (debrisTotal > 0) {
+    debrisX = new Float32Array(debrisTotal);
+    debrisY = new Float32Array(debrisTotal);
+    debrisZ = new Float32Array(debrisTotal);
+    debrisRotX = new Float32Array(debrisTotal);
+    debrisRotY = new Float32Array(debrisTotal);
+    debrisRotZ = new Float32Array(debrisTotal);
+    debrisSpinX = new Float32Array(debrisTotal);
+    debrisSpinY = new Float32Array(debrisTotal);
+    debrisSpinZ = new Float32Array(debrisTotal);
+    debrisFall = new Float32Array(debrisTotal);
+    debrisDrift = new Float32Array(debrisTotal);
+    debrisPhase = new Float32Array(debrisTotal);
+    debrisScale = new Float32Array(debrisTotal);
+
+    const debrisMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.54,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      })
+    );
+
+    const needlePalette = [0x4c582b, 0x6b5630, 0x5c4728, 0x3b4d27, 0x7a6035];
+    const leafPalette = [0x6e4f28, 0x564d26, 0x7d4c24, 0x45562b, 0x8a6a36, 0x5e3b22];
+    const tmpColor = new THREE.Color();
+
+    for (let i = 0; i < debrisTotal; i++) {
+      debrisX[i] = bounds.minX + rng() * spanX;
+      debrisY[i] = bounds.minY + 0.6 + rng() * Math.max(1.2, spanY - 0.8);
+      debrisZ[i] = bounds.minZ + rng() * spanZ;
+      debrisRotX[i] = rng() * Math.PI * 2;
+      debrisRotY[i] = rng() * Math.PI * 2;
+      debrisRotZ[i] = rng() * Math.PI * 2;
+      const isNeedle = i < needleCount;
+      debrisSpinX[i] = (rng() - 0.5) * (isNeedle ? 1.8 : 1.35);
+      debrisSpinY[i] = (rng() - 0.5) * (isNeedle ? 1.5 : 1.75);
+      debrisSpinZ[i] = (rng() - 0.5) * (isNeedle ? 1.9 : 1.4);
+      debrisFall[i] = (isNeedle ? 0.16 : 0.11) + rng() * 0.14;
+      debrisDrift[i] = 0.26 + rng() * 0.45;
+      debrisPhase[i] = rng() * Math.PI * 2;
+      debrisScale[i] = 0.78 + rng() * 0.62;
+    }
+
+    if (needleCount > 0) {
+      const needleGeo = trackGeo(createPineNeedleGeometry());
+      needleInstanced = trackInstanced(new THREE.InstancedMesh(needleGeo, debrisMat, needleCount));
+      needleInstanced.frustumCulled = false;
+      for (let i = 0; i < needleCount; i++) {
+        debrisDummy.position.set(debrisX[i], debrisY[i], debrisZ[i]);
+        debrisDummy.rotation.set(debrisRotX[i], debrisRotY[i], debrisRotZ[i]);
+        debrisDummy.scale.setScalar(debrisScale[i]);
+        debrisDummy.updateMatrix();
+        needleInstanced.setMatrixAt(i, debrisDummy.matrix);
+        tmpColor.setHex(needlePalette[Math.floor(rng() * needlePalette.length)]);
+        needleInstanced.setColorAt(i, tmpColor);
+      }
+      needleInstanced.instanceMatrix.needsUpdate = true;
+      if (needleInstanced.instanceColor) needleInstanced.instanceColor.needsUpdate = true;
+      group.add(needleInstanced);
+    }
+
+    if (leafFleckCount > 0) {
+      const leafFleckGeo = trackGeo(createAirborneLeafFleckGeometry());
+      leafFleckInstanced = trackInstanced(
+        new THREE.InstancedMesh(leafFleckGeo, debrisMat, leafFleckCount)
+      );
+      leafFleckInstanced.frustumCulled = false;
+      for (let j = 0; j < leafFleckCount; j++) {
+        const i = needleCount + j;
+        debrisDummy.position.set(debrisX[i], debrisY[i], debrisZ[i]);
+        debrisDummy.rotation.set(debrisRotX[i], debrisRotY[i], debrisRotZ[i]);
+        debrisDummy.scale.setScalar(debrisScale[i]);
+        debrisDummy.updateMatrix();
+        leafFleckInstanced.setMatrixAt(j, debrisDummy.matrix);
+        tmpColor.setHex(leafPalette[Math.floor(rng() * leafPalette.length)]);
+        leafFleckInstanced.setColorAt(j, tmpColor);
+      }
+      leafFleckInstanced.instanceMatrix.needsUpdate = true;
+      if (leafFleckInstanced.instanceColor) leafFleckInstanced.instanceColor.needsUpdate = true;
+      group.add(leafFleckInstanced);
+    }
   }
 
   // ==========================================================================
@@ -1123,8 +1341,9 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
 
   if (config.foliage && config.foliage.length > 0) {
     // Shared botanical geometries
-    const palmFrondGeo = trackGeo(createArchedFrondGeometry(2.35, 0.72, 0.68, 0.72, 8));
-    const fernFrondGeo = trackGeo(createArchedFrondGeometry(0.72, 0.24, 0.28, 0.24, 6));
+    const palmFrondGeo = trackGeo(createArchedFrondGeometry(2.35, 0.72, 0.68, 0.72, 8, 0, 0.06));
+    const fernFrondGeo = trackGeo(createArchedFrondGeometry(0.76, 0.26, 0.3, 0.25, 8, 0.18, 0.08));
+    const fernInnerFrondGeo = trackGeo(createArchedFrondGeometry(0.58, 0.21, 0.34, 0.16, 7, 0.16, 0.05));
     const shrubLeafGeo = trackGeo(createLeafCardGeometry(0.46, 0.28));
     const ivyLeafGeo = trackGeo(createLeafCardGeometry(0.24, 0.19));
     const weedBladeGeo = trackGeo(createWeedBladeGeometry(0.38, 0.045, 0.14));
@@ -1138,6 +1357,22 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     const mushroomStemGeo = trackGeo(new THREE.CylinderGeometry(0.016, 0.026, 0.13, 6));
     const hangingMossGeo = trackGeo(createHangingMossGeometry(1.18, 0.28));
 
+    // Helper to build tracked double-sided botanical material palettes with per-variant
+    // hue tinting and subtle wet-leaf specular sheen (roughness / metalness variation)
+    const makeFoliagePalette = (
+      specs: ReadonlyArray<{ color: number; roughness: number; metalness?: number }>
+    ): THREE.MeshStandardMaterial[] =>
+      specs.map((s) =>
+        trackMat(
+          new THREE.MeshStandardMaterial({
+            color: s.color,
+            roughness: s.roughness,
+            metalness: s.metalness ?? 0.0,
+            side: THREE.DoubleSide,
+          })
+        )
+      );
+
     // Shared organic foliage materials
     const palmBarkMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0x5c4b3b, roughness: 0.94 })
@@ -1145,116 +1380,101 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     const palmFrondMatA = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x2d4a26,
-        roughness: 0.76,
+        roughness: 0.72,
+        metalness: 0.02,
         side: THREE.DoubleSide,
       })
     );
     const palmFrondMatB = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x3b5c2f,
-        roughness: 0.72,
+        roughness: 0.66,
+        metalness: 0.03,
         side: THREE.DoubleSide,
       })
     );
-    const shrubMatA = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x2a4124,
-        roughness: 0.82,
-        side: THREE.DoubleSide,
-      })
-    );
-    const shrubMatB = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3c5830,
-        roughness: 0.78,
-        side: THREE.DoubleSide,
-      })
-    );
-    const fernMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x35592b,
-        roughness: 0.72,
-        side: THREE.DoubleSide,
-      })
-    );
+
+    // Per-cluster botanical palettes: deep emerald, olive, damp brown-green, autumn-tipped
+    const shrubPalette = makeFoliagePalette([
+      { color: 0x223b1e, roughness: 0.58, metalness: 0.04 }, // wet deep emerald
+      { color: 0x2e4a25, roughness: 0.64, metalness: 0.03 }, // damp forest laurel
+      { color: 0x3e562b, roughness: 0.74, metalness: 0.01 }, // woodland olive
+      { color: 0x384424, roughness: 0.68, metalness: 0.02 }, // damp brown-green
+      { color: 0x486131, roughness: 0.7, metalness: 0.02 }, // sunlit mossy green
+      { color: 0x564c29, roughness: 0.78 }, // autumn-tipped russet-olive
+    ]);
+    const fernPalette = makeFoliagePalette([
+      { color: 0x254b21, roughness: 0.52, metalness: 0.05 }, // dewy deep emerald
+      { color: 0x335c29, roughness: 0.6, metalness: 0.03 }, // lush woodland green
+      { color: 0x445e2b, roughness: 0.68, metalness: 0.02 }, // subtle olive-moss
+      { color: 0x3b4c25, roughness: 0.58, metalness: 0.03 }, // damp shade brown-green
+      { color: 0x4e6c2e, roughness: 0.64, metalness: 0.02 }, // bright young frond
+      { color: 0x5d5629, roughness: 0.74 }, // autumn-tipped bracken
+    ]);
     const weedMatA = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x4b562d,
-        roughness: 0.88,
+        roughness: 0.84,
         side: THREE.DoubleSide,
       })
     );
     const weedMatB = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x676938,
-        roughness: 0.9,
+        roughness: 0.88,
         side: THREE.DoubleSide,
       })
     );
     const ivyMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0x243e21,
-        roughness: 0.74,
+        roughness: 0.62,
+        metalness: 0.03,
         side: THREE.DoubleSide,
       })
     );
     const woodyStemMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x443629, roughness: 0.92 })
+      new THREE.MeshStandardMaterial({ color: 0x443629, roughness: 0.9 })
     );
-    const brambleStemMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b2a22,
-        roughness: 0.94,
-        side: THREE.DoubleSide,
-      })
-    );
-    const brambleLeafMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x253820,
-        roughness: 0.84,
-        side: THREE.DoubleSide,
-      })
-    );
-    const tallgrassMatA = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x375126,
-        roughness: 0.82,
-        side: THREE.DoubleSide,
-      })
-    );
-    const tallgrassMatB = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x56622d,
-        roughness: 0.86,
-        side: THREE.DoubleSide,
-      })
-    );
-    const mushroomCapMatA = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x6e432a, roughness: 0.68 })
-    );
-    const mushroomCapMatB = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xb49f7a, roughness: 0.75 })
-    );
-    const mushroomCapMatC = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x7b3124, roughness: 0.65 })
-    );
-    const mushroomStemMat = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xc8bea6, roughness: 0.86 })
-    );
-    const hangingMossMatA = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x5d6c4b,
-        roughness: 0.94,
-        side: THREE.DoubleSide,
-      })
-    );
-    const hangingMossMatB = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x445637,
-        roughness: 0.96,
-        side: THREE.DoubleSide,
-      })
-    );
+    const brambleStemPalette = makeFoliagePalette([
+      { color: 0x34241d, roughness: 0.8, metalness: 0.02 }, // wet dark thornwood
+      { color: 0x453227, roughness: 0.88 }, // weathered brown cane
+      { color: 0x3c2b24, roughness: 0.76, metalness: 0.03 }, // damp reddish-bark cane
+    ]);
+    const brambleLeafPalette = makeFoliagePalette([
+      { color: 0x1e331a, roughness: 0.58, metalness: 0.04 }, // wet dark emerald
+      { color: 0x2d4121, roughness: 0.68, metalness: 0.02 }, // deep olive bramble
+      { color: 0x393e22, roughness: 0.74, metalness: 0.01 }, // damp brown-green
+      { color: 0x4e4022, roughness: 0.76 }, // autumn-tipped bronze-green
+      { color: 0x472d23, roughness: 0.66, metalness: 0.02 }, // russet-plum thorn leaf
+    ]);
+    const tallgrassPalette = makeFoliagePalette([
+      { color: 0x2d4a22, roughness: 0.64, metalness: 0.03 }, // wet sedge emerald
+      { color: 0x415827, roughness: 0.72, metalness: 0.02 }, // woodland olive
+      { color: 0x4b5126, roughness: 0.76, metalness: 0.01 }, // damp marsh brown-green
+      { color: 0x62632f, roughness: 0.82 }, // golden-olive dry-tipped
+      { color: 0x736535, roughness: 0.86 }, // autumn-straw reed
+    ]);
+    const mushroomCapPalette = [
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x6a3e24, roughness: 0.4, metalness: 0.05 })), // wet chestnut porcini
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xb8a37e, roughness: 0.62, metalness: 0.02 })), // pale woodland cream
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x7d3622, roughness: 0.46, metalness: 0.04 })), // damp russet-ochre
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x544c33, roughness: 0.5, metalness: 0.03 })), // olive-umber cap
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x9b6d2d, roughness: 0.54, metalness: 0.03 })), // honey-amber chanterelle
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x4b2c1e, roughness: 0.42, metalness: 0.05 })), // dark damp mahogany
+    ];
+    const mushroomStemPalette = [
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xcbc0a8, roughness: 0.82 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xb5a489, roughness: 0.86 })),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0x9d9680, roughness: 0.84 })),
+    ];
+    const hangingMossPalette = makeFoliagePalette([
+      { color: 0x667452, roughness: 0.88 }, // pale sage-grey lichen
+      { color: 0x3e5232, roughness: 0.82, metalness: 0.02 }, // deep damp moss green
+      { color: 0x5b633d, roughness: 0.9 }, // olive-ochre old-man's-beard
+      { color: 0x33442a, roughness: 0.76, metalness: 0.03 }, // wet shadowed forest moss
+      { color: 0x747b5c, roughness: 0.94 }, // dry sunlit lichen tip
+    ]);
 
     for (const item of config.foliage) {
       const [fx, fy, fz] = item.position;
@@ -1303,6 +1523,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           ampX: 0.045,
           ampZ: 0.055,
           freq: 1.05,
+          gustWeight: 0.75,
         });
 
         const frondCount = 11;
@@ -1336,11 +1557,18 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
             ampX: 0.065,
             ampZ: 0.04,
             freq: 1.55 + rng() * 0.45,
+            gustWeight: 0.8,
           });
         }
       } else if (item.kind === 'shrub') {
         const canopy = new THREE.Group();
         root.add(canopy);
+
+        // Coherent per-cluster hue tinting (primary + complementary accent from palette)
+        const primaryIdx = Math.floor(rng() * shrubPalette.length);
+        const accentIdx = (primaryIdx + 1 + Math.floor(rng() * 2)) % shrubPalette.length;
+        const primaryShrubMat = shrubPalette[primaryIdx];
+        const accentShrubMat = shrubPalette[accentIdx];
 
         // Woody interior stems
         for (let s = 0; s < 4; s++) {
@@ -1357,7 +1585,8 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         for (let l = 0; l < leafCount; l++) {
           const tier = l < 7 ? 0 : l < 13 ? 1 : 2;
           const a = (l / (tier === 0 ? 7 : tier === 1 ? 6 : 3)) * Math.PI * 2 + rng() * 0.4;
-          const leaf = new THREE.Mesh(shrubLeafGeo, l % 2 === 0 ? shrubMatA : shrubMatB);
+          const leafMat = tier === 2 || l % 3 === 0 ? accentShrubMat : primaryShrubMat;
+          const leaf = new THREE.Mesh(shrubLeafGeo, leafMat);
           leaf.position.set(
             Math.cos(a) * (0.06 + tier * 0.03),
             0.16 + tier * 0.16 + rng() * 0.06,
@@ -1365,7 +1594,8 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           );
           leaf.rotation.order = 'YXZ';
           leaf.rotation.y = a;
-          leaf.rotation.x = tier === 0 ? 0.18 + rng() * 0.2 : tier === 1 ? -0.22 + rng() * 0.25 : -0.65 + rng() * 0.2;
+          leaf.rotation.x =
+            tier === 0 ? 0.18 + rng() * 0.2 : tier === 1 ? -0.22 + rng() * 0.25 : -0.65 + rng() * 0.2;
           leaf.rotation.z = (rng() - 0.5) * 0.35;
           const ls = (tier === 2 ? 0.72 : 0.92) + rng() * 0.35;
           leaf.scale.setScalar(ls);
@@ -1382,24 +1612,36 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           worldZ: fz,
           phase: rng() * Math.PI * 2,
           ampX: 0.055,
-          ampZ: 0.065,
+          ampZ: 0.068,
           freq: 1.45 + rng() * 0.35,
+          gustWeight: 0.85,
         });
       } else if (item.kind === 'fern') {
         const rosette = new THREE.Group();
         root.add(rosette);
 
-        const frondCount = 13;
+        // Per-cluster fern hue pairing: outer mature fronds + slightly fresher inner crown
+        const outerIdx = Math.floor(rng() * fernPalette.length);
+        const innerIdx = (outerIdx + (rng() < 0.5 ? 1 : 4)) % fernPalette.length;
+        const outerFernMat = fernPalette[outerIdx];
+        const innerFernMat = fernPalette[innerIdx];
+
+        const frondCount = 14;
         for (let f = 0; f < frondCount; f++) {
-          const inner = f >= 8;
-          const a = (f / (inner ? 5 : 8)) * Math.PI * 2 + (rng() - 0.5) * 0.28;
-          const frond = new THREE.Mesh(fernFrondGeo, fernMat);
+          const inner = f >= 9;
+          const a = (f / (inner ? 5 : 9)) * Math.PI * 2 + (rng() - 0.5) * 0.3;
+          const frond = new THREE.Mesh(
+            inner ? fernInnerFrondGeo : fernFrondGeo,
+            inner || f % 4 === 0 ? innerFernMat : outerFernMat
+          );
           frond.rotation.order = 'YXZ';
           frond.rotation.y = a;
-          frond.rotation.x = inner ? -0.58 - rng() * 0.18 : -0.15 + rng() * 0.2;
-          const fs = inner ? 0.68 + rng() * 0.16 : 0.88 + rng() * 0.24;
-          frond.scale.setScalar(fs);
+          frond.rotation.x = inner ? -0.62 - rng() * 0.2 : -0.14 + rng() * 0.24;
+          frond.rotation.z = (rng() - 0.5) * 0.14;
+          const fs = inner ? 0.74 + rng() * 0.18 : 0.86 + rng() * 0.28;
+          frond.scale.set(fs * (0.9 + rng() * 0.2), fs, fs * (0.92 + rng() * 0.18));
           frond.castShadow = true;
+          frond.receiveShadow = true;
           rosette.add(frond);
         }
 
@@ -1410,9 +1652,10 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           worldX: fx,
           worldZ: fz,
           phase: rng() * Math.PI * 2,
-          ampX: 0.05,
-          ampZ: 0.055,
+          ampX: 0.062,
+          ampZ: 0.07,
           freq: 1.65 + rng() * 0.4,
+          gustWeight: 1.0,
         });
       } else if (item.kind === 'weed') {
         const tuft = new THREE.Group();
@@ -1439,6 +1682,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           ampX: 0.09,
           ampZ: 0.11,
           freq: 2.0 + rng() * 0.55,
+          gustWeight: 0.95,
         });
       } else if (item.kind === 'ivy') {
         const vineCluster = new THREE.Group();
@@ -1475,16 +1719,24 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
             ampX: 0.06,
             ampZ: 0.085,
             freq: 1.7 + rng() * 0.4,
+            gustWeight: 0.9,
           });
         }
       } else if (item.kind === 'bramble') {
         const thicket = new THREE.Group();
         root.add(thicket);
 
+        // Per-cluster thorny cane & bramble leaf variation
+        const stemMat = brambleStemPalette[Math.floor(rng() * brambleStemPalette.length)];
+        const primaryLeafIdx = Math.floor(rng() * brambleLeafPalette.length);
+        const accentLeafIdx = (primaryLeafIdx + 1 + Math.floor(rng() * 2)) % brambleLeafPalette.length;
+        const primaryLeafMat = brambleLeafPalette[primaryLeafIdx];
+        const accentLeafMat = brambleLeafPalette[accentLeafIdx];
+
         // Tangled arching thorny canes crossing in guerrilla undergrowth
         const caneCount = 6;
         for (let c = 0; c < caneCount; c++) {
-          const cane = new THREE.Mesh(brambleCaneGeo, brambleStemMat);
+          const cane = new THREE.Mesh(brambleCaneGeo, stemMat);
           const a = (c / caneCount) * Math.PI * 2 + (rng() - 0.5) * 0.55;
           cane.position.set(Math.cos(a) * rng() * 0.14, 0, Math.sin(a) * rng() * 0.14);
           cane.rotation.order = 'YXZ';
@@ -1499,17 +1751,18 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         }
 
         // Dark forest undergrowth leaves tucked into the thorny canes
-        const leafCount = 9;
+        const leafCount = 10;
         for (let l = 0; l < leafCount; l++) {
           const a = (l / leafCount) * Math.PI * 2 + rng() * 0.5;
-          const r = 0.12 + rng() * 0.42;
-          const leaf = new THREE.Mesh(brambleLeafGeo, l % 3 === 0 ? shrubMatA : brambleLeafMat);
-          leaf.position.set(Math.cos(a) * r, 0.16 + rng() * 0.34, Math.sin(a) * r);
+          const r = 0.12 + rng() * 0.44;
+          const leaf = new THREE.Mesh(brambleLeafGeo, l % 3 === 0 ? accentLeafMat : primaryLeafMat);
+          leaf.position.set(Math.cos(a) * r, 0.15 + rng() * 0.36, Math.sin(a) * r);
           leaf.rotation.order = 'YXZ';
           leaf.rotation.y = a + (rng() - 0.5) * 0.8;
           leaf.rotation.x = -0.2 + rng() * 0.55;
           leaf.rotation.z = (rng() - 0.5) * 0.4;
           leaf.scale.setScalar(0.75 + rng() * 0.45);
+          leaf.receiveShadow = true;
           thicket.add(leaf);
         }
 
@@ -1520,20 +1773,27 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           worldX: fx,
           worldZ: fz,
           phase: rng() * Math.PI * 2,
-          ampX: 0.032,
-          ampZ: 0.038,
+          ampX: 0.042,
+          ampZ: 0.05,
           freq: 1.2 + rng() * 0.32,
+          gustWeight: 0.9,
         });
       } else if (item.kind === 'tallgrass') {
         const clump = new THREE.Group();
         root.add(clump);
 
-        // 3 overlapping compound 6-blade tufts = 18 wild sedge blades in just 3 meshes
+        // Per-cluster sedge/reed tint pairing (lush green, olive, marsh brown-green, autumn-straw)
+        const primaryIdx = Math.floor(rng() * tallgrassPalette.length);
+        const accentIdx = (primaryIdx + 1) % tallgrassPalette.length;
+        const primaryGrassMat = tallgrassPalette[primaryIdx];
+        const accentGrassMat = tallgrassPalette[accentIdx];
+
+        // 3 overlapping compound 7-blade tufts = 21 wild sedge blades in just 3 meshes
         const tuftCount = 3;
         for (let t = 0; t < tuftCount; t++) {
           const tuft = new THREE.Mesh(
             tallgrassTuftGeo,
-            t === 1 ? tallgrassMatB : tallgrassMatA
+            t === 1 ? accentGrassMat : primaryGrassMat
           );
           const a = (t / tuftCount) * Math.PI * 2 + (rng() - 0.5) * 0.5;
           const r = t === 0 ? 0.0 : 0.08 + rng() * 0.12;
@@ -1544,6 +1804,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
             0.78 + rng() * 0.48,
             0.82 + rng() * 0.38
           );
+          tuft.receiveShadow = true;
           clump.add(tuft);
         }
 
@@ -1554,22 +1815,19 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           worldX: fx,
           worldZ: fz,
           phase: rng() * Math.PI * 2,
-          ampX: 0.13,
-          ampZ: 0.15,
+          ampX: 0.145,
+          ampZ: 0.165,
           freq: 1.85 + rng() * 0.55,
+          gustWeight: 1.15,
         });
       } else if (item.kind === 'mushroom') {
         const patch = new THREE.Group();
         root.add(patch);
 
-        // Pick one coherent species palette per cluster (brown, cream, or woodland rust)
-        const paletteRoll = rng();
-        const capMat =
-          paletteRoll < 0.45
-            ? mushroomCapMatA
-            : paletteRoll < 0.8
-              ? mushroomCapMatB
-              : mushroomCapMatC;
+        // Coherent species cap & stem palette per cluster with damp glossy sheen
+        const capIdx = Math.floor(rng() * mushroomCapPalette.length);
+        const capMat = mushroomCapPalette[capIdx];
+        const stemMat = mushroomStemPalette[Math.floor(rng() * mushroomStemPalette.length)];
 
         const fungiCount = 4 + Math.floor(rng() * 3); // 4..6 mushrooms
         for (let m = 0; m < fungiCount; m++) {
@@ -1584,7 +1842,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           shroom.rotation.x = (rng() - 0.5) * 0.28;
           shroom.rotation.y = rng() * Math.PI * 2;
 
-          const stem = new THREE.Mesh(mushroomStemGeo, mushroomStemMat);
+          const stem = new THREE.Mesh(mushroomStemGeo, stemMat);
           stem.scale.set(s * 0.9, stemH / 0.13, s * 0.9);
           stem.position.y = stemH * 0.5;
           shroom.add(stem);
@@ -1602,6 +1860,12 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         const drapeGroup = new THREE.Group();
         root.add(drapeGroup);
 
+        // Per-cluster lichen/moss hue pairing
+        const primaryMossIdx = Math.floor(rng() * hangingMossPalette.length);
+        const accentMossIdx = (primaryMossIdx + 1 + Math.floor(rng() * 2)) % hangingMossPalette.length;
+        const primaryMossMat = hangingMossPalette[primaryMossIdx];
+        const accentMossMat = hangingMossPalette[accentMossIdx];
+
         const strandCount = 3 + (rng() < 0.5 ? 1 : 0);
         for (let st = 0; st < strandCount; st++) {
           const strand = new THREE.Group();
@@ -1613,7 +1877,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
 
           const curtain = new THREE.Mesh(
             hangingMossGeo,
-            st % 2 === 0 ? hangingMossMatA : hangingMossMatB
+            st % 2 === 0 ? primaryMossMat : accentMossMat
           );
           curtain.rotation.y = rng() * Math.PI;
           curtain.scale.set(
@@ -1631,9 +1895,10 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
             worldX: fx,
             worldZ: fz,
             phase: rng() * Math.PI * 2,
-            ampX: 0.075,
-            ampZ: 0.095,
+            ampX: 0.09,
+            ampZ: 0.115,
             freq: 1.15 + rng() * 0.35,
+            gustWeight: 1.1,
           });
         }
       }
@@ -1819,6 +2084,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
   // Mood state
   // ==========================================================================
   let mothSpeedScale = 1.0;
+  let windScale = 1.0;
 
   function setLightingMood(preset: LightingPreset): void {
     if (preset === 'night_raid') {
@@ -1826,6 +2092,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       if (pollenMat) pollenMat.opacity = 0.16;
       for (const m of mistMaterials) m.opacity = 0.16;
       mothSpeedScale = 1.35;
+      windScale = 1.18;
       for (const mm of mothMaterials) {
         mm.opacity = 0.92;
         mm.emissiveIntensity = 0.48;
@@ -1840,6 +2107,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       if (pollenMat) pollenMat.opacity = 0.42;
       for (const m of mistMaterials) m.opacity = 0.075;
       mothSpeedScale = 0.42;
+      windScale = 0.72;
       for (const mm of mothMaterials) {
         mm.opacity = 0.42;
         mm.emissiveIntensity = 0.05;
@@ -1855,6 +2123,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       if (pollenMat) pollenMat.opacity = 0.3;
       for (const m of mistMaterials) m.opacity = 0.13;
       mothSpeedScale = 0.85;
+      windScale = 1.05;
       for (const mm of mothMaterials) {
         mm.opacity = 0.76;
         mm.emissiveIntensity = 0.22;
@@ -1956,10 +2225,13 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         const i3 = i * 3;
         const p = pollenPhase[i];
         const dr = pollenDrift[i];
+        const px = pollenPositions[i3];
+        const pz = pollenPositions[i3 + 2];
+        const gustWave = Math.sin(elapsed * 1.35 + px * 0.14 + pz * 0.11);
 
-        let x = pollenPositions[i3] + (0.28 * dr + Math.sin(elapsed * 0.6 + p) * 0.14) * safeDt;
-        let y = pollenPositions[i3 + 1] + Math.sin(elapsed * 0.85 + p * 1.7) * 0.09 * safeDt;
-        let z = pollenPositions[i3 + 2] + (0.15 * dr + Math.cos(elapsed * 0.52 + p) * 0.12) * safeDt;
+        let x = px + ((0.28 * dr + gustWave * 0.12) * windScale + Math.sin(elapsed * 0.6 + p) * 0.14) * safeDt;
+        let y = pollenPositions[i3 + 1] + (Math.sin(elapsed * 0.85 + p * 1.7) * 0.09 + gustWave * 0.035) * safeDt;
+        let z = pz + ((0.15 * dr + gustWave * 0.08) * windScale + Math.cos(elapsed * 0.52 + p) * 0.12) * safeDt;
 
         if (x > bounds.maxX) x -= spanX;
         else if (x < bounds.minX) x += spanX;
@@ -1975,17 +2247,86 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       pollenPosAttr.needsUpdate = true;
     }
 
-    // 3. Low-lying mist wisps
+    // 2b. Slow-tumbling airborne forest debris / fallen pine needles (zero allocations)
+    if (
+      debrisTotal > 0 &&
+      debrisX &&
+      debrisY &&
+      debrisZ &&
+      debrisRotX &&
+      debrisRotY &&
+      debrisRotZ &&
+      debrisSpinX &&
+      debrisSpinY &&
+      debrisSpinZ &&
+      debrisFall &&
+      debrisDrift &&
+      debrisPhase &&
+      debrisScale
+    ) {
+      const minY = bounds.minY + 0.18;
+      const topY = bounds.maxY - 0.35;
+      for (let i = 0; i < debrisTotal; i++) {
+        const p = debrisPhase[i];
+        const dr = debrisDrift[i];
+        let x = debrisX[i];
+        let y = debrisY[i];
+        let z = debrisZ[i];
+
+        const localGust = Math.sin(elapsed * 1.35 + x * 0.14 + z * 0.11);
+        const swirl = Math.sin(elapsed * 0.72 + p);
+
+        x += ((0.32 * dr + localGust * 0.22) * windScale + swirl * 0.18) * safeDt;
+        y += (-debrisFall[i] + Math.cos(elapsed * 1.05 + p * 1.4) * 0.09 + Math.max(0, localGust) * 0.08 * windScale) * safeDt;
+        z += ((0.18 * dr + localGust * 0.14) * windScale + Math.cos(elapsed * 0.66 + p * 0.9) * 0.16) * safeDt;
+
+        if (x > bounds.maxX) x -= spanX;
+        else if (x < bounds.minX) x += spanX;
+        if (y < minY) y = topY;
+        else if (y > bounds.maxY) y = minY + 0.25;
+        if (z > bounds.maxZ) z -= spanZ;
+        else if (z < bounds.minZ) z += spanZ;
+
+        debrisX[i] = x;
+        debrisY[i] = y;
+        debrisZ[i] = z;
+
+        const spinBoost = 1.0 + Math.abs(localGust) * 0.45 * windScale;
+        const rx = debrisRotX[i] + debrisSpinX[i] * spinBoost * safeDt;
+        const ry = debrisRotY[i] + debrisSpinY[i] * spinBoost * safeDt;
+        const rz = debrisRotZ[i] + debrisSpinZ[i] * spinBoost * safeDt;
+        debrisRotX[i] = rx;
+        debrisRotY[i] = ry;
+        debrisRotZ[i] = rz;
+
+        debrisDummy.position.set(x, y, z);
+        debrisDummy.rotation.set(rx, ry, rz);
+        debrisDummy.scale.setScalar(debrisScale[i]);
+        debrisDummy.updateMatrix();
+
+        if (i < needleCount) {
+          if (needleInstanced) needleInstanced.setMatrixAt(i, debrisDummy.matrix);
+        } else {
+          if (leafFleckInstanced) leafFleckInstanced.setMatrixAt(i - needleCount, debrisDummy.matrix);
+        }
+      }
+      if (needleInstanced) needleInstanced.instanceMatrix.needsUpdate = true;
+      if (leafFleckInstanced) leafFleckInstanced.instanceMatrix.needsUpdate = true;
+    }
+
+    // 3. Low-lying mist wisps with subtle wind-aligned drift & organic breathing
     for (let i = 0; i < mistEntries.length; i++) {
       const m = mistEntries[i];
-      const ang = m.phase + elapsed * m.speed;
+      const ang = m.phase + elapsed * m.speed * (0.75 + 0.25 * windScale);
+      const mistGust = Math.sin(elapsed * 0.48 + m.cx * 0.08 + m.cz * 0.07) * 0.35;
       m.sprite.position.set(
-        m.cx + Math.cos(ang) * m.orbitR,
+        m.cx + Math.cos(ang) * m.orbitR + mistGust,
         m.cy + m.heightOffset + Math.sin(elapsed * 0.35 + m.phase) * 0.14,
-        m.cz + Math.sin(ang * 0.85) * m.orbitR
+        m.cz + Math.sin(ang * 0.85) * m.orbitR + mistGust * 0.55
       );
-      const breathe = 1.0 + Math.sin(elapsed * 0.28 + m.phase) * 0.12;
-      m.sprite.scale.set(m.baseScale * 1.45 * breathe, m.baseScale * 0.72 * breathe, 1);
+      const breatheX = 1.0 + Math.sin(elapsed * 0.28 + m.phase) * 0.14;
+      const breatheY = 1.0 + Math.cos(elapsed * 0.22 + m.phase * 1.3) * 0.1;
+      m.sprite.scale.set(m.baseScale * 1.48 * breatheX, m.baseScale * 0.72 * breatheY, 1);
     }
 
     // 4. Moths orbiting lamp anchors with wing-beat oscillation
@@ -2215,14 +2556,23 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       }
     }
 
-    // 7. Continuous organic wind sway on foliage
+    // 7. Continuous organic wind sway on foliage (traveling spatial gust wave + local flutter)
     for (let i = 0; i < swayEntries.length; i++) {
       const s = swayEntries[i];
       const spatial = s.worldX * 0.14 + s.worldZ * 0.11;
-      const gust =
-        Math.sin(elapsed * s.freq + spatial + s.phase) * 0.7 +
-        Math.sin(elapsed * (s.freq * 2.15) + s.phase * 1.6) * 0.3;
-      const cross = Math.cos(elapsed * (s.freq * 0.85) + spatial + s.phase) * 0.75;
+      const gw = (s.gustWeight ?? 1.0) * windScale;
+
+      // Macro traveling gust front rolling across the forest floor in sync with trees
+      const gustFront = Math.sin(elapsed * 1.35 + spatial);
+      const gustEnvelope = 0.68 + 0.42 * Math.sin(elapsed * 0.48 + s.worldX * 0.055 + s.worldZ * 0.045);
+      const localFlutter = Math.sin(elapsed * (s.freq * 1.65) + s.phase) * 0.28;
+      const microRipple = Math.sin(elapsed * (s.freq * 2.4) + spatial * 0.6 + s.phase * 1.5) * 0.14;
+
+      const gust = (gustFront * gustEnvelope * 0.82 + localFlutter + microRipple) * gw;
+      const cross =
+        (Math.cos(elapsed * 1.08 + spatial * 0.92) * gustEnvelope * 0.68 +
+          Math.cos(elapsed * (s.freq * 1.2) + s.phase) * 0.3) *
+        gw;
 
       s.node.rotation.x = s.baseRotX + gust * s.ampX;
       s.node.rotation.z = s.baseRotZ + cross * s.ampZ;
@@ -2357,9 +2707,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
   }
 
   function dispose(): void {
+    for (const im of instancedMeshes) im.dispose();
     for (const g of geometries) g.dispose();
     for (const m of materials) m.dispose();
     for (const t of textures) t.dispose();
+    instancedMeshes.length = 0;
     geometries.length = 0;
     materials.length = 0;
     textures.length = 0;
