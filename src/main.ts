@@ -14,6 +14,7 @@ import { BodycamController } from './player/BodycamController';
 import { WeaponRig } from './player/WeaponRig';
 import { createCQBLevel } from './world/CQBLevel';
 import { buildHotelLevel } from './world/HotelLevel';
+import { buildForestLevel } from './world/ForestLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
@@ -109,7 +110,9 @@ function bootstrap(): void {
     const built =
       mapId === 'hotel'
         ? buildHotelLevel(scene, renderer, settings.lightingPreset)
-        : createCQBLevel(scene);
+        : mapId === 'forest'
+          ? buildForestLevel(scene, renderer, settings.lightingPreset)
+          : createCQBLevel(scene);
     if (mapId === 'warehouse') {
       built.setLightingPreset(settings.lightingPreset);
     }
@@ -995,7 +998,8 @@ function bootstrap(): void {
     pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
 
     // Synchronized heel-strike footsteps, indoor/outdoor acoustics & fatigue breathing
-    const isOutdoor = activeMapId === 'hotel' && camera.position.z > 3.2;
+    const isOutdoor =
+      activeMapId === 'forest' || (activeMapId === 'hotel' && camera.position.z > 3.2);
     audio.setIndoorAcoustic(!isOutdoor);
     const step = controller.consumeFootstep();
     if (!playerCombat.dead && step.stepped) {

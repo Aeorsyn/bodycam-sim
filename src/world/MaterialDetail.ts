@@ -195,10 +195,29 @@ export function acquireMaterialDetail(): void {
 // ---------------------------------------------------------------------------
 const FRAG_DECL = /* glsl */ `
 varying vec2 vMdUv;
+varying vec3 vDetailWorldPos;
+varying vec3 vDetailWorldNormal;
 uniform sampler2D mdDetailN;
 uniform sampler2D mdDetailM;
 uniform vec4 uMdA; // detailScale, normalStrength, macroScale, macroStrength
 uniform vec3 uMdB; // grime, edgeWear, roughVariation
+
+float mdHash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float mdNoise2D(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = mdHash12(i);
+  float b = mdHash12(i + vec2(1.0, 0.0));
+  float c = mdHash12(i + vec2(0.0, 1.0));
+  float d = mdHash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 `;
 
 /**
@@ -227,8 +246,31 @@ export function applyMaterialDetail(
     shader.uniforms.uMdB = { value: b };
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec2 vMdUv;')
-      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvMdUv = uv;');
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec2 vMdUv;\nvarying vec3 vDetailWorldPos;\nvarying vec3 vDetailWorldNormal;'
+      )
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvMdUv = uv;')
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `#include <worldpos_vertex>
+        {
+          vec4 mdWp = vec4( transformed, 1.0 );
+          #ifdef USE_INSTANCING
+            mdWp = instanceMatrix * mdWp;
+          #endif
+          mdWp = modelMatrix * mdWp;
+          vDetailWorldPos = mdWp.xyz;
+
+          vec3 mdWn = objectNormal;
+          #ifdef USE_INSTANCING
+            mdWn = mat3( instanceMatrix ) * mdWn;
+          #endif
+          vec3 mdWnRaw = mat3( modelMatrix ) * mdWn;
+          float mdWnLen = length( mdWnRaw );
+          vDetailWorldNormal = ( mdWnLen > 1e-5 ) ? ( mdWnRaw / mdWnLen ) : vec3( 0.0, 1.0, 0.0 );
+        }`
+      );
 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\n' + FRAG_DECL)
@@ -252,7 +294,21 @@ export function applyMaterialDetail(
         // edge wear: bright, polished high spots where the cavity is open
         float mdEdge = smoothstep(0.62, 0.9, mdFine) * smoothstep(0.35, 0.7, mdMacro) * smoothstep(0.7, 1.0, mdCav);
         diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 1.35 + 0.02, mdEdge * uMdB.y);
-        diffuseColor.rgb *= 1.0 - mdMacroS.b * 0.12; // micro-scratch darkening`
+        diffuseColor.rgb *= 1.0 - mdMacroS.b * 0.12; // micro-scratch darkening
+
+        // Procedural world-space dampness & micro-puddle modulation on upward-facing surfaces
+        float mdWnLenF = length(vDetailWorldNormal);
+        vec3 mdWorldN = (mdWnLenF > 1e-5) ? (vDetailWorldNormal / mdWnLenF) : vec3(0.0, 1.0, 0.0);
+        float mdUpMask = smoothstep(0.5, 0.88, mdWorldN.y);
+        float mdWNoiseLow = mdNoise2D(vDetailWorldPos.xz * 0.22 + vec2(3.7, 9.1));
+        float mdWNoiseMid = mdNoise2D(vDetailWorldPos.xz * 0.78 + vec2(17.3, 5.4));
+        float mdWNoiseHi  = mdNoise2D(vDetailWorldPos.xz * 2.45 + vec2(41.2, 13.8));
+        float mdWetField = mdWNoiseLow * 0.58 + mdWNoiseMid * 0.30 + mdWNoiseHi * 0.12;
+        float mdDampPatch = smoothstep(0.42, 0.84, mdWetField + mdCrev * 0.22) * mdUpMask;
+        float mdPuddle = smoothstep(0.66, 0.88, mdWetField + mdCrev * 0.18 - mdFine * 0.08) * mdUpMask;
+        // Porous wet darkening in damp spots & pooled micro-puddles
+        float mdWetDark = clamp(mdDampPatch * 0.17 + mdPuddle * 0.23, 0.0, 0.40);
+        diffuseColor.rgb *= (1.0 - mdWetDark);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -261,6 +317,9 @@ export function applyMaterialDetail(
         roughnessFactor -= mdCrev * uMdB.x * 0.35; // damp crevices read slightly glossier
         roughnessFactor -= mdEdge * uMdB.y * 0.3;
         roughnessFactor -= mdMacroS.b * 0.12;
+        // World-space dampness & micro-puddle gloss for crisp rain-soaked specular glints
+        roughnessFactor -= mdDampPatch * 0.18;
+        roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.08 + mdFine * 0.05), mdPuddle * 0.78);
         roughnessFactor = clamp(roughnessFactor, 0.04, 1.0);`
       )
       .replace(
@@ -268,7 +327,8 @@ export function applyMaterialDetail(
         /* glsl */ `#include <normal_fragment_maps>
         {
           vec3 mdN = texture2D(mdDetailN, mdUvD).xyz * 2.0 - 1.0;
-          mdN.xy *= uMdA.y * faceDirection;
+          // Standing micro-puddles level out high-frequency surface micro-grain
+          mdN.xy *= uMdA.y * faceDirection * mix(1.0, 0.22, mdPuddle);
           vec3 mdQ0 = dFdx(-vViewPosition);
           vec3 mdQ1 = dFdy(-vViewPosition);
           vec2 mdS0 = dFdx(mdUvD);
@@ -281,9 +341,27 @@ export function applyMaterialDetail(
           float mdSc = (mdDet == 0.0) ? 0.0 : inversesqrt(mdDet);
           normal = normalize(mat3(mdT * mdSc, mdB * mdSc, normal) * mdN);
         }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `{
+          // Subtle horizon/grazing-angle Fresnel micro-sheen on damp/rough surfaces
+          // Driven by actual scene lighting so unlit geometry stays pitch-dark
+          float mdVLen = length(vViewPosition);
+          vec3 mdViewDir = (mdVLen > 1e-5) ? (vViewPosition / mdVLen) : vec3(0.0, 0.0, 1.0);
+          float mdNdotV = clamp(dot(normal, mdViewDir), 0.0, 1.0);
+          float mdGrazing = pow(max(1.0 - mdNdotV, 1e-5), 4.2);
+          float mdWetSheenMask = clamp(0.26 + mdDampPatch * 0.46 + mdPuddle * 0.56 + (1.0 - roughnessFactor) * 0.24, 0.0, 1.2);
+          vec3 mdDirectLit = reflectedLight.directDiffuse + reflectedLight.directSpecular;
+          vec3 mdIndirectLit = reflectedLight.indirectDiffuse + reflectedLight.indirectSpecular;
+          vec3 mdSheenSrc = mdDirectLit * 0.42 + mdIndirectLit * 0.22;
+          float mdMicroGlint = 0.78 + 0.44 * smoothstep(0.35, 0.85, mdFine);
+          outgoingLight += mdSheenSrc * (mdGrazing * mdWetSheenMask * mdMicroGlint * 0.34);
+        }
+        #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => 'materialDetail-v1';
+  mat.customProgramCacheKey = () => 'materialDetail-v2';
   mat.needsUpdate = true;
   return mat;
 }

@@ -19,12 +19,26 @@ const BLOOM_EXTRACT_FRAG = /* glsl */ `
 precision highp float;
 uniform sampler2D tScene;
 uniform float uThreshold;
+uniform vec2 uTexelSize;
 varying vec2 vUv;
 
 void main() {
-  vec3 col = texture2D(tScene, vUv).rgb;
-  // Guard against NaN/Inf from extreme HDR light sources
-  col = clamp(col, vec3(0.0), vec3(16.0));
+  // 5-tap Karis-weighted firefly suppression so ultra-glossy wet micro-glints never pulse in bloom
+  vec2 d = uTexelSize * 1.25;
+  vec3 c0 = clamp(texture2D(tScene, vUv).rgb, vec3(0.0), vec3(16.0));
+  vec3 c1 = clamp(texture2D(tScene, clamp(vUv + vec2( d.x,  d.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 c2 = clamp(texture2D(tScene, clamp(vUv + vec2(-d.x,  d.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 c3 = clamp(texture2D(tScene, clamp(vUv + vec2( d.x, -d.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+  vec3 c4 = clamp(texture2D(tScene, clamp(vUv + vec2(-d.x, -d.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+
+  float w0 = 1.0 / (1.0 + max(dot(c0, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+  float w1 = 1.0 / (1.0 + max(dot(c1, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+  float w2 = 1.0 / (1.0 + max(dot(c2, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+  float w3 = 1.0 / (1.0 + max(dot(c3, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+  float w4 = 1.0 / (1.0 + max(dot(c4, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+
+  vec3 col = (c0 * w0 * 1.5 + (c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) * 0.625)
+           / max(w0 * 1.5 + (w1 + w2 + w3 + w4) * 0.625, 1e-4);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // Soft knee around threshold (~0.95)
   float knee = 0.25;
@@ -219,6 +233,63 @@ float valueNoise(vec2 p) {
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Single O(1) cellular micro-droplet layer (bead centers & radii stay strictly inside cell bounds)
+void wetLensBeadLayer(
+  vec2 uv,
+  float scale,
+  float densityGate,
+  float timeShift,
+  float seedOffset,
+  out vec2 refractOut,
+  out float maskOut,
+  out float rimOut,
+  out vec2 normalOut
+) {
+  vec2 p = uv * scale + vec2(seedOffset, timeShift);
+  vec2 cell = floor(p);
+  vec2 local = fract(p);
+  vec3 h = hash32(cell + seedOffset * 13.7);
+  float activeBead = step(densityGate, h.z);
+  vec2 center = vec2(0.30, 0.30) + h.xy * 0.40;
+  // Slightly gravity-elongated organic bead shape
+  vec2 dv = (local - center) * vec2(1.0, 0.86);
+  float r = mix(0.085, 0.185, fract(h.x * 7.31 + h.y * 3.17));
+  float dist = length(dv);
+  float mask = (1.0 - smoothstep(r * 0.68, r, dist)) * activeBead;
+  float rim = smoothstep(r * 0.56, r * 0.88, dist) * (1.0 - smoothstep(r * 0.88, r * 1.04, dist)) * activeBead;
+  vec2 nrm = dv / max(r, 1e-4);
+  float hDome = sqrt(max(1.0 - clamp(dot(nrm, nrm), 0.0, 1.0), 0.0));
+  refractOut = nrm * (mask * hDome);
+  maskOut = mask;
+  rimOut = rim;
+  normalOut = nrm * mask;
+}
+
+// Procedural outer-periphery wet-lens micro-droplet & condensation bead refraction
+void evaluateWetLensDroplets(
+  vec2 uv,
+  float aspect,
+  float time,
+  float periphR,
+  out vec2 dropOffset,
+  out float dropMask,
+  out float dropRim,
+  out vec2 dropNormal
+) {
+  vec2 lensUv = (uv - 0.5) * vec2(aspect, 1.0);
+  // Subtle organic micro-droplet beads near outer rim + finer condensation mist near corners
+  vec2 r1, n1, r2, n2;
+  float m1, rim1, m2, rim2;
+  wetLensBeadLayer(lensUv, 10.5, 0.74, time * 0.0045, 1.7, r1, m1, rim1, n1);
+  wetLensBeadLayer(lensUv, 22.0, 0.78, time * 0.0018, 9.3, r2, m2, rim2, n2);
+
+  float fineGate = smoothstep(0.70, 1.06, periphR);
+  dropOffset = (r1 * 0.0095 + r2 * 0.0045 * fineGate) / vec2(aspect, 1.0);
+  dropMask = clamp(m1 + m2 * 0.75 * fineGate, 0.0, 1.0);
+  dropRim = clamp(rim1 + rim2 * 0.70 * fineGate, 0.0, 1.0);
+  dropNormal = n1 + n2 * 0.65 * fineGate;
+}
+
 // Perceptual compressed luminance [0, 1) for HDR-safe FXAA edge detection
 float hdrPerceptualLuma(vec3 c) {
   float l = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0);
@@ -243,18 +314,19 @@ vec2 distortUv(vec2 uv, float strength, float aspect, out float r2Out) {
   // Slight zoom-in compensation so barrel distortion fills frame naturally
   float zoom = 1.0 - strength * 0.14;
   vec2 warped = centered * (1.0 + k1 * r2 + k2 * r4) * zoom;
-  return warped / vec2(aspect, 1.0) + 0.5;
+  return warped / vec2(max(aspect, 1e-3), 1.0) + 0.5;
 }
 
-// Small-sensor CMOS ACES-like tone curve with slightly harder white clip
+// Small-sensor CMOS ACES-like tone curve with refined dark-scene toe & crisp highlight shoulder
 vec3 bodycamToneMap(vec3 x) {
-  // Slightly punchier shoulder than cinematic ACES for authentic bodycam highlight clip
-  const float a = 2.62;
-  const float b = 0.03;
-  const float c = 2.35;
-  const float d = 0.56;
-  const float e = 0.12;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  vec3 v = max(x, vec3(0.0));
+  // Clean deep-shadow rolloff + punchy highlight shoulder for authentic wet-night bodycam optics
+  const float a = 2.66;
+  const float b = 0.022;
+  const float c = 2.38;
+  const float d = 0.58;
+  const float e = 0.145;
+  return clamp((v * (a * v + b)) / max(v * (c * v + d) + e, vec3(1e-5)), 0.0, 1.0);
 }
 
 // Etched tactical BDC / mil-dot reticle with illuminated red center dot
@@ -322,7 +394,7 @@ void applyScopeReticle(inout vec3 col, vec2 p, float aa, float lensMask, float s
 }
 
 void main() {
-  float aspect = uResolution.x / max(uResolution.y, 1.0);
+  float aspect = max(uResolution.x / max(uResolution.y, 1.0), 1e-3);
   vec2 texel = 1.0 / max(uResolution, vec2(1.0));
 
   // Scope ocular geometry (active when uScopeBlend > 0)
@@ -346,6 +418,21 @@ void main() {
   float effectiveFisheye = uFisheyeStrength * mix(1.0, 0.22, uAdsBlend) * mix(1.0, 0.15, uScopeBlend);
   float r2 = 0.0;
   vec2 baseUv = distortUv(scanUv, effectiveFisheye, aspect, r2);
+
+  // 2b. Outer-periphery wet-lens micro-droplet / condensation refraction
+  // Strictly zero obstruction in center 55%+ sight picture, damped in Focus ADS, gated by uQuality > 0.45
+  float wetPeriphR = length((vUv - 0.5) * vec2(1.84, 2.0));
+  float wetLensWeight = smoothstep(0.58, 0.96, wetPeriphR)
+                      * (1.0 - smoothstep(0.0, 0.85, uAdsBlend))
+                      * (1.0 - uScopeBlend);
+  float wetDropMask = 0.0;
+  float wetDropRim = 0.0;
+  vec2 wetDropNormal = vec2(0.0);
+  if (uQuality > 0.45 && wetLensWeight > 0.001) {
+    vec2 wetDropOffset = vec2(0.0);
+    evaluateWetLensDroplets(vUv, aspect, uTime, wetPeriphR, wetDropOffset, wetDropMask, wetDropRim, wetDropNormal);
+    baseUv += wetDropOffset * wetLensWeight;
+  }
 
   // Subtle spherical glass edge refraction near outer rim of magnified scope lens
   if (uScopeBlend > 0.001) {
@@ -401,7 +488,7 @@ void main() {
   vec2 uvR = clamp(baseUv + caDir, vec2(0.001), vec2(0.999));
   vec2 uvB = clamp(baseUv - caDir * 1.12, vec2(0.001), vec2(0.999));
 
-  // Sample 3x3 neighborhood once for both edge-aware FXAA and 8-tap CAS
+  // Sample 3x3 neighborhood once for firefly stabilization, edge-aware FXAA, and 8-tap CAS
   vec3 cRaw = clamp(texture2D(tScene, uvG).rgb, vec3(0.0), vec3(16.0));
   vec3 cN  = clamp(texture2D(tScene, clamp(uvG + vec2(0.0,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
   vec3 cS  = clamp(texture2D(tScene, clamp(uvG + vec2(0.0, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
@@ -411,6 +498,23 @@ void main() {
   vec3 cNE = clamp(texture2D(tScene, clamp(uvG + vec2( texel.x,  texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
   vec3 cSW = clamp(texture2D(tScene, clamp(uvG + vec2(-texel.x, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
   vec3 cSE = clamp(texture2D(tScene, clamp(uvG + vec2( texel.x, -texel.y), vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+
+  // 3a. Specular firefly / subpixel highlight stability clamp before FXAA & CAS
+  // Softly rolls off isolated 1-pixel wet specular spikes while keeping real multi-pixel highlights crisp
+  {
+    vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+    float rawLuma = max(dot(cRaw, lumaW), 0.0);
+    float nbMaxLuma = max(
+      max(max(dot(cN, lumaW), dot(cS, lumaW)), max(dot(cE, lumaW), dot(cW, lumaW))),
+      max(max(dot(cNW, lumaW), dot(cNE, lumaW)), max(dot(cSW, lumaW), dot(cSE, lumaW)))
+    );
+    float fireflyCap = max(nbMaxLuma * 1.38 + 0.42, 1.15);
+    if (rawLuma > fireflyCap) {
+      float excess = rawLuma - fireflyCap;
+      float stableLuma = fireflyCap + excess / (1.0 + excess * 0.85);
+      cRaw *= stableLuma / max(rawLuma, 1e-5);
+    }
+  }
 
   // 3b. Lightweight edge-aware FXAA / subpixel anti-aliasing
   float lM  = hdrPerceptualLuma(cRaw);
@@ -647,8 +751,9 @@ void main() {
     float hazeDist = max(zC - 4.5, 0.0);
     float atmoFactor = clamp((1.0 - exp(-hazeDist * 0.0115)) * 0.34, 0.0, 0.36) * mix(1.0, 0.72, uScopeBlend);
     if (atmoFactor > 0.002) {
-      // Normalize cool distance scatter by exposure so dark night raids stay dark & moody
-      vec3 coolHaze = vec3(0.085, 0.115, 0.16) / max(uExposure, 0.45);
+      // Normalize cool distance scatter by exposure and damp in high-ISO dark forests to prevent muddy grey washout
+      float darkAtmoDamp = 1.0 / (1.0 + max(uExposure - 1.25, 0.0) * 0.55);
+      vec3 coolHaze = (vec3(0.068, 0.098, 0.148) * darkAtmoDamp) / max(uExposure, 0.45);
       vec3 warmScatter = bloom * vec3(1.15, 0.96, 0.76) * 0.38;
       sceneCol = mix(sceneCol, coolHaze + warmScatter, atmoFactor);
       // Subtle forward scattering of bright light sources through distant air
@@ -719,6 +824,15 @@ void main() {
   vec3 dirtyTint = mix(vec3(0.95, 0.97, 1.02), vec3(1.06, 0.91, 0.82), clamp(halationEnergy * 0.8, 0.0, 0.55));
   sceneCol += dirtyTint * dirtyLens * mix(1.0, 0.45, uScopeBlend);
 
+  // 5c. Outer-periphery wet-lens micro-droplet refracted highlight glints & subtle edge condensation
+  if (uQuality > 0.45 && wetLensWeight > 0.001) {
+    float beadSpec = pow(max(clamp(dot(wetDropNormal, normalize(vec2(-0.46, 0.80))), 0.0, 1.0), 1e-5), 4.0) * wetDropMask;
+    float glintEnergy = clamp(bloomLuma * 1.15 + uMuzzleFlash * 0.72 + flareEnergy * 0.60 + 0.04, 0.0, 1.65);
+    sceneCol += vec3(0.90, 0.96, 1.05) * (beadSpec * 0.22 + wetDropRim * 0.075) * glintEnergy * wetLensWeight;
+    float outerCond = smoothstep(0.74, 1.16, wetPeriphR) * (0.45 + 0.55 * smudge) * clamp(bloomLuma * 0.42 + uMuzzleFlash * 0.25, 0.0, 0.55);
+    sceneCol += vec3(0.76, 0.85, 0.96) * (outerCond * 0.075 * wetLensWeight);
+  }
+
   // 6. Apply auto-exposure + subtle muzzle flash & flashbang overexposure pulse
   float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42 + clamp(uFlashWhiteout, 0.0, 1.0) * 2.4);
   vec3 hdrCol = sceneCol * effectiveExposure;
@@ -731,14 +845,21 @@ void main() {
   // Tone map to display range
   vec3 col = bodycamToneMap(hdrCol);
 
-  // Subtle gritty bodycam color science: slight desaturation + cool/greenish CMOS shadow cast
+  // Dark-scene & flashlight dynamic range: crisp wet highlights, deep shadow rolloff, subtle blue-slate floor
   float mappedLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(mappedLuma), col, 0.87);
-  float shadowWeight = 1.0 - smoothstep(0.02, 0.42, mappedLuma);
-  col += vec3(-0.005, 0.004, 0.009) * shadowWeight;
-  // Gentle contrast S-curve in shadows
+  // Preserve saturation on flashlight-lit surfaces & wet speculars while keeping shadows gritty
+  float satKeep = mix(0.86, 0.94, smoothstep(0.16, 0.70, mappedLuma));
+  col = mix(vec3(mappedLuma), col, satKeep);
+
+  float shadowWeight = 1.0 - smoothstep(0.015, 0.36, mappedLuma);
+  // Deepen muddy lower-midtoe slightly so pitch-dark forests stay atmospheric without grey washout
+  col = mix(col, pow(max(col, vec3(1e-6)), vec3(1.09)), shadowWeight * 0.44);
+  // Subtle cool blue-slate shadow color science (anchored so pure black stays deep charcoal-slate)
+  col *= mix(vec3(1.0), vec3(0.93, 0.98, 1.07), shadowWeight * 0.65);
+  col += vec3(0.0004, 0.0010, 0.0021) * shadowWeight;
+  // Filmic micro-contrast S-curve
   col = clamp(col, 0.0, 1.0);
-  col = mix(col, col * col * (3.0 - 2.0 * col), 0.14);
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
 
   // Linear -> sRGB encoding (NaN-safe pow base)
   col = pow(max(col, vec3(1e-7)), vec3(1.0 / 2.2));
@@ -963,6 +1084,7 @@ export class BodycamPostProcess {
       uniforms: {
         tScene: { value: this.sceneTarget.texture },
         uThreshold: { value: 0.95 },
+        uTexelSize: { value: new THREE.Vector2(1 / this.rtWidth, 1 / this.rtHeight) },
       },
       depthTest: false,
       depthWrite: false,
@@ -1047,6 +1169,7 @@ export class BodycamPostProcess {
     this.bloomTargetA.setSize(bloomW, bloomH);
     this.bloomTargetB.setSize(bloomW, bloomH);
 
+    this.bloomExtractMat.uniforms.uTexelSize.value.set(1 / rtW, 1 / rtH);
     this.blurMat.uniforms.uTexelSize.value.set(1 / bloomW, 1 / bloomH);
     this.compositeMat.uniforms.uResolution.value.set(rtW, rtH);
   }

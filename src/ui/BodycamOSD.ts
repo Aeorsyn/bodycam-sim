@@ -553,7 +553,7 @@ const FEEL_SLIDERS: SliderConfig[] = [
 ];
 
 const LIGHTING_PRESETS: Array<{ id: BodycamSettings['lightingPreset']; label: string }> = [
-  { id: 'overcast_cqb', label: 'OVERCAST CQB' },
+  { id: 'overcast_cqb', label: 'OVERCAST DAY' },
   { id: 'night_raid', label: 'NIGHT RAID' },
   { id: 'harsh_sun', label: 'HARSH SUN' },
 ];
@@ -608,7 +608,10 @@ export class BodycamOSD {
   private readonly topLeftBtn: HTMLButtonElement;
   private readonly pauseOverlayEl: HTMLDivElement;
   private readonly drawerEl: HTMLDivElement;
-  private readonly presetButtons = new Map<BodycamSettings['lightingPreset'], HTMLButtonElement>();
+  private lightingPresetButtons: Array<{
+    preset: BodycamSettings['lightingPreset'];
+    btn: HTMLButtonElement;
+  }> = [];
 
   private pointerLocked = false;
   private drawerOpen = false;
@@ -1041,9 +1044,9 @@ export class BodycamOSD {
   public setLightingPreset(preset: BodycamSettings['lightingPreset']): void {
     if (this.disposed) return;
     this.settings.lightingPreset = preset;
-    this.presetButtons.forEach((b, id) => {
-      b.classList.toggle('bc-active', id === preset);
-    });
+    for (const entry of this.lightingPresetButtons) {
+      entry.btn.classList.toggle('bc-active', entry.preset === preset);
+    }
   }
 
   public getCallsign(): string {
@@ -1122,10 +1125,13 @@ export class BodycamOSD {
       this.mpLeaveBtn.style.display = inRoom ? '' : 'none';
     }
 
-    // Host controls map/bots/PvP; clients follow host config
+    // Host controls map/lighting/bots/PvP; clients follow host config
     if (this.botCountSlider) this.botCountSlider.disabled = isClient;
     if (this.pvpCheckbox) this.pvpCheckbox.disabled = isClient;
     for (const entry of this.mapButtons) {
+      entry.btn.disabled = isClient;
+    }
+    for (const entry of this.lightingPresetButtons) {
       entry.btn.disabled = isClient;
     }
 
@@ -1482,6 +1488,39 @@ export class BodycamOSD {
     return wrap;
   }
 
+  private createLightingSelector(showLabel: boolean): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-briefing-selector-block';
+
+    if (showLabel) {
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-briefing-selector-label';
+      lbl.textContent = 'LIGHTING MODE // DAY / NIGHT';
+      wrap.appendChild(lbl);
+    }
+
+    const group = document.createElement('div');
+    group.className = 'bc-preset-group bc-lighting-group';
+
+    for (const preset of LIGHTING_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.settings.lightingPreset === preset.id ? ' bc-active' : ''}`;
+      btn.textContent = preset.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.settings.lightingPreset === preset.id) return;
+        this.setLightingPreset(preset.id);
+        this.emitSettings();
+      });
+      this.lightingPresetButtons.push({ preset: preset.id, btn });
+      group.appendChild(btn);
+    }
+
+    wrap.appendChild(group);
+    return wrap;
+  }
+
   private renderKeybinds(): void {
     if (!this.keybindsEl) return;
     this.keybindsEl.innerHTML = '';
@@ -1736,6 +1775,7 @@ export class BodycamOSD {
     title.textContent = 'DREADCAM // TACTICAL BODYCAM SIM';
 
     const mapSelector = this.createMapSelector(true);
+    const lightingSelector = this.createLightingSelector(true);
     const inputSelector = this.createInputModeSelector();
     const mpPanel = this.createMultiplayerPanel();
 
@@ -1766,7 +1806,16 @@ export class BodycamOSD {
     });
 
     actions.append(deployBtn, settingsBtn);
-    card.append(kicker, title, mapSelector, inputSelector, mpPanel, keybinds, actions);
+    card.append(
+      kicker,
+      title,
+      mapSelector,
+      lightingSelector,
+      inputSelector,
+      mpPanel,
+      keybinds,
+      actions,
+    );
     overlay.appendChild(card);
 
     return overlay;
@@ -1800,7 +1849,11 @@ export class BodycamOSD {
     body.appendChild(this.makeSectionLabel('MAP SELECT'));
     body.appendChild(this.createMapSelector(false));
 
-    // Section 0b: Input Device (Keyboard & Mouse vs PS5 Controller)
+    // Section 0b: Lighting Mode (Day / Night)
+    body.appendChild(this.makeSectionLabel('LIGHTING MODE // DAY / NIGHT'));
+    body.appendChild(this.createLightingSelector(false));
+
+    // Section 0c: Input Device (Keyboard & Mouse vs PS5 Controller)
     body.appendChild(this.makeSectionLabel('INPUT DEVICE'));
     body.appendChild(this.createInputModeSelector());
 
@@ -1818,27 +1871,6 @@ export class BodycamOSD {
 
     body.appendChild(this.makeToggleControl('micClipping', 'Authentic Mic Clipping'));
     body.appendChild(this.makeToggleControl('showOSD', 'Axon Timestamp & OSD'));
-
-    // Section 3: Lighting Environment Preset
-    body.appendChild(this.makeSectionLabel('LIGHTING ENVIRONMENT'));
-    const presetGroup = document.createElement('div');
-    presetGroup.className = 'bc-preset-group';
-    for (const preset of LIGHTING_PRESETS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `bc-preset-btn${this.settings.lightingPreset === preset.id ? ' bc-active' : ''}`;
-      btn.textContent = preset.label;
-      btn.addEventListener('click', () => {
-        this.settings.lightingPreset = preset.id;
-        this.presetButtons.forEach((b, id) => {
-          b.classList.toggle('bc-active', id === preset.id);
-        });
-        this.emitSettings();
-      });
-      this.presetButtons.set(preset.id, btn);
-      presetGroup.appendChild(btn);
-    }
-    body.appendChild(presetGroup);
 
     // Drawer Footer
     const footer = document.createElement('div');

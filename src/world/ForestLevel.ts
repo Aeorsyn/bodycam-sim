@@ -1,0 +1,2224 @@
+import * as THREE from 'three';
+import type {
+  BodycamSettings,
+  ColliderBox,
+  EnemySpawnSpec,
+  LevelContext,
+  TargetHitResult,
+} from '../types/bodycam';
+import { createForestMaterialLibrary, type ForestMaterialLibrary } from './ForestTextures';
+import { createAtmosphericLife, type FoliageClusterAnchor } from './AtmosphericLife';
+
+// ============================================================================
+// Geometry & Procedural Accent Helpers
+// ============================================================================
+
+/**
+ * BoxGeometry with world-space UV scaling per face so tiled PBR textures
+ * maintain crisp, uniform texel density on walls, floors, and props of any size.
+ */
+function createTiledBox(w: number, h: number, d: number, tileSize = 2.6): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+
+  const faceDims: Array<[number, number]> = [
+    [d / tileSize, h / tileSize],
+    [d / tileSize, h / tileSize],
+    [w / tileSize, d / tileSize],
+    [w / tileSize, d / tileSize],
+    [w / tileSize, h / tileSize],
+    [w / tileSize, h / tileSize],
+  ];
+
+  for (let f = 0; f < 6; f++) {
+    const [su, sv] = faceDims[f];
+    const base = f * 4;
+    for (let v = 0; v < 4; v++) {
+      const idx = base + v;
+      uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+/** Deterministic PRNG for consistent forest layout, trees, rocks, and rain */
+function makeRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/** Procedural 256x256 bullet hole decal (crater + spall + powder scorch + cracks) */
+function createBulletHoleTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const rnd = makeRng(0x6c42d9);
+
+  const dust = ctx.createRadialGradient(cx, cy, 18, cx, cy, 118);
+  dust.addColorStop(0, 'rgba(12, 12, 12, 0.96)');
+  dust.addColorStop(0.28, 'rgba(28, 26, 23, 0.88)');
+  dust.addColorStop(0.46, 'rgba(116, 110, 100, 0.62)');
+  dust.addColorStop(0.68, 'rgba(84, 80, 74, 0.24)');
+  dust.addColorStop(1, 'rgba(60, 58, 54, 0)');
+  ctx.fillStyle = dust;
+  ctx.fillRect(0, 0, size, size);
+
+  const spallPts = 22;
+  ctx.beginPath();
+  for (let i = 0; i < spallPts; i++) {
+    const a = (i / spallPts) * Math.PI * 2;
+    const r = 42 + (rnd() - 0.5) * 26;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  const spallGrad = ctx.createRadialGradient(cx, cy, 18, cx, cy, 58);
+  spallGrad.addColorStop(0, 'rgba(22, 20, 18, 0.92)');
+  spallGrad.addColorStop(0.55, 'rgba(88, 84, 76, 0.78)');
+  spallGrad.addColorStop(0.88, 'rgba(148, 142, 130, 0.56)');
+  spallGrad.addColorStop(1, 'rgba(104, 100, 94, 0.15)');
+  ctx.fillStyle = spallGrad;
+  ctx.fill();
+
+  const scorch = ctx.createRadialGradient(cx, cy, 8, cx, cy, 48);
+  scorch.addColorStop(0, 'rgba(6, 6, 7, 0.96)');
+  scorch.addColorStop(0.5, 'rgba(16, 16, 17, 0.78)');
+  scorch.addColorStop(1, 'rgba(16, 16, 17, 0)');
+  ctx.fillStyle = scorch;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let i = 0; i < 9; i++) {
+    let ang = (i / 9) * Math.PI * 2 + (rnd() - 0.5) * 0.42;
+    let x = cx + Math.cos(ang) * 22;
+    let y = cy + Math.sin(ang) * 22;
+    const segs = 4 + ((rnd() * 4) | 0);
+    ctx.strokeStyle = `rgba(12, 12, 12, ${(0.55 + rnd() * 0.35).toFixed(2)})`;
+    ctx.lineWidth = 1.4 + rnd() * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    for (let k = 0; k < segs; k++) {
+      ang += (rnd() - 0.5) * 0.55;
+      const step = 10 + rnd() * 14;
+      x += Math.cos(ang) * step;
+      y += Math.sin(ang) * step;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = '#050505';
+  ctx.beginPath();
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const r = 22 + (rnd() - 0.5) * 7;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Crisp vertical rain streak sprite texture for pooled falling rain Points */
+function createRainStreakTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(8, 0, 8, 64);
+  grad.addColorStop(0.0, 'rgba(220, 235, 255, 0.0)');
+  grad.addColorStop(0.22, 'rgba(220, 235, 255, 0.45)');
+  grad.addColorStop(0.65, 'rgba(235, 245, 255, 0.92)');
+  grad.addColorStop(0.92, 'rgba(255, 255, 255, 0.78)');
+  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+
+  ctx.fillStyle = grad;
+  ctx.fillRect(6, 0, 4, 64);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Soft volumetric god-ray shaft texture for harsh_sun preset */
+function createSunbeamTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+
+  const horiz = ctx.createLinearGradient(0, 0, 64, 0);
+  horiz.addColorStop(0.0, 'rgba(255, 238, 190, 0.0)');
+  horiz.addColorStop(0.32, 'rgba(255, 240, 200, 0.55)');
+  horiz.addColorStop(0.5, 'rgba(255, 246, 214, 0.85)');
+  horiz.addColorStop(0.68, 'rgba(255, 240, 200, 0.55)');
+  horiz.addColorStop(1.0, 'rgba(255, 238, 190, 0.0)');
+  ctx.fillStyle = horiz;
+  ctx.fillRect(0, 0, 64, 256);
+
+  ctx.globalCompositeOperation = 'destination-in';
+  const vert = ctx.createLinearGradient(0, 0, 0, 256);
+  vert.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+  vert.addColorStop(0.18, 'rgba(255, 255, 255, 0.85)');
+  vert.addColorStop(0.75, 'rgba(255, 255, 255, 0.48)');
+  vert.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = vert;
+  ctx.fillRect(0, 0, 64, 256);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Weathered wooden trail / ranger station sign texture */
+function createForestSignTexture(title: string, subtitle: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 192;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#251d16';
+  ctx.fillRect(0, 0, 512, 192);
+  ctx.strokeStyle = '#4e3c2b';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, 496, 176);
+
+  ctx.fillStyle = '#dfd4be';
+  ctx.font = '700 42px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 256, 74);
+
+  ctx.fillStyle = '#a89f8b';
+  ctx.font = '600 22px monospace';
+  ctx.fillText(subtitle, 256, 134);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Radio & comms rack glowing status screen texture */
+function createCommsPanelTexture(label: string, accentHex: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+
+  ctx.fillStyle = '#090d10';
+  ctx.fillRect(0, 0, 256, 128);
+  ctx.strokeStyle = 'rgba(120, 140, 150, 0.45)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 248, 120);
+
+  ctx.fillStyle = accentHex;
+  ctx.font = '700 20px monospace';
+  ctx.fillText(label, 14, 30);
+
+  // Waveform / signal bars
+  for (let i = 0; i < 16; i++) {
+    const h = 14 + ((i * 23) % 42);
+    ctx.fillStyle = i % 5 === 0 ? '#ff5544' : accentHex;
+    ctx.fillRect(16 + i * 14, 108 - h, 8, h);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// ============================================================================
+// Internal Types
+// ============================================================================
+
+interface SteelTargetEntity {
+  id: string;
+  pivot: THREE.Group;
+  isDown: boolean;
+  angle: number;
+  angularVel: number;
+}
+
+interface ImpactParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  active: boolean;
+}
+
+interface SwayingTree {
+  canopy: THREE.Group;
+  phase: number;
+  speed: number;
+  amp: number;
+}
+
+interface PuddleRipple {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  phase: number;
+  speed: number;
+  maxScale: number;
+}
+
+interface ForestLightFixture {
+  light: THREE.PointLight;
+  bulbMat: THREE.MeshStandardMaterial;
+  kind: 'lantern' | 'beacon' | 'flare' | 'worklight';
+  baseIntensity: number;
+  phase: number;
+}
+
+// ============================================================================
+// Main Builder — BLACKWOOD FOREST (76m × 76m Dark Wet Tactical Forest Compound)
+// ============================================================================
+
+export function buildForestLevel(
+  scene: THREE.Scene,
+  renderer: THREE.WebGLRenderer,
+  initialPreset: BodycamSettings['lightingPreset'] = 'night_raid'
+): LevelContext {
+  const group = new THREE.Group();
+  group.name = 'ForestLevel';
+  scene.add(group);
+
+  const colliders: ColliderBox[] = [];
+  const shootableMeshes: THREE.Object3D[] = [];
+  const maxAniso =
+    typeof renderer?.capabilities?.getMaxAnisotropy === 'function'
+      ? renderer.capabilities.getMaxAnisotropy()
+      : 16;
+  const mats: ForestMaterialLibrary = createForestMaterialLibrary(maxAniso);
+
+  const extraTextures: THREE.Texture[] = [];
+  const extraMaterials: THREE.Material[] = [];
+
+  const trackTex = <T extends THREE.Texture>(t: T): T => {
+    extraTextures.push(t);
+    return t;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    extraMaterials.push(m);
+    return m;
+  };
+
+  // Shared accent materials
+  const puddleMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x0b1218,
+      roughness: 0.06,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    })
+  );
+  const truckPaintMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x262e24,
+      roughness: 0.56,
+      metalness: 0.32,
+    })
+  );
+  const rubberTireMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x151618,
+      roughness: 0.88,
+      metalness: 0.05,
+    })
+  );
+  const truckGlassMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x101820,
+      roughness: 0.14,
+      metalness: 0.45,
+      transparent: true,
+      opacity: 0.84,
+    })
+  );
+  const headlightMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffe4b4,
+      emissive: 0xffcc7a,
+      emissiveIntensity: 1.8,
+      roughness: 0.2,
+    })
+  );
+  const taillightMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xc8221a,
+      emissive: 0xff2218,
+      emissiveIntensity: 1.6,
+      roughness: 0.25,
+    })
+  );
+  const mattressMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x454a3d,
+      roughness: 0.92,
+      metalness: 0.02,
+    })
+  );
+  const crateMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3b4432,
+      roughness: 0.78,
+      metalness: 0.12,
+    })
+  );
+  const barbedWireMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3d4146,
+      roughness: 0.62,
+      metalness: 0.65,
+    })
+  );
+
+  // Box / wall builder helpers
+  const addBox = (
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    material: THREE.Material,
+    options?: {
+      tileSize?: number;
+      collide?: boolean;
+      shootable?: boolean;
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      tag?: string;
+      rotY?: number;
+      rotX?: number;
+      rotZ?: number;
+    }
+  ): THREE.Mesh => {
+    const tileSize = options?.tileSize ?? 2.6;
+    const mesh = new THREE.Mesh(createTiledBox(w, h, d, tileSize), material);
+    mesh.position.set(x, y, z);
+    if (options?.rotX) mesh.rotation.x = options.rotX;
+    if (options?.rotY) mesh.rotation.y = options.rotY;
+    if (options?.rotZ) mesh.rotation.z = options.rotZ;
+    mesh.castShadow = options?.castShadow ?? true;
+    mesh.receiveShadow = options?.receiveShadow ?? true;
+    mesh.userData.material =
+      material === mats.weatheredTimber || material === mats.mossyBark
+        ? 'wood'
+        : material === mats.darkMetal ||
+            material === mats.corrugatedTin ||
+            material === truckPaintMat
+          ? 'metal'
+          : 'concrete';
+    group.add(mesh);
+
+    if (options?.shootable !== false) {
+      shootableMeshes.push(mesh);
+    }
+
+    if (options?.collide !== false) {
+      mesh.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(mesh);
+      colliders.push({ box, tag: options?.tag });
+    }
+    return mesh;
+  };
+
+  const addWallX = (
+    x1: number,
+    x2: number,
+    z: number,
+    thickness: number,
+    y1: number,
+    y2: number,
+    material: THREE.Material,
+    tileSize = 2.6,
+    tag = 'wall',
+    collide = true
+  ): THREE.Mesh => {
+    const w = Math.abs(x2 - x1);
+    const h = Math.abs(y2 - y1);
+    return addBox(w, h, thickness, (x1 + x2) * 0.5, (y1 + y2) * 0.5, z, material, {
+      tileSize,
+      tag,
+      collide,
+    });
+  };
+
+  const addWallZ = (
+    z1: number,
+    z2: number,
+    x: number,
+    thickness: number,
+    y1: number,
+    y2: number,
+    material: THREE.Material,
+    tileSize = 2.6,
+    tag = 'wall',
+    collide = true
+  ): THREE.Mesh => {
+    const d = Math.abs(z2 - z1);
+    const h = Math.abs(y2 - y1);
+    return addBox(thickness, h, d, x, (y1 + y2) * 0.5, (z1 + z2) * 0.5, material, {
+      tileSize,
+      tag,
+      collide,
+    });
+  };
+
+  // ==========================================================================
+  // 1. WET FOREST FLOOR, MUDDY LOGGING TRAIL & SHALLOW CREEK + FOOTBRIDGE
+  //    Compound Footprint: 76m × 76m (X: -38..+38, Z: -38..+38)
+  // ==========================================================================
+
+  // Primary wet forest floor slab (flush at Y = 0)
+  addBox(78.0, 0.3, 78.0, 0, -0.15, 0, mats.wetForestFloor, {
+    tileSize: 4.5,
+    collide: false,
+    castShadow: false,
+    receiveShadow: true,
+    tag: 'forest-floor',
+  });
+
+  // Winding muddy logging trail cutting South -> North (flush at Y = 0.008)
+  const trailSegments: Array<{ x: number; z: number; w: number; d: number; rotY: number }> = [
+    { x: 0.0, z: 31.0, w: 5.4, d: 13.0, rotY: 0.0 },
+    { x: -0.7, z: 19.5, w: 5.0, d: 12.0, rotY: 0.11 },
+    { x: -1.5, z: 8.5, w: 4.8, d: 12.5, rotY: 0.04 },
+    { x: -1.5, z: -10.5, w: 4.8, d: 11.5, rotY: -0.09 },
+    { x: 0.5, z: -20.5, w: 4.9, d: 12.0, rotY: -0.22 },
+    { x: 4.2, z: -29.5, w: 4.8, d: 11.5, rotY: -0.35 },
+    // West spur to Ranger Cabin porch
+    { x: -6.8, z: 8.2, w: 8.2, d: 3.4, rotY: 0.04 },
+    // East spur to Tactical Camp Clearing
+    { x: 7.2, z: 18.8, w: 12.5, d: 3.6, rotY: -0.06 },
+    // Bunker approach spur
+    { x: 6.5, z: -21.0, w: 9.2, d: 3.8, rotY: 0.0 },
+  ];
+
+  for (const seg of trailSegments) {
+    addBox(seg.w, 0.02, seg.d, seg.x, 0.002, seg.z, mats.dirtTrack, {
+      tileSize: 3.2,
+      collide: false,
+      castShadow: false,
+      receiveShadow: true,
+      rotY: seg.rotY,
+      tag: 'muddy-trail',
+    });
+  }
+
+  // Shallow Forest Creek / Drainage Bed running East-West around Z = -2.0
+  // Built from meandering water & dark wet-stone channel segments (flush/walkable)
+  const creekSegments: Array<{ x: number; z: number; w: number; d: number; rotY: number }> = [
+    { x: -30.5, z: -3.2, w: 15.0, d: 4.2, rotY: -0.08 },
+    { x: -16.5, z: -2.4, w: 14.5, d: 4.3, rotY: -0.04 },
+    { x: -2.0, z: -2.0, w: 15.5, d: 4.4, rotY: 0.02 },
+    { x: 12.5, z: -1.6, w: 15.0, d: 4.3, rotY: 0.05 },
+    { x: 27.5, z: -0.8, w: 17.0, d: 4.4, rotY: 0.04 },
+  ];
+  const creekWaterMeshes: THREE.Mesh[] = [];
+  for (const cs of creekSegments) {
+    // Dark damp creek gravel bed slightly below water
+    addBox(cs.w, 0.04, cs.d + 0.7, cs.x, -0.015, cs.z, mats.wetBoulder, {
+      tileSize: 2.8,
+      collide: false,
+      castShadow: false,
+      receiveShadow: true,
+      rotY: cs.rotY,
+      shootable: false,
+    });
+    // Reflective shallow creek water surface
+    const waterPlane = new THREE.Mesh(new THREE.PlaneGeometry(cs.w, cs.d), mats.creekWater);
+    waterPlane.rotation.x = -Math.PI * 0.5;
+    waterPlane.rotation.z = -cs.rotY;
+    waterPlane.position.set(cs.x, 0.016, cs.z);
+    waterPlane.receiveShadow = true;
+    group.add(waterPlane);
+    creekWaterMeshes.push(waterPlane);
+  }
+
+  // Sturdy Wooden Plank Footbridge crossing the creek at X = -1.5, Z = -2.0
+  // Wide (4.4m) and flush at Y = 0.025 (collide: false on deck) for seamless Y=0 crossing
+  const bridgeX = -1.5;
+  const bridgeZ = -2.0;
+  const plankCount = 17;
+  for (let i = 0; i < plankCount; i++) {
+    const pz = bridgeZ - 3.2 + i * 0.4;
+    addBox(4.3, 0.05, 0.34, bridgeX, 0.025, pz, mats.weatheredTimber, {
+      tileSize: 2.0,
+      collide: false,
+      castShadow: false,
+      receiveShadow: true,
+      tag: 'bridge-plank',
+    });
+  }
+  // Bridge side stringers & timber safety rails (outside the 4.1m clear walkway)
+  for (const side of [-1, 1]) {
+    const rx = bridgeX + side * 2.22;
+    // Curb beam
+    addBox(0.18, 0.16, 6.8, rx, 0.08, bridgeZ, mats.weatheredTimber, {
+      tileSize: 2.0,
+      collide: true,
+      tag: 'bridge-curb',
+    });
+    // Top handrail
+    addBox(0.14, 0.12, 6.8, rx, 0.98, bridgeZ, mats.weatheredTimber, {
+      tileSize: 2.0,
+      collide: true,
+      tag: 'bridge-rail',
+    });
+    // Mid rail
+    addBox(0.1, 0.08, 6.8, rx, 0.56, bridgeZ, mats.weatheredTimber, {
+      tileSize: 2.0,
+      collide: false,
+    });
+    // 4 Support posts per side
+    for (const pz of [-5.2, -3.1, -0.9, 1.2]) {
+      addBox(0.18, 1.12, 0.18, rx, 0.56, pz, mats.weatheredTimber, {
+        tileSize: 1.5,
+        collide: true,
+        tag: 'bridge-post',
+      });
+    }
+  }
+
+  // Reflective shallow rain puddles along the muddy trail & clearings + animated ripple rings
+  const puddleCoords: Array<[number, number, number, number]> = [
+    [0.4, 27.5, 2.3, 1.5],
+    [-1.2, 16.5, 2.6, 1.6],
+    [-1.9, 5.2, 2.2, 1.4],
+    [-6.2, 8.6, 1.9, 1.3],
+    [7.8, 18.4, 2.4, 1.5],
+    [-1.2, -9.8, 2.5, 1.6],
+    [1.6, -19.2, 2.6, 1.7],
+    [5.8, -21.2, 2.0, 1.4],
+    [14.2, 12.2, 2.1, 1.4],
+  ];
+  const puddleGeo = new THREE.CircleGeometry(1, 20);
+  const rippleGeo = new THREE.RingGeometry(0.18, 0.25, 20);
+  const puddleRipples: PuddleRipple[] = [];
+
+  for (let i = 0; i < puddleCoords.length; i++) {
+    const [px, pz, sx, sz] = puddleCoords[i];
+    const p = new THREE.Mesh(puddleGeo, puddleMat);
+    p.rotation.x = -Math.PI * 0.5;
+    p.scale.set(sx, sz, 1);
+    p.position.set(px, 0.014, pz);
+    p.receiveShadow = true;
+    group.add(p);
+
+    // 2 expanding rain-splash ripple rings per puddle
+    for (let r = 0; r < 2; r++) {
+      const rMat = trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0xbfd4e6,
+          transparent: true,
+          opacity: 0.28,
+          depthWrite: false,
+        })
+      );
+      const ring = new THREE.Mesh(rippleGeo, rMat);
+      ring.rotation.x = -Math.PI * 0.5;
+      ring.position.set(
+        px + (r === 0 ? -0.35 : 0.42),
+        0.019,
+        pz + (r === 0 ? 0.25 : -0.3)
+      );
+      group.add(ring);
+      puddleRipples.push({
+        mesh: ring,
+        mat: rMat,
+        phase: (i * 0.37 + r * 0.53) % 1,
+        speed: 0.72 + (i % 3) * 0.14,
+        maxScale: 1.45 + (r % 2) * 0.4,
+      });
+    }
+  }
+
+  // Trailhead Wooden Sign near South Spawn
+  const trailSignTex = trackTex(
+    createForestSignTexture('BLACKWOOD SECTOR 4', 'CABIN W  •  BUNKER NE  •  CAMP SE')
+  );
+  const trailSignMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: trailSignTex,
+      roughness: 0.72,
+      metalness: 0.08,
+    })
+  );
+  addBox(0.14, 2.2, 0.14, 3.6, 1.1, 27.6, mats.weatheredTimber, { tag: 'sign-post' });
+  addBox(0.14, 2.2, 0.14, 5.4, 1.1, 27.6, mats.weatheredTimber, { tag: 'sign-post' });
+  addBox(2.15, 0.85, 0.1, 4.5, 1.85, 27.6, trailSignMat, {
+    tileSize: 2.15,
+    collide: false,
+    tag: 'trail-sign',
+  });
+
+  // ==========================================================================
+  // 2. ENTERABLE WEATHERED RANGER / LOGGING CABIN (WEST CLEARING)
+  //    Footprint: X: -24.0..-13.0 (11m), Z: +3.0..+13.0 (10m), Porch X: -13.0..-10.2
+  // ==========================================================================
+  const CABIN_H = 3.4;
+  const CABIN_T = 0.28;
+
+  // Flush timber cabin floor & front porch deck (Y = 0.015, non-colliding)
+  addBox(11.2, 0.03, 10.2, -18.5, 0.012, 8.0, mats.weatheredTimber, {
+    tileSize: 2.2,
+    collide: false,
+    castShadow: false,
+    receiveShadow: true,
+    tag: 'cabin-floor',
+  });
+  addBox(2.9, 0.03, 10.2, -11.55, 0.012, 8.0, mats.weatheredTimber, {
+    tileSize: 2.0,
+    collide: false,
+    castShadow: false,
+    receiveShadow: true,
+    tag: 'cabin-porch',
+  });
+
+  // East front wall (X = -13.0): Wide 2.4m doorway at Z: 6.8..9.2 + open window at Z: 10.2..12.0
+  addWallZ(3.0, 6.8, -13.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+  addWallZ(6.8, 9.2, -13.0, CABIN_T, 2.55, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-lintel', false);
+  addWallZ(9.2, 10.2, -13.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+  // East window sill & header
+  addWallZ(10.2, 12.0, -13.0, CABIN_T, 0, 1.05, mats.weatheredTimber, 2.4, 'cabin-sill');
+  addWallZ(10.2, 12.0, -13.0, CABIN_T, 2.35, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-header', false);
+  addWallZ(12.0, 13.0, -13.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+
+  // North wall (Z = +3.0): Wide 2.4m rear doorway at X: -20.6..-18.2
+  addWallX(-24.0, -20.6, 3.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+  addWallX(-20.6, -18.2, 3.0, CABIN_T, 2.55, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-lintel', false);
+  addWallX(-18.2, -13.0, 3.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+
+  // South wall (Z = +13.0): Wide open window at X: -20.5..-16.5
+  addWallX(-24.0, -20.5, 13.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+  addWallX(-20.5, -16.5, 13.0, CABIN_T, 0, 1.05, mats.weatheredTimber, 2.4, 'cabin-sill');
+  addWallX(-20.5, -16.5, 13.0, CABIN_T, 2.35, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-header', false);
+  addWallX(-16.5, -13.0, 13.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+
+  // West wall (X = -24.0): Open window at Z: 6.5..9.5
+  addWallZ(3.0, 6.5, -24.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+  addWallZ(6.5, 9.5, -24.0, CABIN_T, 0, 1.05, mats.weatheredTimber, 2.4, 'cabin-sill');
+  addWallZ(6.5, 9.5, -24.0, CABIN_T, 2.35, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-header', false);
+  addWallZ(9.5, 13.0, -24.0, CABIN_T, 0, CABIN_H, mats.weatheredTimber, 2.4, 'cabin-wall');
+
+  // Pitched corrugated tin cabin roof (North & South slopes) + Porch canopy
+  addBox(12.2, 0.14, 6.2, -18.5, 4.18, 5.4, mats.corrugatedTin, {
+    tileSize: 2.2,
+    collide: false,
+    rotX: -0.26,
+    tag: 'cabin-roof',
+  });
+  addBox(12.2, 0.14, 6.2, -18.5, 4.18, 10.6, mats.corrugatedTin, {
+    tileSize: 2.2,
+    collide: false,
+    rotX: 0.26,
+    tag: 'cabin-roof',
+  });
+  // Roof ridge beam & gable end triangles (approximated with stepped beams)
+  addBox(12.3, 0.24, 0.26, -18.5, 4.96, 8.0, mats.weatheredTimber, { collide: false });
+  // Covered front porch tin overhang & 4 support posts
+  addBox(3.4, 0.12, 10.8, -11.5, 3.22, 8.0, mats.corrugatedTin, {
+    tileSize: 2.0,
+    collide: false,
+    rotZ: -0.14,
+  });
+  for (const pz of [3.2, 6.2, 9.8, 12.8]) {
+    addBox(0.2, 3.1, 0.2, -10.25, 1.55, pz, mats.weatheredTimber, {
+      tileSize: 1.5,
+      collide: true,
+      tag: 'porch-post',
+    });
+  }
+  // Porch railing on North & South porch edges (leaving wide front approach X=-10.25, Z: 6.2..9.8 wide open!)
+  addBox(0.12, 0.9, 2.8, -10.25, 0.55, 4.7, mats.weatheredTimber, { collide: true, tag: 'porch-rail' });
+  addBox(0.12, 0.9, 2.8, -10.25, 0.55, 11.3, mats.weatheredTimber, { collide: true, tag: 'porch-rail' });
+
+  // Cabin Interior CQB Props (radio desk, bunks, crates, wood stove — central area clear!)
+  // Radio desk against NW wall
+  addBox(1.2, 0.85, 2.4, -23.1, 0.425, 4.8, mats.weatheredTimber, { tag: 'cabin-desk' });
+  const radioTex = trackTex(createCommsPanelTexture('CH-07 FOREST', '#4cff9c'));
+  const radioMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: radioTex,
+      emissiveMap: radioTex,
+      emissive: 0x35c97a,
+      emissiveIntensity: 1.1,
+      roughness: 0.35,
+    })
+  );
+  addBox(0.45, 0.38, 0.82, -23.2, 1.04, 4.8, radioMat, {
+    tileSize: 0.82,
+    collide: false,
+  });
+  // Timber bunk bed in SW corner
+  addBox(2.1, 0.14, 1.05, -22.6, 0.52, 11.9, mats.weatheredTimber, { tag: 'cabin-bunk' });
+  addBox(1.98, 0.16, 0.96, -22.6, 0.67, 11.9, mattressMat, { collide: false });
+  addBox(2.1, 0.14, 1.05, -22.6, 1.52, 11.9, mats.weatheredTimber, { collide: false });
+  addBox(1.98, 0.16, 0.96, -22.6, 1.67, 11.9, mattressMat, { collide: false });
+  // Supply crates in SE corner
+  addBox(1.1, 0.85, 1.0, -14.3, 0.425, 11.9, crateMat, { tag: 'cabin-crate' });
+  addBox(0.8, 0.65, 0.8, -15.5, 0.325, 12.1, crateMat, { tag: 'cabin-crate' });
+  // Cast-iron wood stove & stovepipe in NE corner
+  addBox(0.85, 0.95, 0.85, -14.1, 0.475, 4.1, mats.darkMetal, { tag: 'cabin-stove' });
+  const stovePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 3.6, 10), mats.darkMetal);
+  stovePipe.position.set(-14.1, 2.75, 4.1);
+  stovePipe.castShadow = true;
+  group.add(stovePipe);
+
+  // ==========================================================================
+  // 3. ENTERABLE MOSSY CONCRETE COMMS BUNKER (NORTH-EAST RIDGE)
+  //    Footprint: X: +11.0..+23.0 (12m), Z: -26.0..-16.0 (10m)
+  // ==========================================================================
+  const BUNKER_H = 3.3;
+  const BUNKER_T = 0.42;
+
+  // Concrete bunker floor slab (flush at Y = 0.012, non-colliding)
+  addBox(12.2, 0.03, 10.2, 17.0, 0.012, -21.0, mats.bunkerConcrete, {
+    tileSize: 2.6,
+    collide: false,
+    castShadow: false,
+    receiveShadow: true,
+    tag: 'bunker-floor',
+  });
+
+  // Heavy reinforced concrete bunker roof + parapet rim
+  addBox(12.6, 0.38, 10.6, 17.0, BUNKER_H + 0.19, -21.0, mats.bunkerConcrete, {
+    tileSize: 3.0,
+    collide: false,
+    tag: 'bunker-roof',
+  });
+  addWallX(10.8, 23.2, -26.1, 0.3, BUNKER_H + 0.38, BUNKER_H + 0.9, mats.bunkerConcrete, 2.4, 'bunker-parapet', false);
+  addWallX(10.8, 23.2, -15.9, 0.3, BUNKER_H + 0.38, BUNKER_H + 0.9, mats.bunkerConcrete, 2.4, 'bunker-parapet', false);
+  addWallZ(-26.1, -15.9, 10.9, 0.3, BUNKER_H + 0.38, BUNKER_H + 0.9, mats.bunkerConcrete, 2.4, 'bunker-parapet', false);
+  addWallZ(-26.1, -15.9, 23.1, 0.3, BUNKER_H + 0.38, BUNKER_H + 0.9, mats.bunkerConcrete, 2.4, 'bunker-parapet', false);
+
+  // West wall (X = +11.0): Wide 2.4m doorway at Z: -22.2..-19.8 + firing slit at Z: -18.8..-16.8
+  addWallZ(-26.0, -22.2, 11.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  addWallZ(-22.2, -19.8, 11.0, BUNKER_T, 2.55, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-lintel', false);
+  addWallZ(-19.8, -18.8, 11.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  // Firing slit facing logging trail
+  addWallZ(-18.8, -16.8, 11.0, BUNKER_T, 0, 1.25, mats.bunkerConcrete, 2.6, 'bunker-slit-sill');
+  addWallZ(-18.8, -16.8, 11.0, BUNKER_T, 1.98, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-slit-top', false);
+  addWallZ(-16.8, -16.0, 11.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+
+  // South wall (Z = -16.0): Wide 2.4m doorway at X: +15.8..+18.2 + two firing slits
+  addWallX(11.0, 12.2, -16.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  addWallX(12.2, 14.6, -16.0, BUNKER_T, 0, 1.25, mats.bunkerConcrete, 2.6, 'bunker-slit-sill');
+  addWallX(12.2, 14.6, -16.0, BUNKER_T, 1.98, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-slit-top', false);
+  addWallX(14.6, 15.8, -16.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  addWallX(15.8, 18.2, -16.0, BUNKER_T, 2.55, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-lintel', false);
+  addWallX(18.2, 19.4, -16.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  addWallX(19.4, 21.8, -16.0, BUNKER_T, 0, 1.25, mats.bunkerConcrete, 2.6, 'bunker-slit-sill');
+  addWallX(19.4, 21.8, -16.0, BUNKER_T, 1.98, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-slit-top', false);
+  addWallX(21.8, 23.0, -16.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+
+  // North & East solid concrete walls
+  addWallX(11.0, 23.0, -26.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+  addWallZ(-26.0, -16.0, 23.0, BUNKER_T, 0, BUNKER_H, mats.bunkerConcrete, 2.6, 'bunker-wall');
+
+  // Rooftop Comms Mast & Dish
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 5.2, 8), mats.darkMetal);
+  mast.position.set(20.6, BUNKER_H + 2.95, -24.2);
+  mast.castShadow = true;
+  group.add(mast);
+  const dish = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.85, 0.25, 0.35, 14, 1, true),
+    mats.darkMetal
+  );
+  dish.position.set(20.6, BUNKER_H + 4.4, -23.7);
+  dish.rotation.x = Math.PI * 0.38;
+  dish.rotation.z = 0.25;
+  group.add(dish);
+
+  // Bunker Interior Comms Racks & Tactical Map Table
+  const bunkerScreenTex = trackTex(createCommsPanelTexture('RELAY-09 ONLINE', '#ff6448'));
+  const bunkerScreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: bunkerScreenTex,
+      emissiveMap: bunkerScreenTex,
+      emissive: 0xd84030,
+      emissiveIntensity: 1.25,
+      roughness: 0.3,
+    })
+  );
+  for (let i = 0; i < 3; i++) {
+    const rx = 14.0 + i * 2.1;
+    addBox(1.2, 2.25, 0.85, rx, 1.125, -25.1, mats.darkMetal, { tag: 'comms-rack' });
+    addBox(0.92, 0.45, 0.06, rx, 1.55, -24.64, bunkerScreenMat, {
+      tileSize: 0.92,
+      collide: false,
+    });
+  }
+  // Map table along East wall
+  addBox(1.1, 0.88, 2.8, 21.8, 0.44, -20.5, mats.darkMetal, { tag: 'bunker-table' });
+  // Exterior bunker sandbag flank along NW approach
+  addBox(0.95, 0.92, 3.2, 9.6, 0.46, -24.2, mats.sandbagCanvas, {
+    tileSize: 1.4,
+    tag: 'bunker-sandbags',
+  });
+
+  // ==========================================================================
+  // 4. WATCHTOWER BASE & TACTICAL CAMP CLEARING (SOUTH-EAST)
+  //    Centered around X: +12..+26, Z: +11..+25
+  // ==========================================================================
+
+  // Timber Watchtower Base centered at (21.0, 0, 15.0) — 4.4m clear span between legs!
+  const wtX = 21.0;
+  const wtZ = 15.0;
+  const wtHalf = 2.2;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      addBox(0.34, 7.2, 0.34, wtX + sx * wtHalf, 3.6, wtZ + sz * wtHalf, mats.weatheredTimber, {
+        tileSize: 2.0,
+        collide: true,
+        tag: 'watchtower-leg',
+      });
+    }
+  }
+  // Elevated platform (Y = 4.6), railings (Y = 5.4), and corrugated tin shelter roof (Y = 7.3)
+  addBox(5.1, 0.22, 5.1, wtX, 4.6, wtZ, mats.weatheredTimber, { tileSize: 2.2, collide: false });
+  addBox(5.1, 0.95, 0.14, wtX, 5.18, wtZ - 2.48, mats.weatheredTimber, { collide: false });
+  addBox(5.1, 0.95, 0.14, wtX, 5.18, wtZ + 2.48, mats.weatheredTimber, { collide: false });
+  addBox(0.14, 0.95, 5.1, wtX - 2.48, 5.18, wtZ, mats.weatheredTimber, { collide: false });
+  addBox(0.14, 0.95, 5.1, wtX + 2.48, 5.18, wtZ, mats.weatheredTimber, { collide: false });
+  addBox(5.6, 0.14, 5.6, wtX, 7.28, wtZ, mats.corrugatedTin, {
+    tileSize: 2.2,
+    collide: false,
+    rotZ: 0.08,
+  });
+  // High cross-bracing (Y > 2.9 so player walks cleanly underneath)
+  addBox(4.4, 0.14, 0.14, wtX, 3.3, wtZ - wtHalf, mats.weatheredTimber, { collide: false });
+  addBox(4.4, 0.14, 0.14, wtX, 3.3, wtZ + wtHalf, mats.weatheredTimber, { collide: false });
+
+  // Sandbag & Crate Barricade protecting the camp clearing facing the logging trail
+  addBox(0.95, 0.95, 3.6, 12.6, 0.475, 14.8, mats.sandbagCanvas, {
+    tileSize: 1.4,
+    tag: 'camp-sandbags',
+  });
+  addBox(2.6, 0.92, 0.95, 14.2, 0.46, 12.6, mats.sandbagCanvas, {
+    tileSize: 1.4,
+    tag: 'camp-sandbags',
+  });
+  addBox(1.3, 0.95, 1.1, 14.5, 0.475, 15.8, crateMat, { tag: 'camp-crate' });
+  addBox(0.95, 0.72, 0.95, 14.6, 1.31, 15.8, crateMat, { collide: false });
+
+  // Tactical Tripod Worklight at (16.2, 0, 18.8)
+  const tripodStand = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 2.35, 8), mats.darkMetal);
+  tripodStand.position.set(16.2, 1.175, 18.8);
+  tripodStand.castShadow = true;
+  group.add(tripodStand);
+  addBox(0.7, 0.36, 0.24, 16.2, 2.38, 18.8, mats.darkMetal, {
+    collide: false,
+    rotY: 0.65,
+  });
+
+  // Glowing Red Road-Flare on the mud at (11.2, 0.04, 19.5)
+  const flareBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.04, 0.32, 8),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xaa1a14, roughness: 0.6 }))
+  );
+  flareBody.position.set(11.2, 0.045, 19.5);
+  flareBody.rotation.z = Math.PI * 0.5;
+  flareBody.rotation.y = 0.4;
+  group.add(flareBody);
+
+  // Muddy Parked Tactical Off-Road Truck/SUV as hard cover at (15.8, 0, 23.4), yaw = -0.35
+  const buildTacticalTruck = (tx: number, tz: number, rotY: number): void => {
+    const truck = new THREE.Group();
+    truck.position.set(tx, 0, tz);
+    truck.rotation.y = rotY;
+    group.add(truck);
+
+    const addPart = (
+      w: number,
+      h: number,
+      d: number,
+      px: number,
+      py: number,
+      pz: number,
+      mat: THREE.Material
+    ): void => {
+      const m = new THREE.Mesh(createTiledBox(w, h, d, 2.0), mat);
+      m.position.set(px, py, pz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.userData.material = 'metal';
+      truck.add(m);
+      shootableMeshes.push(m);
+    };
+
+    // Lower chassis & hood + pickup bed
+    addPart(2.15, 0.88, 5.1, 0, 0.84, 0, truckPaintMat);
+    // Cab greenhouse
+    addPart(1.98, 0.82, 2.1, 0, 1.66, -0.35, truckPaintMat);
+    // Tinted windshield & side windows
+    addPart(1.86, 0.62, 2.14, 0, 1.66, -0.35, truckGlassMat);
+    // Heavy steel bullbar & rear bumper
+    addPart(2.1, 0.38, 0.28, 0, 0.68, -2.62, mats.darkMetal);
+    addPart(2.15, 0.28, 0.24, 0, 0.62, 2.6, mats.darkMetal);
+    // Roof rack
+    addPart(1.85, 0.1, 1.85, 0, 2.12, -0.35, mats.darkMetal);
+    // Headlights & Taillights
+    addPart(0.36, 0.18, 0.08, -0.72, 0.96, -2.56, headlightMat);
+    addPart(0.36, 0.18, 0.08, 0.72, 0.96, -2.56, headlightMat);
+    addPart(0.34, 0.2, 0.08, -0.78, 0.98, 2.56, taillightMat);
+    addPart(0.34, 0.2, 0.08, 0.78, 0.98, 2.56, taillightMat);
+
+    // 4 chunky off-road tires
+    const wheelGeo = new THREE.CylinderGeometry(0.44, 0.44, 0.34, 14);
+    for (const wx of [-1.02, 1.02]) {
+      for (const wz of [-1.58, 1.58]) {
+        const w = new THREE.Mesh(wheelGeo, rubberTireMat);
+        w.rotation.z = Math.PI * 0.5;
+        w.position.set(wx, 0.44, wz);
+        w.castShadow = true;
+        w.receiveShadow = true;
+        truck.add(w);
+      }
+    }
+
+    // Single clean collider wrapping the truck footprint
+    truck.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(truck);
+    colliders.push({ box, tag: 'tactical-truck' });
+  };
+  buildTacticalTruck(15.8, 23.4, -0.35);
+
+  // ==========================================================================
+  // 5. 64 LAYERED PROCEDURAL CONIFER / PINE TREES, FALLEN LOGS & BOULDERS
+  // ==========================================================================
+  const rng = makeRng(0x4b1a7f);
+  const swayingTrees: SwayingTree[] = [];
+
+  // Shared procedural geometries for 64 pines (great batching & fast dispose)
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.34, 1.0, 9);
+  const boughGeo1 = new THREE.ConeGeometry(2.35, 3.1, 8);
+  const boughGeo2 = new THREE.ConeGeometry(1.9, 2.8, 8);
+  const boughGeo3 = new THREE.ConeGeometry(1.42, 2.4, 8);
+  const boughGeo4 = new THREE.ConeGeometry(0.92, 1.9, 7);
+
+  const addPineTree = (x: number, z: number, scale = 1.0, addCollider = true): void => {
+    const height = (8.2 + rng() * 3.8) * scale;
+    const trunkH = height * 0.52;
+
+    const treeRoot = new THREE.Group();
+    treeRoot.position.set(x, 0, z);
+    group.add(treeRoot);
+
+    const trunk = new THREE.Mesh(trunkGeo, mats.mossyBark);
+    trunk.scale.set(scale, trunkH, scale);
+    trunk.position.y = trunkH * 0.5;
+    trunk.rotation.y = rng() * Math.PI * 2;
+    trunk.castShadow = true;
+    trunk.receiveShadow = true;
+    trunk.userData.material = 'wood';
+    treeRoot.add(trunk);
+    shootableMeshes.push(trunk);
+
+    // 4 stacked, slightly asymmetric dark needle bough tiers that sway organically
+    const canopy = new THREE.Group();
+    canopy.position.y = trunkH * 0.58;
+    treeRoot.add(canopy);
+
+    const tiers: Array<[THREE.BufferGeometry, number, number]> = [
+      [boughGeo1, 0.6 * scale, 1.0],
+      [boughGeo2, 2.2 * scale, 0.98],
+      [boughGeo3, 3.7 * scale, 0.96],
+      [boughGeo4, 5.0 * scale, 0.92],
+    ];
+    for (let i = 0; i < tiers.length; i++) {
+      const [geo, ty, s] = tiers[i];
+      const cone = new THREE.Mesh(geo, mats.pineCanopy);
+      cone.scale.set(scale * s, scale * (0.94 + rng() * 0.14), scale * s);
+      cone.position.set((rng() - 0.5) * 0.16, ty, (rng() - 0.5) * 0.16);
+      cone.rotation.set(
+        (rng() - 0.5) * 0.08,
+        rng() * Math.PI * 2,
+        (rng() - 0.5) * 0.08
+      );
+      cone.castShadow = true;
+      cone.receiveShadow = true;
+      canopy.add(cone);
+    }
+
+    swayingTrees.push({
+      canopy,
+      phase: rng() * Math.PI * 2,
+      speed: 0.65 + rng() * 0.55,
+      amp: 0.012 + rng() * 0.012,
+    });
+
+    if (addCollider) {
+      const r = 0.34 * scale;
+      colliders.push({
+        box: new THREE.Box3(
+          new THREE.Vector3(x - r, 0, z - r),
+          new THREE.Vector3(x + r, 3.2, z + r)
+        ),
+        tag: 'pine-trunk',
+      });
+    }
+  };
+
+  // Curated 64 pine tree positions: 38 interior forest pines + 26 perimeter boundary pines
+  // Every position is carefully kept clear of cabin, bunker, watchtower, trail, creek & spawns
+  const pinePositions: Array<[number, number, number]> = [
+    // NW Forest Grove (X: -32..-7, Z: -32..-7)
+    [-29.5, -28.0, 1.15],
+    [-24.2, -30.5, 1.08],
+    [-18.0, -29.0, 1.18],
+    [-11.5, -27.5, 1.05],
+    [-31.0, -20.5, 1.12],
+    [-25.0, -21.0, 1.04],
+    [-17.2, -21.5, 1.16],
+    [-9.5, -18.8, 1.02],
+    [-28.5, -13.0, 1.1],
+    [-21.2, -13.5, 0.98],
+    [-13.5, -12.0, 1.12],
+    [-8.0, -8.5, 0.96],
+    [-29.5, -7.2, 1.05],
+    [-18.0, -7.2, 1.02],
+
+    // North Ridge Woods (X: -5..+8, Z: -32..-11)
+    [-4.5, -31.0, 1.14],
+    [1.8, -32.2, 1.08],
+    [10.2, -31.8, 1.15],
+    [17.5, -31.5, 1.1],
+    [25.5, -30.5, 1.16],
+    [-5.8, -22.5, 1.05],
+    [5.6, -13.2, 0.98],
+
+    // East Creek & Bunker Flank Woods (X: +8..+32, Z: -13..+9)
+    [28.5, -24.0, 1.14],
+    [30.5, -15.5, 1.12],
+    [26.5, -10.2, 1.04],
+    [19.2, -9.8, 0.96],
+    [11.2, -8.5, 1.02],
+    [29.5, -6.2, 1.08],
+    [28.0, 3.8, 1.1],
+    [21.2, 5.2, 1.02],
+    [13.5, 4.5, 0.96],
+    [6.5, 5.8, 1.0],
+    [29.8, 11.5, 1.12],
+    [29.5, 20.5, 1.15],
+
+    // SW Woods & South Trail Flanks (X: -32..-6, Z: +15..+32)
+    [-29.5, 4.5, 1.1],
+    [-29.8, 12.8, 1.12],
+    [-27.5, 20.2, 1.08],
+    [-20.5, 20.8, 1.04],
+    [-13.2, 19.5, 0.98],
+    [-7.8, 16.5, 0.96],
+    [-29.0, 28.0, 1.15],
+    [-22.0, 29.5, 1.1],
+    [-14.5, 28.2, 1.06],
+    [-8.2, 27.5, 1.02],
+    [7.8, 28.8, 1.05],
+    [14.2, 30.8, 1.08],
+    [23.5, 29.2, 1.12],
+
+    // Dense Perimeter Boundary Ring (X: ±35, Z: ±35)
+    [-35.0, -34.0, 1.2],
+    [-22.0, -35.2, 1.18],
+    [-8.0, -35.4, 1.15],
+    [6.0, -35.2, 1.2],
+    [22.0, -35.2, 1.18],
+    [34.5, -34.0, 1.22],
+    [35.2, -21.0, 1.18],
+    [35.4, -9.0, 1.15],
+    [35.2, 6.0, 1.18],
+    [35.2, 19.0, 1.2],
+    [34.5, 33.5, 1.22],
+    [20.0, 35.2, 1.16],
+    [8.0, 35.4, 1.14],
+    [-8.0, 35.4, 1.14],
+    [-20.0, 35.2, 1.16],
+    [-34.5, 33.5, 1.2],
+    [-35.4, 18.0, 1.18],
+    [-35.4, -14.0, 1.18],
+  ];
+
+  for (const [tx, tz, sc] of pinePositions) {
+    addPineTree(tx, tz, sc, true);
+  }
+
+  // 8 Fallen Mossy Logs (natural waist-high tactical cover across the woods)
+  const fallenLogs: Array<[number, number, number, number, number]> = [
+    [-7.2, 23.2, 4.2, 0.34, 0.32],
+    [-16.8, 16.4, 4.6, 0.36, -0.24],
+    [-22.5, -8.8, 4.8, 0.35, 0.45],
+    [-12.2, -16.8, 4.4, 0.34, -0.38],
+    [4.8, -7.8, 4.2, 0.32, 0.28],
+    [16.2, -10.8, 4.5, 0.35, -0.18],
+    [22.8, 2.2, 4.6, 0.34, 0.52],
+    [8.5, 24.0, 4.0, 0.32, -0.4],
+  ];
+  for (const [lx, lz, len, rad, rotY] of fallenLogs) {
+    const logGeo = new THREE.CylinderGeometry(rad * 0.85, rad, len, 10);
+    const log = new THREE.Mesh(logGeo, mats.mossyBark);
+    log.position.set(lx, rad * 0.86, lz);
+    log.rotation.z = Math.PI * 0.5;
+    log.rotation.y = rotY;
+    log.castShadow = true;
+    log.receiveShadow = true;
+    log.userData.material = 'wood';
+    group.add(log);
+    shootableMeshes.push(log);
+
+    log.updateMatrixWorld(true);
+    colliders.push({
+      box: new THREE.Box3().setFromObject(log),
+      tag: 'fallen-log',
+    });
+  }
+
+  // 14 Mossy Granite Boulder Clusters (natural forest hard cover)
+  const boulderGeo = new THREE.DodecahedronGeometry(1.0, 1);
+  const addBoulderCluster = (
+    bx: number,
+    bz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    collide = true
+  ): void => {
+    const rock = new THREE.Mesh(boulderGeo, mats.wetBoulder);
+    rock.position.set(bx, sy * 0.52, bz);
+    rock.scale.set(sx, sy, sz);
+    rock.rotation.set(rng() * 0.4, rng() * Math.PI * 2, rng() * 0.4);
+    rock.castShadow = true;
+    rock.receiveShadow = true;
+    rock.userData.material = 'concrete';
+    group.add(rock);
+    shootableMeshes.push(rock);
+
+    if (collide) {
+      rock.updateMatrixWorld(true);
+      colliders.push({
+        box: new THREE.Box3().setFromObject(rock),
+        tag: 'mossy-boulder',
+      });
+    }
+  };
+
+  const boulderClusters: Array<[number, number, number, number, number]> = [
+    [-5.8, 27.2, 1.5, 1.15, 1.3],
+    [6.4, 21.8, 1.6, 1.25, 1.35],
+    [-6.2, 12.6, 1.4, 1.05, 1.25],
+    [-26.8, 15.8, 1.8, 1.45, 1.5],
+    [-26.5, -1.2, 1.9, 1.35, 1.4],
+    [-11.8, -5.8, 1.5, 1.1, 1.3],
+    [-19.5, -25.2, 2.0, 1.55, 1.6],
+    [-7.8, -27.2, 1.7, 1.3, 1.4],
+    [4.6, -26.5, 1.6, 1.25, 1.4],
+    [7.2, -16.8, 1.45, 1.15, 1.3],
+    [25.8, -16.2, 1.85, 1.4, 1.5],
+    [25.2, -4.6, 1.7, 1.2, 1.4],
+    [10.2, 8.2, 1.5, 1.15, 1.3],
+    [25.5, 25.2, 1.9, 1.45, 1.6],
+  ];
+  for (const [bx, bz, sx, sy, sz] of boulderClusters) {
+    addBoulderCluster(bx, bz, sx, sy, sz, true);
+  }
+
+  // ==========================================================================
+  // 6. PERIMETER ENCLOSURE (X: ±38, Z: ±38)
+  //    Weathered timber fence + barbed wire + massive perimeter ridge boulders
+  // ==========================================================================
+  const BOUND = 38.0;
+
+  // Continuous invisible/fence-backed perimeter colliders so players stay strictly inside ±37.6
+  colliders.push(
+    { box: new THREE.Box3(new THREE.Vector3(-BOUND - 1, 0, -BOUND - 1), new THREE.Vector3(BOUND + 1, 5, -BOUND + 0.4)), tag: 'perimeter-north' },
+    { box: new THREE.Box3(new THREE.Vector3(-BOUND - 1, 0, BOUND - 0.4), new THREE.Vector3(BOUND + 1, 5, BOUND + 1)), tag: 'perimeter-south' },
+    { box: new THREE.Box3(new THREE.Vector3(-BOUND - 1, 0, -BOUND - 1), new THREE.Vector3(-BOUND + 0.4, 5, BOUND + 1)), tag: 'perimeter-west' },
+    { box: new THREE.Box3(new THREE.Vector3(BOUND - 0.4, 0, -BOUND - 1), new THREE.Vector3(BOUND + 1, 5, BOUND + 1)), tag: 'perimeter-east' }
+  );
+
+  // Timber perimeter posts & rails + upper barbed wire strands along all 4 sides
+  const fenceSpan = 75.6;
+  for (const side of [-1, 1]) {
+    const zEdge = side * (BOUND - 0.35);
+    const xEdge = side * (BOUND - 0.35);
+    // Horizontal rails (North/South)
+    addBox(fenceSpan, 0.14, 0.12, 0, 0.85, zEdge, mats.weatheredTimber, { collide: false, shootable: false });
+    addBox(fenceSpan, 0.14, 0.12, 0, 1.65, zEdge, mats.weatheredTimber, { collide: false, shootable: false });
+    addBox(fenceSpan, 0.04, 0.04, 0, 2.25, zEdge, barbedWireMat, { collide: false, shootable: false, castShadow: false });
+    // Horizontal rails (East/West)
+    addBox(0.12, 0.14, fenceSpan, xEdge, 0.85, 0, mats.weatheredTimber, { collide: false, shootable: false });
+    addBox(0.12, 0.14, fenceSpan, xEdge, 1.65, 0, mats.weatheredTimber, { collide: false, shootable: false });
+    addBox(0.04, 0.04, fenceSpan, xEdge, 2.25, 0, barbedWireMat, { collide: false, shootable: false, castShadow: false });
+
+    // Posts every 6m
+    for (let p = -36; p <= 36; p += 6) {
+      addBox(0.22, 2.45, 0.22, p, 1.225, zEdge, mats.weatheredTimber, { collide: false, shootable: false });
+      addBox(0.22, 2.45, 0.22, xEdge, 1.225, p, mats.weatheredTimber, { collide: false, shootable: false });
+    }
+  }
+
+  // Massive perimeter ridge boulders framing the outer treeline
+  const ridgeBoulders: Array<[number, number, number, number, number]> = [
+    [-36.5, -28.0, 3.2, 2.8, 2.8],
+    [-36.5, -6.0, 3.0, 2.6, 3.4],
+    [-36.5, 25.0, 3.4, 2.9, 3.0],
+    [36.5, -28.0, 3.2, 2.7, 3.0],
+    [36.5, 0.0, 3.0, 2.5, 3.4],
+    [36.5, 27.0, 3.3, 2.8, 3.0],
+    [-16.0, -36.5, 3.6, 2.9, 2.8],
+    [14.0, -36.5, 3.8, 3.0, 2.8],
+    [-15.0, 36.5, 3.2, 2.5, 2.6],
+    [16.0, 36.5, 3.4, 2.6, 2.6],
+  ];
+  for (const [rx, rz, sx, sy, sz] of ridgeBoulders) {
+    addBoulderCluster(rx, rz, sx, sy, sz, false);
+  }
+
+  // ==========================================================================
+  // 7. LIGHTING, LANTERNS, EMERGENCY BEACONS, VOLUMETRIC SUNBEAMS & LIVE RAIN
+  // ==========================================================================
+  const fog = new THREE.FogExp2(0x050911, 0.023);
+  scene.fog = fog;
+
+  const hemiLight = new THREE.HemisphereLight(0x18273e, 0x06090b, 0.18);
+  group.add(hemiLight);
+
+  const sunLight = new THREE.DirectionalLight(0x4e74ad, 0.48);
+  sunLight.position.set(24.0, 36.0, 28.0);
+  sunLight.target.position.set(0.0, 0.0, 0.0);
+  sunLight.castShadow = true;
+  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.camera.near = 4.0;
+  sunLight.shadow.camera.far = 128.0;
+  sunLight.shadow.camera.left = -44;
+  sunLight.shadow.camera.right = 44;
+  sunLight.shadow.camera.top = 44;
+  sunLight.shadow.camera.bottom = -44;
+  sunLight.shadow.bias = -0.0005;
+  sunLight.shadow.normalBias = 0.032;
+  group.add(sunLight);
+  group.add(sunLight.target);
+
+  // Forest tactical & landmark point lights (carefully budgeted for 60fps WebGL)
+  const fixtures: ForestLightFixture[] = [];
+  const lanternGeo = new THREE.CylinderGeometry(0.09, 0.11, 0.24, 8);
+  const beaconGeo = new THREE.SphereGeometry(0.11, 10, 8);
+
+  const addForestLight = (
+    x: number,
+    y: number,
+    z: number,
+    kind: ForestLightFixture['kind'],
+    colorHex: number,
+    intensity: number,
+    distance: number
+  ): void => {
+    const bulbMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: colorHex,
+        emissiveIntensity: 2.6,
+        roughness: 0.22,
+      })
+    );
+    const bulb = new THREE.Mesh(
+      kind === 'beacon' || kind === 'flare' ? beaconGeo : lanternGeo,
+      bulbMat
+    );
+    bulb.position.set(x, y, z);
+    group.add(bulb);
+
+    const light = new THREE.PointLight(colorHex, intensity, distance, 2.0);
+    light.position.set(x, y - 0.08, z);
+    group.add(light);
+
+    fixtures.push({
+      light,
+      bulbMat,
+      kind,
+      baseIntensity: intensity,
+      phase: fixtures.length * 3.17,
+    });
+  };
+
+  // 1. Ranger Cabin covered porch warm flickering amber lantern
+  addForestLight(-10.55, 2.65, 8.0, 'lantern', 0xffaa48, 10.5, 20.0);
+  // 2. Ranger Cabin interior warm hanging lantern
+  addForestLight(-18.5, 2.95, 8.0, 'lantern', 0xffb860, 8.0, 16.0);
+  // 3. Comms Bunker interior eerie pulsing red emergency beacon
+  addForestLight(17.0, 2.95, -21.0, 'beacon', 0xff2820, 9.5, 18.0);
+  // 4. Comms Bunker exterior west doorway red warning strobe
+  addForestLight(10.55, 2.85, -21.0, 'beacon', 0xff2c22, 6.5, 15.0);
+  // 5. Tactical Camp glowing red road-flare
+  addForestLight(11.2, 0.22, 19.5, 'flare', 0xff3422, 11.0, 18.0);
+  // 6. Tactical Camp tripod worklight
+  addForestLight(16.2, 2.38, 18.8, 'worklight', 0xd8ecff, 12.0, 24.0);
+  // 7. Footbridge south-west trail marker lantern
+  addForestLight(-3.72, 1.32, 1.2, 'lantern', 0xffbe68, 5.5, 14.0);
+
+  // Volumetric Golden Sunbeam Shafts (visible in harsh_sun preset)
+  const sunbeamTex = trackTex(createSunbeamTexture());
+  const sunbeamMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: sunbeamTex,
+      color: 0xffe6b0,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    })
+  );
+  const sunbeamGroup = new THREE.Group();
+  group.add(sunbeamGroup);
+  const sunbeamGeo = new THREE.PlaneGeometry(3.4, 24.0);
+  const sunbeamSpecs: Array<[number, number, number]> = [
+    [-1.5, 20.0, 1.0],
+    [-1.5, 2.5, 1.15],
+    [-9.5, 8.5, 1.05],
+    [-18.0, -9.5, 1.0],
+    [1.5, -14.5, 1.1],
+    [8.5, -20.0, 1.0],
+    [15.0, -8.5, 1.05],
+    [16.5, 14.5, 1.1],
+    [8.0, 19.0, 0.95],
+    [-15.5, 22.0, 1.0],
+  ];
+  for (const [sx, sz, sc] of sunbeamSpecs) {
+    // Crossed billboard planes so rays look volumetric from any viewing angle
+    for (let k = 0; k < 2; k++) {
+      const shaft = new THREE.Mesh(sunbeamGeo, sunbeamMat);
+      shaft.position.set(sx, 9.5, sz);
+      shaft.scale.set(sc, 1, 1);
+      shaft.rotation.z = -0.34;
+      shaft.rotation.x = 0.22;
+      shaft.rotation.y = k * Math.PI * 0.5 + 0.35;
+      sunbeamGroup.add(shaft);
+    }
+  }
+
+  // Live Falling Rain Particle System (pooled THREE.Points with in-place Float32Array)
+  const RAIN_COUNT = 1600;
+  const RAIN_HALF_SPAN = 34.0;
+  const RAIN_MAX_Y = 22.0;
+  const rainPositions = new Float32Array(RAIN_COUNT * 3);
+  const rainSpeeds = new Float32Array(RAIN_COUNT);
+
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    rainPositions[i * 3] = (rng() * 2 - 1) * RAIN_HALF_SPAN;
+    rainPositions[i * 3 + 1] = rng() * RAIN_MAX_Y;
+    rainPositions[i * 3 + 2] = (rng() * 2 - 1) * RAIN_HALF_SPAN;
+    rainSpeeds[i] = 15.5 + rng() * 7.5;
+  }
+
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  const rainTex = trackTex(createRainStreakTexture());
+  const rainMat = trackMat(
+    new THREE.PointsMaterial({
+      map: rainTex,
+      color: 0xa4c0dc,
+      size: 0.42,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      sizeAttenuation: true,
+    })
+  );
+  const rainPoints = new THREE.Points(rainGeo, rainMat);
+  rainPoints.frustumCulled = false;
+  group.add(rainPoints);
+
+  // ==========================================================================
+  // 8. BIOLOGICAL & ATMOSPHERIC LIFE (MIST, MOTHS, CROWS, CRITTERS, 68 FOLIAGE)
+  // ==========================================================================
+  const foliageList: FoliageClusterAnchor[] = [];
+  const foliageSeeds: Array<[number, number, 'fern' | 'shrub' | 'weed', number]> = [
+    // Creek bank lush ferns & shrubs
+    [-24.0, -0.2, 'fern', 1.25],
+    [-19.2, 0.1, 'fern', 1.18],
+    [-13.5, 0.2, 'shrub', 1.2],
+    [-8.5, 0.4, 'fern', 1.22],
+    [-5.2, 0.3, 'fern', 1.1],
+    [2.8, 0.4, 'fern', 1.2],
+    [6.8, 0.6, 'shrub', 1.15],
+    [11.2, 0.7, 'fern', 1.25],
+    [19.5, 0.8, 'fern', 1.18],
+    [24.5, 1.2, 'shrub', 1.22],
+    [-26.0, -5.4, 'fern', 1.25],
+    [-17.0, -4.8, 'shrub', 1.15],
+    [-9.5, -4.6, 'fern', 1.2],
+    [-5.4, -4.5, 'fern', 1.12],
+    [2.6, -4.3, 'fern', 1.18],
+    [8.2, -4.1, 'shrub', 1.2],
+    [14.5, -3.9, 'fern', 1.15],
+    [22.0, -3.5, 'fern', 1.24],
+    // Cabin perimeter ferns & weeds
+    [-10.2, 2.2, 'fern', 1.15],
+    [-10.2, 13.6, 'fern', 1.2],
+    [-14.5, 13.8, 'shrub', 1.18],
+    [-21.5, 13.8, 'fern', 1.12],
+    [-24.8, 11.2, 'shrub', 1.22],
+    [-24.8, 4.5, 'fern', 1.15],
+    [-22.2, 2.2, 'weed', 1.1],
+    [-15.2, 2.2, 'fern', 1.18],
+    // Bunker ridge ferns, shrubs & weeds
+    [10.2, -15.2, 'fern', 1.15],
+    [10.2, -26.5, 'shrub', 1.25],
+    [15.0, -26.8, 'weed', 1.1],
+    [21.5, -26.8, 'shrub', 1.2],
+    [23.8, -22.5, 'fern', 1.18],
+    [23.8, -17.2, 'fern', 1.22],
+    [19.8, -15.0, 'weed', 1.08],
+    [12.8, -15.0, 'fern', 1.12],
+    // Tactical Camp & Watchtower understory
+    [18.2, 11.8, 'fern', 1.15],
+    [23.8, 12.2, 'shrub', 1.22],
+    [24.0, 17.8, 'fern', 1.2],
+    [18.2, 17.8, 'weed', 1.05],
+    [11.8, 13.2, 'fern', 1.1],
+    [10.8, 17.0, 'weed', 1.12],
+    [19.5, 22.8, 'shrub', 1.18],
+    [12.4, 25.5, 'fern', 1.15],
+    // Deep woods understory ferns, shrubs & weeds across all 4 quadrants
+    [-28.0, -24.5, 'fern', 1.3],
+    [-22.5, -18.0, 'shrub', 1.25],
+    [-14.8, -24.5, 'fern', 1.22],
+    [-8.5, -22.2, 'weed', 1.15],
+    [-27.2, -10.5, 'shrub', 1.28],
+    [-15.0, -9.5, 'fern', 1.2],
+    [-4.2, -15.5, 'fern', 1.15],
+    [4.2, -10.5, 'weed', 1.1],
+    [27.5, -19.5, 'shrub', 1.25],
+    [28.2, -12.0, 'fern', 1.22],
+    [15.2, -8.2, 'fern', 1.18],
+    [26.5, 7.2, 'shrub', 1.24],
+    [16.5, 6.8, 'fern', 1.2],
+    [7.2, 9.8, 'weed', 1.12],
+    [-27.5, 8.5, 'fern', 1.25],
+    [-25.5, 18.2, 'shrub', 1.2],
+    [-18.2, 19.0, 'fern', 1.18],
+    [-10.5, 18.5, 'weed', 1.14],
+    [-25.5, 26.2, 'fern', 1.25],
+    [-17.2, 26.8, 'shrub', 1.22],
+    [-10.2, 25.5, 'fern', 1.18],
+    [-4.8, 29.8, 'weed', 1.1],
+    [5.2, 29.5, 'fern', 1.15],
+    [11.2, 28.5, 'shrub', 1.2],
+    [21.5, 27.2, 'fern', 1.22],
+    [27.5, 23.5, 'shrub', 1.25],
+  ];
+  for (const [fx, fz, kind, scale] of foliageSeeds) {
+    foliageList.push({ position: [fx, 0, fz], kind, scale });
+  }
+
+  const life = createAtmosphericLife({
+    bounds: { minX: -36, maxX: 36, minY: 0, maxY: 7.5, minZ: -36, maxZ: 36 },
+    dustCount: 380,
+    pollenCount: 220,
+    mistZones: [
+      // Dense mist along the shallow forest creek & footbridge
+      { position: [-22.0, 0.05, -2.5], radius: 6.5, count: 10, color: 0xc2d2de },
+      { position: [-8.0, 0.05, -2.2], radius: 6.0, count: 10, color: 0xc4d4e0 },
+      { position: [6.0, 0.05, -1.8], radius: 6.5, count: 10, color: 0xc4d4e0 },
+      { position: [20.0, 0.05, -1.2], radius: 6.0, count: 9, color: 0xc2d2de },
+      // Pine hollow & trail mist banks
+      { position: [0.0, 0.04, 21.0], radius: 7.0, count: 9, color: 0xbecdd9 },
+      { position: [-16.0, 0.04, -17.0], radius: 7.5, count: 9, color: 0xbacbd8 },
+      { position: [3.0, 0.04, -24.0], radius: 6.5, count: 8, color: 0xbecdd9 },
+      { position: [17.0, 0.04, 15.0], radius: 6.5, count: 8, color: 0xc4d0d8 },
+      { position: [-18.0, 0.04, 22.0], radius: 6.5, count: 8, color: 0xbacbd8 },
+    ],
+    lampSwarms: [
+      { position: [-10.55, 2.6, 8.0], count: 9, radius: 0.9, color: 0xffc67a }, // Cabin porch lantern
+      { position: [-18.5, 2.88, 8.0], count: 6, radius: 0.75, color: 0xffcc88 }, // Cabin interior
+      { position: [16.2, 2.38, 18.8], count: 9, radius: 1.0, color: 0xe0f0ff }, // Camp worklight
+      { position: [11.2, 0.48, 19.5], count: 6, radius: 0.7, color: 0xff7058 }, // Camp flare
+      { position: [10.55, 2.8, -21.0], count: 6, radius: 0.75, color: 0xff6252 }, // Bunker beacon
+      { position: [-3.72, 1.32, 1.2], count: 6, radius: 0.7, color: 0xffcf88 }, // Bridge lantern
+    ],
+    birdPerches: [
+      // Forest crows/ravens perched on cabin roof, porch, watchtower, bunker & trail sign
+      { position: [-18.5, 5.08, 8.0], roamRadius: 16, circleHeight: 10.5 },
+      { position: [-15.2, 5.08, 8.0], roamRadius: 15, circleHeight: 11.0 },
+      { position: [-10.3, 3.35, 4.2], roamRadius: 14, circleHeight: 9.5 },
+      { position: [21.0, 7.42, 15.0], roamRadius: 16, circleHeight: 11.5 },
+      { position: [18.8, 5.7, 12.6], roamRadius: 15, circleHeight: 10.0 },
+      { position: [13.2, 4.22, -15.9], roamRadius: 16, circleHeight: 11.0 },
+      { position: [21.0, 4.22, -26.1], roamRadius: 15, circleHeight: 10.5 },
+      { position: [4.5, 2.32, 27.6], roamRadius: 14, circleHeight: 9.5 },
+      { position: [-3.7, 1.15, -3.1], roamRadius: 14, circleHeight: 9.0 },
+      { position: [0.7, 1.15, -0.9], roamRadius: 14, circleHeight: 9.5 },
+      { position: [-26.5, 2.1, -1.2], roamRadius: 15, circleHeight: 10.0 },
+      { position: [25.2, 1.85, -4.6], roamRadius: 15, circleHeight: 10.0 },
+    ],
+    critterRuns: [
+      // Scurrying woodland critters along fallen logs, cabin foundation & creek banks
+      { start: [-9.2, 0, 22.8], end: [-5.2, 0, 23.6] },
+      { start: [-24.5, 0, 13.6], end: [-13.5, 0, 13.6] },
+      { start: [-22.8, 0, -5.4], end: [-12.0, 0, -5.0] },
+      { start: [11.5, 0, -14.8], end: [22.5, 0, -14.8] },
+      { start: [14.0, 0, -11.2], end: [18.8, 0, -10.4] },
+      { start: [6.4, 0, 23.6], end: [10.6, 0, 24.4] },
+    ],
+    foliage: foliageList,
+  });
+  group.add(life.group);
+
+  // ==========================================================================
+  // 9. 14 REACTIVE HINGED STEEL SILHOUETTE TARGETS
+  // ==========================================================================
+  const targets = new Map<string, SteelTargetEntity>();
+  const targetList: SteelTargetEntity[] = [];
+
+  const torsoGeo = new THREE.BoxGeometry(0.46, 0.62, 0.028);
+  const headGeo = new THREE.BoxGeometry(0.2, 0.22, 0.028);
+  const postGeo = new THREE.BoxGeometry(0.065, 0.92, 0.04);
+  const baseCrossGeo = new THREE.BoxGeometry(0.56, 0.05, 0.52);
+
+  const targetPlacements: Array<{ x: number; z: number; yaw: number }> = [
+    { x: -3.8, z: 18.8, yaw: 0.22 }, // 1. South logging trail west shoulder
+    { x: 5.2, z: 14.2, yaw: -0.35 }, // 2. South-East trail fork toward camp
+    { x: 16.5, z: 14.2, yaw: -0.4 }, // 3. Tactical Camp clearing by watchtower
+    { x: 20.5, z: 22.2, yaw: -0.55 }, // 4. Behind parked off-road truck
+    { x: -11.6, z: 5.0, yaw: 0.5 }, // 5. Ranger Cabin front porch north end
+    { x: -19.2, z: 9.2, yaw: 0.35 }, // 6. Ranger Cabin interior
+    { x: -21.8, z: 24.2, yaw: 0.28 }, // 7. SW woods flank
+    { x: -1.5, z: -7.6, yaw: 0.0 }, // 8. North side of wooden footbridge
+    { x: -15.5, z: -15.0, yaw: 0.25 }, // 9. NW pine grove
+    { x: -25.0, z: -16.2, yaw: 0.4 }, // 10. Far NW ridge woods
+    { x: 2.2, z: -23.0, yaw: -0.15 }, // 11. North trail bunker approach
+    { x: 16.8, z: -20.8, yaw: -0.5 }, // 12. Comms Bunker interior
+    { x: 15.8, z: -13.2, yaw: -0.2 }, // 13. Comms Bunker south breach lane
+    { x: 24.2, z: 6.2, yaw: -0.35 }, // 14. East creek flank woods
+  ];
+
+  targetPlacements.forEach((tp, idx) => {
+    const id = `forest-target-${idx + 1}`;
+    const root = new THREE.Group();
+    root.position.set(tp.x, 0, tp.z);
+    root.rotation.y = tp.yaw;
+    group.add(root);
+
+    const base = new THREE.Mesh(baseCrossGeo, mats.darkMetal);
+    base.position.y = 0.025;
+    base.castShadow = true;
+    base.receiveShadow = true;
+    root.add(base);
+
+    const pivot = new THREE.Group();
+    pivot.position.y = 0.06;
+    root.add(pivot);
+
+    const post = new THREE.Mesh(postGeo, mats.darkMetal);
+    post.position.y = 0.46;
+    post.castShadow = true;
+    post.userData.isSteelTarget = true;
+    post.userData.targetId = id;
+    pivot.add(post);
+
+    const torso = new THREE.Mesh(torsoGeo, mats.steelTarget);
+    torso.position.y = 1.15;
+    torso.castShadow = true;
+    torso.receiveShadow = true;
+    torso.userData.isSteelTarget = true;
+    torso.userData.targetId = id;
+    pivot.add(torso);
+
+    const head = new THREE.Mesh(headGeo, mats.steelTarget);
+    head.position.y = 1.58;
+    head.castShadow = true;
+    head.receiveShadow = true;
+    head.userData.isSteelTarget = true;
+    head.userData.targetId = id;
+    pivot.add(head);
+
+    shootableMeshes.push(torso, head, post);
+
+    const entity: SteelTargetEntity = {
+      id,
+      pivot,
+      isDown: false,
+      angle: 0,
+      angularVel: 0,
+    };
+    targets.set(id, entity);
+    targetList.push(entity);
+  });
+
+  // ==========================================================================
+  // 10. BULLET HOLE DECALS (RING BUFFER MAX 60) & IMPACT SPARK/MUD POOL
+  // ==========================================================================
+  const MAX_DECALS = 60;
+  const decalTex = trackTex(createBulletHoleTexture());
+  const decalMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      map: decalTex,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    })
+  );
+  const decalGeo = new THREE.PlaneGeometry(1, 1);
+  const decalPool: THREE.Mesh[] = [];
+  let decalCursor = 0;
+
+  for (let i = 0; i < MAX_DECALS; i++) {
+    const m = new THREE.Mesh(decalGeo, decalMat);
+    m.visible = false;
+    group.add(m);
+    decalPool.push(m);
+  }
+
+  const MAX_PARTICLES = 96;
+  const partGeo = new THREE.BoxGeometry(0.026, 0.026, 0.026);
+  const impactParticles: ImpactParticle[] = [];
+  let particleCursor = 0;
+
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    const mat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xffcc66,
+        transparent: true,
+        opacity: 1.0,
+      })
+    );
+    const mesh = new THREE.Mesh(partGeo, mat);
+    mesh.visible = false;
+    group.add(mesh);
+    impactParticles.push({
+      mesh,
+      mat,
+      vel: new THREE.Vector3(),
+      life: 0,
+      maxLife: 0.3,
+      gravity: 9.8,
+      active: false,
+    });
+  }
+
+  const tmpVecA = new THREE.Vector3();
+  const tmpVecB = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const upAxis = new THREE.Vector3(0, 0, 1);
+
+  const spawnImpactBurst = (point: THREE.Vector3, normal: THREE.Vector3, isSteel: boolean): void => {
+    const count = isSteel ? 12 : 9;
+    for (let i = 0; i < count; i++) {
+      const p = impactParticles[particleCursor];
+      particleCursor = (particleCursor + 1) % MAX_PARTICLES;
+
+      p.active = true;
+      p.life = 0;
+      p.maxLife = isSteel ? 0.18 + Math.random() * 0.16 : 0.28 + Math.random() * 0.24;
+      p.gravity = isSteel ? 11.5 : 4.8;
+
+      p.mesh.position.copy(point).addScaledVector(normal, 0.02);
+      const scale = isSteel ? 0.65 + Math.random() * 0.7 : 1.05 + Math.random() * 1.3;
+      p.mesh.scale.setScalar(scale);
+      p.mesh.visible = true;
+
+      if (isSteel) {
+        p.mat.color.setHex(Math.random() > 0.3 ? 0xffbb44 : 0xfff0b0);
+      } else {
+        p.mat.color.setHex(Math.random() > 0.45 ? 0x6b5842 : 0x4b4a44);
+      }
+      p.mat.opacity = 1.0;
+
+      const spread = isSteel ? 2.8 : 1.5;
+      const speed = isSteel ? 2.8 + Math.random() * 4.5 : 0.8 + Math.random() * 1.8;
+      p.vel.set(
+        normal.x * speed + (Math.random() - 0.5) * spread,
+        normal.y * speed + (Math.random() - 0.25) * spread,
+        normal.z * speed + (Math.random() - 0.5) * spread
+      );
+    }
+  };
+
+  // ==========================================================================
+  // 11. 14 TACTICAL FOREST / CABIN / BUNKER / TRAIL ENEMY SPAWNS
+  //     Every spawn & patrol waypoint verified clear of all colliders
+  // ==========================================================================
+  const enemySpawns: EnemySpawnSpec[] = [
+    {
+      id: 'forest-trail-south',
+      position: [-1.5, 0, 15.5],
+      patrol: [
+        [-1.5, 0, 15.5],
+        [-1.5, 0, 7.5],
+        [4.5, 0, 18.0],
+      ],
+      zone: 'South Logging Trail',
+    },
+    {
+      id: 'forest-camp-west',
+      position: [9.5, 0, 15.5],
+      patrol: [
+        [9.5, 0, 15.5],
+        [9.5, 0, 19.8],
+        [15.5, 0, 19.5],
+      ],
+      zone: 'Tactical Camp Approach',
+    },
+    {
+      id: 'forest-watchtower',
+      position: [21.0, 0, 15.0],
+      patrol: [
+        [21.0, 0, 15.0],
+        [17.5, 0, 15.0],
+        [21.0, 0, 19.5],
+      ],
+      zone: 'SE Watchtower Base',
+    },
+    {
+      id: 'forest-camp-truck',
+      position: [22.0, 0, 24.0],
+      patrol: [
+        [22.0, 0, 24.0],
+        [18.5, 0, 27.5],
+        [25.5, 0, 19.5],
+      ],
+      zone: 'SE Camp Truck Flank',
+    },
+    {
+      id: 'forest-cabin-porch',
+      position: [-8.5, 0, 8.0],
+      patrol: [
+        [-8.5, 0, 8.0],
+        [-11.6, 0, 8.0],
+        [-8.5, 0, 12.2],
+      ],
+      zone: 'Ranger Cabin Porch',
+    },
+    {
+      id: 'forest-cabin-interior',
+      position: [-18.2, 0, 7.8],
+      patrol: [
+        [-18.2, 0, 7.8],
+        [-15.2, 0, 7.8],
+        [-19.2, 0, 5.2],
+      ],
+      zone: 'Ranger Cabin Interior',
+    },
+    {
+      id: 'forest-sw-woods',
+      position: [-16.5, 0, 23.8],
+      patrol: [
+        [-16.5, 0, 23.8],
+        [-24.2, 0, 23.8],
+        [-11.5, 0, 23.8],
+      ],
+      zone: 'SW Pine Woods',
+    },
+    {
+      id: 'forest-bridge-north',
+      position: [-1.5, 0, -8.5],
+      patrol: [
+        [-1.5, 0, -8.5],
+        [-1.5, 0, -2.0],
+        [-1.5, 0, -14.5],
+      ],
+      zone: 'Creek Footbridge',
+    },
+    {
+      id: 'forest-nw-hollow',
+      position: [-16.5, 0, -17.0],
+      patrol: [
+        [-16.5, 0, -17.0],
+        [-24.5, 0, -16.5],
+        [-11.0, 0, -13.0],
+      ],
+      zone: 'NW Pine Hollow',
+    },
+    {
+      id: 'forest-nw-ridge',
+      position: [-14.0, 0, -25.5],
+      patrol: [
+        [-14.0, 0, -25.5],
+        [-23.2, 0, -25.5],
+        [-11.5, 0, -21.5],
+      ],
+      zone: 'NW Ridge',
+    },
+    {
+      id: 'forest-north-trail',
+      position: [1.5, 0, -21.0],
+      patrol: [
+        [1.5, 0, -21.0],
+        [7.5, 0, -21.0],
+        [1.5, 0, -27.5],
+      ],
+      zone: 'North Logging Trail',
+    },
+    {
+      id: 'forest-bunker-interior',
+      position: [16.8, 0, -21.0],
+      patrol: [
+        [16.8, 0, -21.0],
+        [13.5, 0, -21.0],
+        [17.0, 0, -18.0],
+      ],
+      zone: 'Comms Bunker Interior',
+    },
+    {
+      id: 'forest-bunker-south',
+      position: [17.0, 0, -13.2],
+      patrol: [
+        [17.0, 0, -13.2],
+        [22.5, 0, -12.5],
+        [13.0, 0, -12.5],
+      ],
+      zone: 'Comms Bunker South Ridge',
+    },
+    {
+      id: 'forest-east-creek',
+      position: [16.8, 0, 2.5],
+      patrol: [
+        [16.8, 0, 2.5],
+        [10.2, 0, 2.5],
+        [23.5, 0, 7.5],
+      ],
+      zone: 'East Creek Ford',
+    },
+  ];
+
+  // ==========================================================================
+  // 12. DAY / NIGHT LIGHTING PRESETS (`setLightingPreset`)
+  // ==========================================================================
+  let currentPreset: BodycamSettings['lightingPreset'] = initialPreset;
+  let rainSpeedScale = 1.0;
+
+  const setLightingPreset = (preset: BodycamSettings['lightingPreset']): void => {
+    currentPreset = preset;
+
+    if (preset === 'night_raid') {
+      // Dark, brooding moonlit wet forest — weapon flashlight cuts through rain & mist
+      fog.color.setHex(0x050911);
+      fog.density = 0.023;
+      scene.background = new THREE.Color(0x04070d);
+
+      sunLight.color.setHex(0x4e74ad);
+      sunLight.intensity = 0.48;
+      sunLight.position.set(22.0, 38.0, 26.0);
+      hemiLight.color.setHex(0x18273e);
+      hemiLight.groundColor.setHex(0x06090b);
+      hemiLight.intensity = 0.18;
+
+      rainMat.color.setHex(0x9bb8d8);
+      rainMat.opacity = 0.44;
+      rainMat.size = 0.44;
+      rainSpeedScale = 1.15;
+      sunbeamGroup.visible = false;
+
+      headlightMat.emissiveIntensity = 2.4;
+      taillightMat.emissiveIntensity = 2.2;
+      puddleMat.opacity = 0.68;
+
+      for (const f of fixtures) {
+        const boost = f.kind === 'beacon' ? 1.35 : f.kind === 'flare' ? 1.25 : 1.15;
+        f.light.intensity = f.baseIntensity * boost;
+        f.bulbMat.emissiveIntensity = 3.2;
+      }
+    } else if (preset === 'overcast_cqb') {
+      // Gloomy, misty Pacific Northwest wet overcast day
+      fog.color.setHex(0x3b4852);
+      fog.density = 0.0155;
+      scene.background = new THREE.Color(0x4a5964);
+
+      sunLight.color.setHex(0xcfdce6);
+      sunLight.intensity = 2.15;
+      sunLight.position.set(18.0, 42.0, 24.0);
+      hemiLight.color.setHex(0x8fa5b6);
+      hemiLight.groundColor.setHex(0x222a22);
+      hemiLight.intensity = 0.85;
+
+      rainMat.color.setHex(0xc4d2de);
+      rainMat.opacity = 0.36;
+      rainMat.size = 0.4;
+      rainSpeedScale = 0.95;
+      sunbeamGroup.visible = false;
+
+      headlightMat.emissiveIntensity = 1.1;
+      taillightMat.emissiveIntensity = 1.2;
+      puddleMat.opacity = 0.62;
+
+      for (const f of fixtures) {
+        const scale = f.kind === 'beacon' ? 0.95 : f.kind === 'worklight' ? 0.72 : 0.82;
+        f.light.intensity = f.baseIntensity * scale;
+        f.bulbMat.emissiveIntensity = 2.1;
+      }
+    } else {
+      // harsh_sun — Piercing sunlit morning forest with volumetric golden god-rays!
+      fog.color.setHex(0x98b2c4);
+      fog.density = 0.0085;
+      scene.background = new THREE.Color(0x8cb3d4);
+
+      sunLight.color.setHex(0xffeed0);
+      sunLight.intensity = 4.5;
+      sunLight.position.set(30.0, 34.0, 22.0);
+      hemiLight.color.setHex(0xd8e8f8);
+      hemiLight.groundColor.setHex(0x2f3828);
+      hemiLight.intensity = 0.92;
+
+      // Light atmospheric sunlit mist/drizzle instead of heavy storm rain
+      rainMat.color.setHex(0xfff3d8);
+      rainMat.opacity = 0.08;
+      rainMat.size = 0.24;
+      rainSpeedScale = 0.28;
+      sunbeamGroup.visible = true;
+
+      headlightMat.emissiveIntensity = 0.45;
+      taillightMat.emissiveIntensity = 0.6;
+      puddleMat.opacity = 0.48;
+
+      for (const f of fixtures) {
+        const scale = f.kind === 'beacon' ? 0.7 : 0.35;
+        f.light.intensity = f.baseIntensity * scale;
+        f.bulbMat.emissiveIntensity = f.kind === 'beacon' ? 1.8 : 0.85;
+      }
+    }
+
+    life.setLightingMood(preset);
+  };
+
+  // ==========================================================================
+  // 13. LEVEL CONTEXT ASSEMBLY & CLEAN DISPOSE
+  // ==========================================================================
+  const levelContext: LevelContext = {
+    mapId: 'forest',
+    group,
+    colliders,
+    shootableMeshes,
+    spawnPosition: new THREE.Vector3(0, 0, 31.5),
+    spawnYaw: 0,
+    targetsHitCount: 0,
+    totalTargets: targetList.length,
+    enemySpawns,
+
+    update(dt: number, elapsed: number): void {
+      const clampedDt = Math.min(dt, 0.05);
+
+      // 1. Live falling rain particle streaks (fast in-place Float32Array update)
+      const posAttr = rainGeo.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const windX = currentPreset === 'harsh_sun' ? -0.35 : -1.85;
+      const windZ = currentPreset === 'harsh_sun' ? 0.2 : 0.65;
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        const idx = i * 3;
+        arr[idx] += windX * clampedDt;
+        arr[idx + 1] -= rainSpeeds[i] * rainSpeedScale * clampedDt;
+        arr[idx + 2] += windZ * clampedDt;
+
+        if (arr[idx + 1] < 0) {
+          arr[idx + 1] += RAIN_MAX_Y;
+        }
+        if (arr[idx] < -RAIN_HALF_SPAN) arr[idx] += RAIN_HALF_SPAN * 2;
+        else if (arr[idx] > RAIN_HALF_SPAN) arr[idx] -= RAIN_HALF_SPAN * 2;
+        if (arr[idx + 2] < -RAIN_HALF_SPAN) arr[idx + 2] += RAIN_HALF_SPAN * 2;
+        else if (arr[idx + 2] > RAIN_HALF_SPAN) arr[idx + 2] -= RAIN_HALF_SPAN * 2;
+      }
+      posAttr.needsUpdate = true;
+
+      // 2. Animated puddle ripple rings & subtle creek surface shimmer
+      const rippleActive = currentPreset !== 'harsh_sun';
+      for (const rip of puddleRipples) {
+        rip.mesh.visible = rippleActive;
+        if (!rippleActive) continue;
+        rip.phase = (rip.phase + clampedDt * rip.speed) % 1;
+        const sc = 0.25 + rip.phase * rip.maxScale;
+        rip.mesh.scale.setScalar(sc);
+        rip.mat.opacity = (1 - rip.phase) * (currentPreset === 'night_raid' ? 0.34 : 0.26);
+      }
+      const creekY = 0.016 + Math.sin(elapsed * 2.1) * 0.003;
+      for (const cw of creekWaterMeshes) {
+        cw.position.y = creekY;
+      }
+
+      // 3. Organic conifer canopy wind sway
+      const windBoost = currentPreset === 'harsh_sun' ? 0.65 : 1.15;
+      for (const t of swayingTrees) {
+        const sway = Math.sin(elapsed * t.speed + t.phase) * t.amp * windBoost;
+        t.canopy.rotation.z = sway;
+        t.canopy.rotation.x = Math.cos(elapsed * t.speed * 0.8 + t.phase) * t.amp * 0.6 * windBoost;
+      }
+
+      // 4. Flickering cabin lanterns, pulsing bunker red beacons & camp road-flare
+      const presetScale =
+        currentPreset === 'night_raid' ? 1.2 : currentPreset === 'overcast_cqb' ? 0.85 : 0.4;
+      for (const f of fixtures) {
+        if (f.kind === 'lantern') {
+          const fl = 0.88 + Math.sin(elapsed * 7.3 + f.phase) * 0.07 + Math.sin(elapsed * 19.1 + f.phase) * 0.05;
+          f.light.intensity = f.baseIntensity * presetScale * fl;
+          f.bulbMat.emissiveIntensity = (currentPreset === 'night_raid' ? 3.1 : 1.9) * fl;
+        } else if (f.kind === 'beacon') {
+          const pulse = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.8 + f.phase), 2.0);
+          f.light.intensity = f.baseIntensity * (currentPreset === 'night_raid' ? 1.45 : 0.9) * pulse;
+          f.bulbMat.emissiveIntensity = 0.8 + 3.4 * pulse;
+        } else if (f.kind === 'flare') {
+          const sputter = 0.78 + Math.sin(elapsed * 17.5) * 0.12 + Math.sin(elapsed * 31.3) * 0.1;
+          f.light.intensity = f.baseIntensity * presetScale * 1.15 * sputter;
+          f.bulbMat.emissiveIntensity = 3.6 * sputter;
+        }
+      }
+
+      // 5. Atmospheric particles, mist, lamp moths, forest crows, critters & foliage
+      life.update(dt, elapsed);
+
+      // 6. Spring-hinge reactive steel target physics
+      const DOWN_ANGLE = -Math.PI * 0.48;
+      for (const target of targetList) {
+        if (target.isDown) {
+          target.angularVel -= 26.0 * clampedDt;
+          target.angle += target.angularVel * clampedDt;
+          if (target.angle < DOWN_ANGLE) {
+            target.angle = DOWN_ANGLE;
+            target.angularVel = Math.abs(target.angularVel) > 1.2 ? -target.angularVel * 0.28 : 0;
+          }
+        } else if (Math.abs(target.angle) > 0.001 || Math.abs(target.angularVel) > 0.001) {
+          const acc = -36.0 * target.angle - 9.5 * target.angularVel;
+          target.angularVel += acc * clampedDt;
+          target.angle += target.angularVel * clampedDt;
+          if (Math.abs(target.angle) < 0.002 && Math.abs(target.angularVel) < 0.02) {
+            target.angle = 0;
+            target.angularVel = 0;
+          }
+        }
+        target.pivot.rotation.x = target.angle;
+      }
+
+      // 7. Impact spark & mud/wood debris particle simulation
+      for (const p of impactParticles) {
+        if (!p.active) continue;
+        p.life += clampedDt;
+        if (p.life >= p.maxLife) {
+          p.active = false;
+          p.mesh.visible = false;
+          continue;
+        }
+        p.vel.y -= p.gravity * clampedDt;
+        p.vel.multiplyScalar(1 - clampedDt * 2.2);
+        p.mesh.position.addScaledVector(p.vel, clampedDt);
+        p.mat.opacity = 1 - p.life / p.maxLife;
+      }
+    },
+
+    registerBulletImpact(hit: TargetHitResult): void {
+      if (!hit.hit) return;
+
+      life.startleNear(hit.point, 20);
+      spawnImpactBurst(hit.point, hit.normal, hit.isSteelTarget);
+
+      const decal = decalPool[decalCursor];
+      decalCursor = (decalCursor + 1) % MAX_DECALS;
+
+      const size = hit.isSteelTarget ? 0.065 + Math.random() * 0.025 : 0.08 + Math.random() * 0.035;
+      decal.scale.set(size, size, 1);
+
+      const hitTarget = hit.isSteelTarget && hit.targetId ? targets.get(hit.targetId) : undefined;
+      if (hitTarget) {
+        if (decal.parent !== hitTarget.pivot) {
+          hitTarget.pivot.add(decal);
+        }
+        hitTarget.pivot.updateMatrixWorld(true);
+        tmpVecA.copy(hit.point).addScaledVector(hit.normal, 0.008);
+        hitTarget.pivot.worldToLocal(tmpVecA);
+        decal.position.copy(tmpVecA);
+
+        hitTarget.pivot.getWorldQuaternion(tmpQuat).invert();
+        tmpVecB.copy(hit.normal).applyQuaternion(tmpQuat).normalize();
+        decal.quaternion.setFromUnitVectors(upAxis, tmpVecB);
+        decal.rotateZ(Math.random() * Math.PI * 2);
+        decal.visible = true;
+
+        if (!hitTarget.isDown) {
+          hitTarget.isDown = true;
+          hitTarget.angularVel = -10.5;
+          levelContext.targetsHitCount += 1;
+        } else {
+          hitTarget.angularVel = 2.4;
+        }
+      } else {
+        if (decal.parent !== group) {
+          group.add(decal);
+        }
+        decal.position.copy(hit.point).addScaledVector(hit.normal, 0.008);
+        decal.quaternion.setFromUnitVectors(upAxis, hit.normal);
+        decal.rotateZ(Math.random() * Math.PI * 2);
+        decal.visible = true;
+      }
+    },
+
+    setLightingPreset,
+
+    resetTargets(): void {
+      for (const target of targetList) {
+        target.isDown = false;
+        target.angularVel = 3.2;
+      }
+      levelContext.targetsHitCount = 0;
+    },
+
+    dispose(): void {
+      group.remove(life.group);
+      life.dispose();
+
+      scene.remove(group);
+
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points) {
+          if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+            disposedGeos.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+        }
+      });
+
+      for (const tex of extraTextures) {
+        tex.dispose();
+      }
+      for (const mat of extraMaterials) {
+        mat.dispose();
+      }
+      mats.dispose();
+
+      colliders.length = 0;
+      shootableMeshes.length = 0;
+    },
+  };
+
+  setLightingPreset(initialPreset);
+  return levelContext;
+}

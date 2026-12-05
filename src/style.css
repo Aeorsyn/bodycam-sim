@@ -278,8 +278,33 @@ body,
 
 .bc-map-group {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+}
+
+.bc-lighting-group {
+  margin-top: 0;
+}
+
+.bc-map-group .bc-preset-btn,
+.bc-lighting-group .bc-preset-btn {
+  padding: 7px 5px;
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.bc-drawer .bc-map-group .bc-preset-btn,
+.bc-drawer .bc-lighting-group .bc-preset-btn {
+  font-size: 9px;
+  padding: 6px 3px;
+  letter-spacing: 0.02em;
+}
+
+.bc-preset-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Axon OSD Online Multiplayer Status Badge */
@@ -573,6 +598,19 @@ body,
   .bc-briefing-title {
     font-size: 16px;
     margin: 0 0 10px;
+  }
+  .bc-briefing-selector-block {
+    margin-bottom: 8px;
+  }
+  .bc-map-group,
+  .bc-lighting-group {
+    gap: 4px;
+  }
+  .bc-map-group .bc-preset-btn,
+  .bc-lighting-group .bc-preset-btn {
+    font-size: 9px;
+    padding: 6px 3px;
+    letter-spacing: 0.02em;
   }
   .bc-keybinds {
     display: none;
