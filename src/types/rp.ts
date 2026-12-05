@@ -1,12 +1,18 @@
 import type { MapId } from './bodycam';
 
-export type RpModeId = 'tactical_clear' | 'cops_robbers' | 'swat_vs_swat' | 'soldier_vs_soldier';
+export type RpModeId =
+  | 'tactical_clear'
+  | 'cops_robbers'
+  | 'swat_vs_swat'
+  | 'soldier_vs_soldier'
+  | 'zombie_horde';
 
 export const RP_MODE_ORDER: readonly RpModeId[] = [
   'tactical_clear',
   'cops_robbers',
   'swat_vs_swat',
   'soldier_vs_soldier',
+  'zombie_horde',
 ];
 
 export const RP_MODE_LABELS: Record<RpModeId, string> = {
@@ -14,6 +20,7 @@ export const RP_MODE_LABELS: Record<RpModeId, string> = {
   cops_robbers: 'COPS & ROBBERS',
   swat_vs_swat: 'SWAT vs SWAT',
   soldier_vs_soldier: 'SOLDIER vs SOLDIER',
+  zombie_horde: 'ZOMBIE HORDE',
 };
 
 export type RpFaction = 'blue' | 'red';
@@ -38,6 +45,9 @@ export interface RpHudState {
   redScore: number;
   alarmActive: boolean;
   sirenPulse: number; // 0..1 for subtle visual red/blue edge pulse
+  zombieWave?: number;
+  zombieKills?: number;
+  zombiesRemaining?: number;
 }
 
 export interface RpCallbacks {
@@ -45,4 +55,6 @@ export interface RpCallbacks {
   onLootGrab?: () => void;
   onExtractSuccess?: () => void;
   onAlarmTrigger?: () => void;
+  onWaveStart?: (wave: number) => void;
+  onResupply?: () => void;
 }

@@ -571,6 +571,7 @@ const RP_FACTION_LABELS: Record<RpModeId, { blue: string; red: string }> = {
   cops_robbers: { blue: 'SWAT / POLICE', red: 'ROBBER CREW' },
   swat_vs_swat: { blue: 'SWAT ALPHA', red: 'OPFOR' },
   soldier_vs_soldier: { blue: 'RANGERS', red: 'OPFOR' },
+  zombie_horde: { blue: 'SURVIVOR', red: 'INFECTED (AI)' },
 };
 
 export class BodycamOSD {
@@ -1151,8 +1152,10 @@ export class BodycamOSD {
       this.syncMapModePill();
     }
 
-    const scoreText =
-      state.mode === 'cops_robbers'
+    const isZombie = state.mode === 'zombie_horde';
+    const scoreText = isZombie
+      ? `WAVE ${state.zombieWave ?? 1} • ${state.zombiesRemaining ?? 0} LEFT • ${state.zombieKills ?? 0} KILLS`
+      : state.mode === 'cops_robbers'
         ? `$${state.cashSecured.toLocaleString()}${state.carryingLoot > 0 ? ` • BAG ×${state.carryingLoot}` : ''}`
         : state.faction === 'blue'
           ? `${state.factionLabel} ${state.blueScore} — ${state.enemyFactionLabel} ${state.redScore}`
@@ -1172,11 +1175,13 @@ export class BodycamOSD {
     this.lastRpHudKey = key;
 
     this.rpModeBadgeEl.textContent = state.factionLabel;
-    this.rpModeBadgeEl.classList.toggle('bc-rp-blue', state.faction === 'blue');
-    this.rpModeBadgeEl.classList.toggle('bc-rp-red', state.faction === 'red');
+    this.rpModeBadgeEl.classList.toggle('bc-rp-zombie', isZombie);
+    this.rpModeBadgeEl.classList.toggle('bc-rp-blue', !isZombie && state.faction === 'blue');
+    this.rpModeBadgeEl.classList.toggle('bc-rp-red', !isZombie && state.faction === 'red');
     this.rpObjectiveEl.textContent = state.objectiveText;
     this.rpScoreEl.textContent = scoreText;
     this.rpScoreEl.classList.toggle('bc-rp-cash', state.mode === 'cops_robbers');
+    this.rpScoreEl.classList.toggle('bc-rp-zombie-score', isZombie);
     this.rpAlarmBadgeEl.classList.toggle('bc-show', state.alarmActive);
 
     const hasPrompt = Boolean(state.interactPrompt);
@@ -1205,11 +1210,14 @@ export class BodycamOSD {
 
   private syncRpSelectorButtons(): void {
     const labels = RP_FACTION_LABELS[this.activeRpMode];
+    const isZombie = this.activeRpMode === 'zombie_horde';
     for (const entry of this.rpModeButtons) {
       entry.btn.classList.toggle('bc-active', entry.mode === this.activeRpMode);
     }
     for (const entry of this.rpFactionButtons) {
-      entry.btn.classList.toggle('bc-active', entry.faction === this.activeRpFaction);
+      const active = isZombie ? entry.faction === 'blue' : entry.faction === this.activeRpFaction;
+      entry.btn.classList.toggle('bc-active', active);
+      entry.btn.disabled = isZombie && entry.faction === 'red';
       entry.btn.textContent = entry.faction === 'blue' ? labels.blue : labels.red;
     }
   }
@@ -1712,12 +1720,16 @@ export class BodycamOSD {
     for (const mode of RP_MODE_ORDER) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `bc-preset-btn${this.activeRpMode === mode ? ' bc-active' : ''}`;
+      const zombieCls = mode === 'zombie_horde' ? ' bc-rp-zombie-btn' : '';
+      btn.className = `bc-preset-btn${zombieCls}${this.activeRpMode === mode ? ' bc-active' : ''}`;
       btn.textContent = RP_MODE_LABELS[mode];
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (this.activeRpMode === mode) return;
         this.activeRpMode = mode;
+        if (mode === 'zombie_horde') {
+          this.activeRpFaction = 'blue';
+        }
         this.syncRpSelectorButtons();
         this.syncMapModePill();
         this.onRpModeChangeCb?.(mode);
@@ -1755,8 +1767,10 @@ export class BodycamOSD {
       btn.type = 'button';
       btn.className = `bc-preset-btn ${f.cls}${this.activeRpFaction === f.id ? ' bc-active' : ''}`;
       btn.textContent = f.label;
+      btn.disabled = this.activeRpMode === 'zombie_horde' && f.id === 'red';
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (this.activeRpMode === 'zombie_horde' && f.id === 'red') return;
         if (this.activeRpFaction === f.id) return;
         this.activeRpFaction = f.id;
         this.syncRpSelectorButtons();

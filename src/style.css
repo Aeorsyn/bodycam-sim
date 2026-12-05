@@ -688,8 +688,8 @@ body,
 
 .bc-rp-mode-group {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .bc-rp-faction-group {
@@ -700,11 +700,29 @@ body,
 
 .bc-rp-mode-group .bc-preset-btn,
 .bc-rp-faction-group .bc-preset-btn {
-  padding: 7px 5px;
-  line-height: 1.25;
+  padding: 6px 4px;
+  font-size: 9.5px;
+  line-height: 1.22;
   text-align: center;
   white-space: normal;
   word-break: break-word;
+}
+
+.bc-rp-zombie-btn {
+  border-color: rgba(235, 92, 42, 0.42);
+  color: rgba(255, 208, 178, 0.92);
+}
+
+.bc-rp-zombie-btn:hover {
+  background: rgba(220, 62, 34, 0.22);
+  border-color: rgba(255, 138, 62, 0.72);
+}
+
+.bc-rp-zombie-btn.bc-active {
+  background: linear-gradient(135deg, rgba(226, 56, 36, 0.94) 0%, rgba(242, 138, 36, 0.94) 100%);
+  border-color: #ffd08a;
+  color: #160704;
+  box-shadow: 0 0 12px rgba(238, 86, 36, 0.42);
 }
 
 .bc-faction-blue {
@@ -729,6 +747,10 @@ body,
 
 .bc-drawer .bc-rp-mode-group {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.bc-drawer .bc-rp-mode-group .bc-rp-zombie-btn {
+  grid-column: 1 / -1;
 }
 
 .bc-drawer .bc-rp-mode-group .bc-preset-btn,
@@ -789,6 +811,12 @@ body,
   color: #ffd0d0;
 }
 
+.bc-rp-badge.bc-rp-zombie {
+  background: rgba(224, 62, 32, 0.3);
+  border: 1px solid rgba(255, 146, 68, 0.78);
+  color: #ffdcb8;
+}
+
 .bc-rp-objective {
   color: rgba(242, 247, 250, 0.94);
   font-weight: 600;
@@ -802,6 +830,11 @@ body,
 
 .bc-rp-score.bc-rp-cash {
   color: #7cf0a4;
+}
+
+.bc-rp-score.bc-rp-zombie-score {
+  color: #ffae5c;
+  letter-spacing: 0.08em;
 }
 
 .bc-rp-alarm {
@@ -929,6 +962,9 @@ body,
   .bc-rp-mode-group {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px;
+  }
+  .bc-rp-mode-group .bc-rp-zombie-btn {
+    grid-column: 1 / -1;
   }
   .bc-rp-faction-group {
     gap: 4px;

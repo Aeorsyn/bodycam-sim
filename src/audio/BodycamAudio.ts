@@ -2778,6 +2778,335 @@ export class BodycamAudio {
     oscB.stop(now + dur + 0.04);
   }
 
+  /**
+   * Eerie guttural zombie vocal-tract formant moan (85–155 Hz sawtooth through
+   * dual vocal-tract bandpass filters + raspy breath noise, distance-attenuated).
+   */
+  public playZombieGroan(distMeters: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const dist = Number.isFinite(distMeters) ? Math.max(0.5, distMeters) : 12;
+    const atten = Math.min(1, 1 / (1 + Math.pow(dist / 9, 1.35)));
+    if (atten < 0.03) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const dur = 0.72 + Math.random() * 0.52;
+    const baseFreq = 85 + Math.random() * 70; // 85..155 Hz
+
+    // Air-absorption low-pass darkens distant groans
+    const distLP = ctx.createBiquadFilter();
+    distLP.type = 'lowpass';
+    distLP.frequency.value = Math.max(620, 2500 * Math.pow(atten, 0.55));
+    distLP.Q.value = 0.7;
+
+    const out = ctx.createGain();
+    out.gain.value = 0.56 * atten;
+    distLP.connect(out);
+    out.connect(this.sfxBus);
+
+    if (this.reverbSendBus) {
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.25 + (1 - atten) * 0.45;
+      out.connect(revSend);
+      revSend.connect(this.reverbSendBus);
+    }
+
+    // Glottal sawtooth source with eerie downward slump & ragged vibrato
+    const glottis = ctx.createOscillator();
+    glottis.type = 'sawtooth';
+    glottis.frequency.setValueAtTime(baseFreq * (1.04 + Math.random() * 0.06), now);
+    glottis.frequency.exponentialRampToValueAtTime(baseFreq * 0.84, now + dur);
+
+    const vibLfo = ctx.createOscillator();
+    vibLfo.type = 'sine';
+    vibLfo.frequency.value = 5.2 + Math.random() * 3.4;
+    const vibDepth = ctx.createGain();
+    vibDepth.gain.value = 4.5 + Math.random() * 3.5;
+    vibLfo.connect(vibDepth);
+    vibDepth.connect(glottis.frequency);
+
+    // Vocal envelope (slow guttural swell then fading rasp)
+    const voiceEnv = ctx.createGain();
+    voiceEnv.gain.setValueAtTime(0.001, now);
+    voiceEnv.gain.linearRampToValueAtTime(0.9, now + dur * 0.24);
+    voiceEnv.gain.setValueAtTime(0.75, now + dur * 0.56);
+    voiceEnv.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    // Dual parallel vocal-tract formant bandpass filters (F1 throat + F2 pharynx)
+    const formant1 = ctx.createBiquadFilter();
+    formant1.type = 'bandpass';
+    formant1.frequency.setValueAtTime(340 + Math.random() * 110, now);
+    formant1.frequency.linearRampToValueAtTime(260 + Math.random() * 60, now + dur);
+    formant1.Q.value = 4.2;
+
+    const formant2 = ctx.createBiquadFilter();
+    formant2.type = 'bandpass';
+    formant2.frequency.setValueAtTime(940 + Math.random() * 280, now);
+    formant2.frequency.linearRampToValueAtTime(760 + Math.random() * 180, now + dur);
+    formant2.Q.value = 5.0;
+
+    const f2Gain = ctx.createGain();
+    f2Gain.gain.value = 0.65;
+
+    glottis.connect(voiceEnv);
+    voiceEnv.connect(formant1);
+    voiceEnv.connect(formant2);
+    formant1.connect(distLP);
+    formant2.connect(f2Gain);
+    f2Gain.connect(distLP);
+
+    // Raspy breath / phlegm noise layer
+    const raspSrc = ctx.createBufferSource();
+    raspSrc.buffer = this.whiteNoiseBuffer;
+    const raspBP = ctx.createBiquadFilter();
+    raspBP.type = 'bandpass';
+    raspBP.frequency.setValueAtTime(1150 + Math.random() * 320, now);
+    raspBP.frequency.linearRampToValueAtTime(780, now + dur);
+    raspBP.Q.value = 2.3;
+
+    const raspEnv = ctx.createGain();
+    raspEnv.gain.setValueAtTime(0.001, now);
+    raspEnv.gain.linearRampToValueAtTime(0.32, now + dur * 0.2);
+    raspEnv.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.95);
+
+    raspSrc.connect(raspBP);
+    raspBP.connect(raspEnv);
+    raspEnv.connect(distLP);
+
+    glottis.start(now);
+    vibLfo.start(now);
+    raspSrc.start(now, Math.random() * 1.1, dur + 0.04);
+    glottis.stop(now + dur + 0.04);
+    vibLfo.stop(now + dur + 0.04);
+  }
+
+  /**
+   * Visceral close-range zombie snarl paired with a wet claw/flesh slash transient.
+   */
+  public playZombieAttack(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.92 + Math.random() * 0.16;
+
+    this.duckAmbience(ctx, now, 0.16);
+
+    const attackOut = ctx.createGain();
+    attackOut.gain.value = 0.82;
+    attackOut.connect(this.sfxBus);
+
+    if (this.reverbSendBus) {
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.22;
+      attackOut.connect(revSend);
+      revSend.connect(this.reverbSendBus);
+    }
+
+    // --- Layer 1: Aggressive guttural snarl ---
+    const snarlDur = 0.34;
+    const snarlOsc = ctx.createOscillator();
+    snarlOsc.type = 'sawtooth';
+    snarlOsc.frequency.setValueAtTime(132 * jitter, now);
+    snarlOsc.frequency.exponentialRampToValueAtTime(215 * jitter, now + 0.065);
+    snarlOsc.frequency.exponentialRampToValueAtTime(92 * jitter, now + snarlDur);
+
+    const snarlBP = ctx.createBiquadFilter();
+    snarlBP.type = 'bandpass';
+    snarlBP.frequency.setValueAtTime(720 * jitter, now);
+    snarlBP.frequency.exponentialRampToValueAtTime(1450 * jitter, now + 0.08);
+    snarlBP.frequency.exponentialRampToValueAtTime(520 * jitter, now + snarlDur);
+    snarlBP.Q.value = 2.6;
+
+    const snarlEnv = ctx.createGain();
+    snarlEnv.gain.setValueAtTime(0.001, now);
+    snarlEnv.gain.linearRampToValueAtTime(0.68, now + 0.018);
+    snarlEnv.gain.exponentialRampToValueAtTime(0.001, now + snarlDur);
+
+    snarlOsc.connect(snarlBP);
+    snarlBP.connect(snarlEnv);
+    snarlEnv.connect(attackOut);
+    snarlOsc.start(now);
+    snarlOsc.stop(now + snarlDur + 0.02);
+
+    // --- Layer 2: Sharp claw-swipe & wet flesh tear transient ---
+    const slashTime = now + 0.022;
+    const tearSrc = ctx.createBufferSource();
+    tearSrc.buffer = this.whiteNoiseBuffer;
+    const tearBP = ctx.createBiquadFilter();
+    tearBP.type = 'bandpass';
+    tearBP.frequency.setValueAtTime(3200 * jitter, slashTime);
+    tearBP.frequency.exponentialRampToValueAtTime(950 * jitter, slashTime + 0.12);
+    tearBP.Q.value = 1.65;
+
+    const tearEnv = ctx.createGain();
+    tearEnv.gain.setValueAtTime(0.001, slashTime);
+    tearEnv.gain.linearRampToValueAtTime(0.95, slashTime + 0.006);
+    tearEnv.gain.exponentialRampToValueAtTime(0.001, slashTime + 0.14);
+
+    tearSrc.connect(tearBP);
+    tearBP.connect(tearEnv);
+    tearEnv.connect(attackOut);
+    tearSrc.start(slashTime, Math.random() * 1.2, 0.16);
+
+    // Wet squelchy flesh resonance sweep
+    const wetSrc = ctx.createBufferSource();
+    wetSrc.buffer = this.whiteNoiseBuffer;
+    const wetBP = ctx.createBiquadFilter();
+    wetBP.type = 'bandpass';
+    wetBP.frequency.setValueAtTime(520 * jitter, slashTime + 0.01);
+    wetBP.frequency.exponentialRampToValueAtTime(170 * jitter, slashTime + 0.15);
+    wetBP.Q.value = 4.2;
+
+    const wetEnv = ctx.createGain();
+    wetEnv.gain.setValueAtTime(0.001, slashTime + 0.01);
+    wetEnv.gain.linearRampToValueAtTime(0.75, slashTime + 0.024);
+    wetEnv.gain.exponentialRampToValueAtTime(0.001, slashTime + 0.17);
+
+    wetSrc.connect(wetBP);
+    wetBP.connect(wetEnv);
+    wetEnv.connect(attackOut);
+    wetSrc.start(slashTime + 0.01, Math.random() * 1.2, 0.19);
+
+    // Visceral close-range body thud
+    const thudOsc = ctx.createOscillator();
+    thudOsc.type = 'sine';
+    thudOsc.frequency.setValueAtTime(128 * jitter, slashTime);
+    thudOsc.frequency.exponentialRampToValueAtTime(42, slashTime + 0.11);
+    const thudEnv = ctx.createGain();
+    thudEnv.gain.setValueAtTime(0.001, slashTime);
+    thudEnv.gain.linearRampToValueAtTime(0.88, slashTime + 0.006);
+    thudEnv.gain.exponentialRampToValueAtTime(0.001, slashTime + 0.125);
+
+    thudOsc.connect(thudEnv);
+    thudEnv.connect(attackOut);
+    thudOsc.start(slashTime);
+    thudOsc.stop(slashTime + 0.14);
+  }
+
+  /**
+   * Chilling deep brass / industrial warhorn swell (62 Hz + 93 Hz detuned low
+   * brass + eerie reverb tail) announcing an incoming zombie wave.
+   */
+  public playWaveHorn(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const dur = 2.4;
+
+    const hornLP = ctx.createBiquadFilter();
+    hornLP.type = 'lowpass';
+    hornLP.frequency.setValueAtTime(240, now);
+    hornLP.frequency.exponentialRampToValueAtTime(1180, now + 0.58);
+    hornLP.frequency.setValueAtTime(1020, now + 1.35);
+    hornLP.frequency.exponentialRampToValueAtTime(210, now + dur);
+    hornLP.Q.value = 1.9;
+
+    const hornEnv = ctx.createGain();
+    hornEnv.gain.setValueAtTime(0.0008, now);
+    hornEnv.gain.linearRampToValueAtTime(0.46, now + 0.45);
+    hornEnv.gain.setValueAtTime(0.42, now + 1.42);
+    hornEnv.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    hornLP.connect(hornEnv);
+    hornEnv.connect(this.sfxBus);
+
+    // Deep haunting reverb send for open-forest / bunker echo tail
+    if (this.reverbSendBus) {
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.68;
+      hornEnv.connect(revSend);
+      revSend.connect(this.reverbSendBus);
+    }
+
+    // 62 Hz fundamental brass pair (slightly detuned for ominous beating)
+    const freqs: ReadonlyArray<{ freq: number; gain: number; type: OscillatorType }> = [
+      { freq: 62, gain: 0.55, type: 'sawtooth' },
+      { freq: 62.48, gain: 0.45, type: 'sawtooth' },
+      // 93 Hz dark fifth brass pair
+      { freq: 93, gain: 0.42, type: 'sawtooth' },
+      { freq: 92.35, gain: 0.34, type: 'sawtooth' },
+      // Sub-harmonic weight
+      { freq: 31, gain: 0.38, type: 'sine' },
+    ];
+
+    for (const voice of freqs) {
+      const osc = ctx.createOscillator();
+      osc.type = voice.type;
+      osc.frequency.setValueAtTime(voice.freq * 0.96, now);
+      osc.frequency.linearRampToValueAtTime(voice.freq, now + 0.38);
+      osc.frequency.linearRampToValueAtTime(voice.freq * 0.975, now + dur);
+
+      const vg = ctx.createGain();
+      vg.gain.value = voice.gain;
+      osc.connect(vg);
+      vg.connect(hornLP);
+
+      osc.start(now);
+      osc.stop(now + dur + 0.06);
+    }
+
+    // Subtle metallic breath / horn air rush
+    if (this.whiteNoiseBuffer) {
+      const airSrc = ctx.createBufferSource();
+      airSrc.buffer = this.whiteNoiseBuffer;
+      const airBP = ctx.createBiquadFilter();
+      airBP.type = 'bandpass';
+      airBP.frequency.value = 420;
+      airBP.Q.value = 3.0;
+      const airGain = ctx.createGain();
+      airGain.gain.value = 0.14;
+      airSrc.connect(airBP);
+      airBP.connect(airGain);
+      airGain.connect(hornLP);
+      airSrc.start(now, Math.random() * 0.5, dur + 0.05);
+    }
+  }
+
+  /**
+   * Crisp metallic ammo-box latch snap + magazine click + subtle tactical ready chime.
+   */
+  public playAmmoResupply(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    const out = ctx.createGain();
+    out.gain.value = 0.58;
+    out.connect(this.sfxBus);
+
+    // Layer 1: Metallic ammo-box latch unclip snap + steel lid thump
+    this.playMetallicClick(ctx, now, 3450 * jitter, 0.34, 0.018);
+    this.noiseBurst(ctx, out, now, 0.022, 'bandpass', 4200 * jitter, 3.8, 0.42);
+    this.toneBurst(ctx, out, now + 0.008, 0.055, 'triangle', 225 * jitter, 88 * jitter, 0.36);
+
+    // Layer 2: Magazine seat double-click & brass clink
+    const magTime = now + 0.085;
+    this.playMetallicClick(ctx, magTime, 2850 * jitter, 0.32, 0.015);
+    this.playMetallicClick(ctx, magTime + 0.032, 3920 * jitter, 0.28, 0.013);
+    this.noiseBurst(ctx, out, magTime + 0.006, 0.028, 'bandpass', 2650 * jitter, 2.8, 0.32);
+
+    // Layer 3: Subtle tactical ready confirmation chime
+    const chimeTime = now + 0.165;
+    this.toneBurst(ctx, out, chimeTime, 0.075, 'sine', 783.99, 783.99, 0.19);
+    this.toneBurst(ctx, out, chimeTime + 0.062, 0.145, 'sine', 1046.5, 1046.5, 0.22);
+    this.toneBurst(ctx, out, chimeTime + 0.062, 0.1, 'triangle', 2093.0, 2093.0, 0.06);
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------

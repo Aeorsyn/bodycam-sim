@@ -292,13 +292,21 @@ interface PuddleRipple {
 interface ForestLightFixture {
   light: THREE.PointLight;
   bulbMat: THREE.MeshStandardMaterial;
-  kind: 'lantern' | 'beacon' | 'flare' | 'worklight';
+  kind: 'lantern' | 'beacon' | 'flare' | 'worklight' | 'fire';
   baseIntensity: number;
   phase: number;
 }
 
+interface FireFlameEntity {
+  mesh: THREE.Mesh;
+  baseScaleY: number;
+  baseScaleXZ: number;
+  phase: number;
+  speed: number;
+}
+
 // ============================================================================
-// Main Builder — BLACKWOOD FOREST (76m × 76m Dark Wet Tactical Forest Compound)
+// Main Builder — BLACKWOOD FOREST (76m × 76m Dark Wet Guerrilla Warfare Hellscape)
 // ============================================================================
 
 export function buildForestLevel(
@@ -394,11 +402,58 @@ export function buildForestLevel(
       metalness: 0.12,
     })
   );
-  const barbedWireMat = trackMat(
+  const barbedWireMat = mats.barbedWireSteel;
+  const mossStrandMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0x3d4146,
-      roughness: 0.62,
-      metalness: 0.65,
+      color: 0x354627,
+      roughness: 0.94,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+    })
+  );
+  const coalEmberMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x2a1008,
+      emissive: 0xff3b08,
+      emissiveIntensity: 2.2,
+      roughness: 0.88,
+    })
+  );
+  const flameOuterMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xff5a12,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const flameInnerMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xffcc44,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const flareBodyMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xaa1a14,
+      roughness: 0.58,
+      metalness: 0.1,
+    })
+  );
+  const flareTipMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff4230,
+      emissive: 0xff2614,
+      emissiveIntensity: 3.4,
+      roughness: 0.25,
     })
   );
 
@@ -432,10 +487,13 @@ export function buildForestLevel(
     mesh.castShadow = options?.castShadow ?? true;
     mesh.receiveShadow = options?.receiveShadow ?? true;
     mesh.userData.material =
-      material === mats.weatheredTimber || material === mats.mossyBark
+      material === mats.weatheredTimber ||
+      material === mats.mossyBark ||
+      material === mats.revetmentTimber
         ? 'wood'
         : material === mats.darkMetal ||
             material === mats.corrugatedTin ||
+            material === mats.barbedWireSteel ||
             material === truckPaintMat
           ? 'metal'
           : 'concrete';
@@ -1016,67 +1074,107 @@ export function buildForestLevel(
   buildTacticalTruck(15.8, 23.4, -0.35);
 
   // ==========================================================================
-  // 5. 64 LAYERED PROCEDURAL CONIFER / PINE TREES, FALLEN LOGS & BOULDERS
+  // 5. 144+ ULTRA-DENSE ORGANIC WOODS (DOUGLAS FIRS, SPRUCES & BLASTED SNAGS),
+  //    FALLEN LOGS & MOSSY GRANITE BOULDERS
   // ==========================================================================
   const rng = makeRng(0x4b1a7f);
   const swayingTrees: SwayingTree[] = [];
+  const fireFlames: FireFlameEntity[] = [];
 
-  // Shared procedural geometries for 64 pines (great batching & fast dispose)
-  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.34, 1.0, 9);
-  const boughGeo1 = new THREE.ConeGeometry(2.35, 3.1, 8);
-  const boughGeo2 = new THREE.ConeGeometry(1.9, 2.8, 8);
-  const boughGeo3 = new THREE.ConeGeometry(1.42, 2.4, 8);
-  const boughGeo4 = new THREE.ConeGeometry(0.92, 1.9, 7);
+  // Shared procedural geometries for 144+ trees (fast batching & clean dispose)
+  const trunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 1.0, 9);
+  const rootFlareGeo = new THREE.CylinderGeometry(0.07, 0.25, 1.15, 6);
+  const boughGeo1 = new THREE.ConeGeometry(2.55, 3.2, 8);
+  const boughGeo2 = new THREE.ConeGeometry(2.15, 2.9, 8);
+  const boughGeo3 = new THREE.ConeGeometry(1.72, 2.55, 8);
+  const boughGeo4 = new THREE.ConeGeometry(1.26, 2.15, 7);
+  const boughGeo5 = new THREE.ConeGeometry(0.78, 1.65, 7);
+  const mossStrandGeo = new THREE.PlaneGeometry(0.18, 1.1);
+  const snagTrunkGeo = new THREE.CylinderGeometry(0.1, 0.36, 1.0, 8);
+  const snagBranchGeo = new THREE.CylinderGeometry(0.035, 0.1, 1.0, 6);
 
   const addPineTree = (x: number, z: number, scale = 1.0, addCollider = true): void => {
-    const height = (8.2 + rng() * 3.8) * scale;
-    const trunkH = height * 0.52;
+    const height = (8.6 + rng() * 4.4) * scale;
+    const trunkH = height * 0.54;
 
     const treeRoot = new THREE.Group();
     treeRoot.position.set(x, 0, z);
     group.add(treeRoot);
 
+    // Tapered furrowed trunk with subtle organic storm lean
     const trunk = new THREE.Mesh(trunkGeo, mats.mossyBark);
     trunk.scale.set(scale, trunkH, scale);
     trunk.position.y = trunkH * 0.5;
-    trunk.rotation.y = rng() * Math.PI * 2;
+    trunk.rotation.set((rng() - 0.5) * 0.04, rng() * Math.PI * 2, (rng() - 0.5) * 0.04);
     trunk.castShadow = true;
     trunk.receiveShadow = true;
     trunk.userData.material = 'wood';
     treeRoot.add(trunk);
     shootableMeshes.push(trunk);
 
-    // 4 stacked, slightly asymmetric dark needle bough tiers that sway organically
+    // 4 Flared root buttresses anchoring the trunk into the wet humus floor
+    const rootBaseAngle = rng() * Math.PI * 2;
+    for (let rIdx = 0; rIdx < 4; rIdx++) {
+      const ang = rootBaseAngle + (rIdx / 4) * Math.PI * 2 + (rng() - 0.5) * 0.35;
+      const buttress = new THREE.Mesh(rootFlareGeo, mats.mossyBark);
+      const rScale = scale * (0.85 + rng() * 0.32);
+      buttress.scale.set(rScale, rScale, rScale);
+      buttress.position.set(Math.cos(ang) * 0.28 * scale, 0.34 * scale, Math.sin(ang) * 0.28 * scale);
+      buttress.rotation.y = -ang;
+      buttress.rotation.z = -0.48 - rng() * 0.14;
+      buttress.castShadow = false;
+      buttress.receiveShadow = true;
+      treeRoot.add(buttress);
+    }
+
+    // 5 stacked irregular drooping needle bough tiers + hanging moss strands
     const canopy = new THREE.Group();
-    canopy.position.y = trunkH * 0.58;
+    canopy.position.y = trunkH * 0.52;
     treeRoot.add(canopy);
 
     const tiers: Array<[THREE.BufferGeometry, number, number]> = [
-      [boughGeo1, 0.6 * scale, 1.0],
-      [boughGeo2, 2.2 * scale, 0.98],
-      [boughGeo3, 3.7 * scale, 0.96],
-      [boughGeo4, 5.0 * scale, 0.92],
+      [boughGeo1, 0.5 * scale, 1.04],
+      [boughGeo2, 1.9 * scale, 1.0],
+      [boughGeo3, 3.25 * scale, 0.96],
+      [boughGeo4, 4.45 * scale, 0.92],
+      [boughGeo5, 5.45 * scale, 0.88],
     ];
     for (let i = 0; i < tiers.length; i++) {
       const [geo, ty, s] = tiers[i];
       const cone = new THREE.Mesh(geo, mats.pineCanopy);
-      cone.scale.set(scale * s, scale * (0.94 + rng() * 0.14), scale * s);
-      cone.position.set((rng() - 0.5) * 0.16, ty, (rng() - 0.5) * 0.16);
+      cone.scale.set(
+        scale * s * (0.94 + rng() * 0.14),
+        scale * (0.92 + rng() * 0.18),
+        scale * s * (0.94 + rng() * 0.14)
+      );
+      cone.position.set((rng() - 0.5) * 0.22, ty, (rng() - 0.5) * 0.22);
       cone.rotation.set(
-        (rng() - 0.5) * 0.08,
+        (rng() - 0.5) * 0.11,
         rng() * Math.PI * 2,
-        (rng() - 0.5) * 0.08
+        (rng() - 0.5) * 0.11
       );
       cone.castShadow = true;
       cone.receiveShadow = true;
       canopy.add(cone);
     }
 
+    // 2-3 drooping moss/lichen strands hanging beneath the lowest pine boughs
+    const strandCount = 2 + (rng() > 0.45 ? 1 : 0);
+    for (let m = 0; m < strandCount; m++) {
+      const mang = rng() * Math.PI * 2;
+      const mrad = (1.1 + rng() * 0.95) * scale;
+      const strand = new THREE.Mesh(mossStrandGeo, mossStrandMat);
+      strand.position.set(Math.cos(mang) * mrad, -0.55 * scale, Math.sin(mang) * mrad);
+      strand.rotation.y = rng() * Math.PI;
+      strand.scale.set(scale * (0.8 + rng() * 0.4), scale * (0.75 + rng() * 0.55), 1);
+      canopy.add(strand);
+    }
+
     swayingTrees.push({
       canopy,
       phase: rng() * Math.PI * 2,
-      speed: 0.65 + rng() * 0.55,
-      amp: 0.012 + rng() * 0.012,
+      speed: 0.62 + rng() * 0.58,
+      amp: 0.014 + rng() * 0.014,
     });
 
     if (addCollider) {
@@ -1091,98 +1189,242 @@ export function buildForestLevel(
     }
   };
 
-  // Curated 64 pine tree positions: 38 interior forest pines + 26 perimeter boundary pines
-  // Every position is carefully kept clear of cabin, bunker, watchtower, trail, creek & spawns
+  /** Artillery-shattered gnarled dead snag with jagged broken limbs & charred base */
+  const addBlastedSnag = (x: number, z: number, scale = 1.0, addCollider = true): void => {
+    const h = (4.8 + rng() * 3.8) * scale;
+    const snagRoot = new THREE.Group();
+    snagRoot.position.set(x, 0, z);
+    group.add(snagRoot);
+
+    const trunk = new THREE.Mesh(snagTrunkGeo, mats.mossyBark);
+    trunk.scale.set(scale * 0.95, h, scale * 0.95);
+    trunk.position.y = h * 0.5;
+    trunk.rotation.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+    trunk.castShadow = true;
+    trunk.receiveShadow = true;
+    trunk.userData.material = 'wood';
+    snagRoot.add(trunk);
+    shootableMeshes.push(trunk);
+
+    // 3 Flared dead roots
+    for (let rIdx = 0; rIdx < 3; rIdx++) {
+      const ang = (rIdx / 3) * Math.PI * 2 + rng() * 0.5;
+      const root = new THREE.Mesh(rootFlareGeo, mats.charredEarth);
+      root.scale.set(scale * 0.8, scale * 0.78, scale * 0.8);
+      root.position.set(Math.cos(ang) * 0.25 * scale, 0.26 * scale, Math.sin(ang) * 0.25 * scale);
+      root.rotation.y = -ang;
+      root.rotation.z = -0.55;
+      snagRoot.add(root);
+    }
+
+    // 2-3 splintered bare limbs jutting outward
+    const limbCount = 2 + (rng() > 0.4 ? 1 : 0);
+    for (let b = 0; b < limbCount; b++) {
+      const bang = rng() * Math.PI * 2;
+      const bLen = (1.1 + rng() * 1.3) * scale;
+      const by = h * (0.45 + b * 0.18 + rng() * 0.08);
+      const limb = new THREE.Mesh(snagBranchGeo, mats.mossyBark);
+      limb.scale.set(scale, bLen, scale);
+      limb.position.set(Math.cos(bang) * bLen * 0.35, by, Math.sin(bang) * bLen * 0.35);
+      limb.rotation.y = -bang;
+      limb.rotation.z = -(0.72 + rng() * 0.45);
+      limb.castShadow = true;
+      snagRoot.add(limb);
+    }
+
+    if (addCollider) {
+      const r = 0.32 * scale;
+      colliders.push({
+        box: new THREE.Box3(
+          new THREE.Vector3(x - r, 0, z - r),
+          new THREE.Vector3(x + r, 3.2, z + r)
+        ),
+        tag: 'dead-snag',
+      });
+    }
+  };
+
+  // Curated 126 living Douglas fir & spruce positions (78 interior + 48 dense perimeter wall)
+  // Carefully positioned around trenches, trails, clearings, cabin, bunker, watchtower & spawns
   const pinePositions: Array<[number, number, number]> = [
-    // NW Forest Grove (X: -32..-7, Z: -32..-7)
-    [-29.5, -28.0, 1.15],
-    [-24.2, -30.5, 1.08],
-    [-18.0, -29.0, 1.18],
-    [-11.5, -27.5, 1.05],
-    [-31.0, -20.5, 1.12],
-    [-25.0, -21.0, 1.04],
-    [-17.2, -21.5, 1.16],
-    [-9.5, -18.8, 1.02],
-    [-28.5, -13.0, 1.1],
-    [-21.2, -13.5, 0.98],
-    [-13.5, -12.0, 1.12],
-    [-8.0, -8.5, 0.96],
-    [-29.5, -7.2, 1.05],
-    [-18.0, -7.2, 1.02],
+    // NW Forest Grove (X: -33..-7, Z: -33..-14)
+    [-31.2, -30.5, 1.22],
+    [-26.5, -31.8, 1.14],
+    [-21.5, -29.8, 1.2],
+    [-16.2, -31.2, 1.12],
+    [-11.0, -29.5, 1.15],
+    [-31.8, -24.5, 1.18],
+    [-27.2, -23.0, 1.06],
+    [-22.2, -21.8, 1.16],
+    [-17.2, -21.5, 1.14],
+    [-12.2, -19.2, 1.04],
+    [-31.5, -17.5, 1.12],
+    [-27.8, -14.8, 1.08],
+    [-24.2, -12.5, 1.02],
+    [-29.8, -9.2, 1.1],
+    [-25.5, -7.2, 1.04],
+    [-18.8, -6.4, 0.96],
+    [-32.2, -2.0, 1.16],
 
-    // North Ridge Woods (X: -5..+8, Z: -32..-11)
-    [-4.5, -31.0, 1.14],
-    [1.8, -32.2, 1.08],
-    [10.2, -31.8, 1.15],
-    [17.5, -31.5, 1.1],
-    [25.5, -30.5, 1.16],
-    [-5.8, -22.5, 1.05],
-    [5.6, -13.2, 0.98],
+    // North Ridge & Bunker Approach Woods (X: -7..+32, Z: -33..-27)
+    [-5.8, -31.5, 1.18],
+    [-1.2, -32.4, 1.12],
+    [4.2, -32.0, 1.14],
+    [9.8, -31.8, 1.2],
+    [15.2, -31.6, 1.12],
+    [20.8, -31.5, 1.18],
+    [26.2, -30.8, 1.22],
+    [30.5, -28.5, 1.16],
+    [-7.8, -24.0, 1.06],
+    [-4.8, -25.2, 1.02],
+    [6.8, -27.8, 1.05],
+    [6.4, -14.0, 0.98],
+    [4.6, -11.2, 0.95],
 
-    // East Creek & Bunker Flank Woods (X: +8..+32, Z: -13..+9)
-    [28.5, -24.0, 1.14],
-    [30.5, -15.5, 1.12],
-    [26.5, -10.2, 1.04],
-    [19.2, -9.8, 0.96],
-    [11.2, -8.5, 1.02],
-    [29.5, -6.2, 1.08],
-    [28.0, 3.8, 1.1],
-    [21.2, 5.2, 1.02],
-    [13.5, 4.5, 0.96],
-    [6.5, 5.8, 1.0],
-    [29.8, 11.5, 1.12],
-    [29.5, 20.5, 1.15],
+    // East Creek & Bunker Flank Woods (X: +10..+32, Z: -25..+11)
+    [28.5, -24.2, 1.18],
+    [31.6, -20.0, 1.15],
+    [27.8, -18.2, 1.08],
+    [30.8, -14.5, 1.14],
+    [26.5, -10.5, 1.08],
+    [22.5, -9.2, 1.02],
+    [18.8, -8.8, 0.98],
+    [11.2, -8.2, 1.04],
+    [30.5, -7.5, 1.12],
+    [27.2, -5.5, 1.06],
+    [31.5, 1.8, 1.14],
+    [27.8, 4.2, 1.12],
+    [23.5, 4.4, 1.04],
+    [19.2, 5.8, 1.0],
+    [14.8, 4.8, 0.98],
+    [15.8, 8.8, 0.96],
+    [27.2, 9.5, 1.08],
+    [30.8, 11.2, 1.15],
+    [28.5, 16.5, 1.12],
+    [31.2, 21.2, 1.18],
+    [28.0, 26.8, 1.14],
 
-    // SW Woods & South Trail Flanks (X: -32..-6, Z: +15..+32)
-    [-29.5, 4.5, 1.1],
-    [-29.8, 12.8, 1.12],
-    [-27.5, 20.2, 1.08],
-    [-20.5, 20.8, 1.04],
-    [-13.2, 19.5, 0.98],
-    [-7.8, 16.5, 0.96],
-    [-29.0, 28.0, 1.15],
-    [-22.0, 29.5, 1.1],
-    [-14.5, 28.2, 1.06],
-    [-8.2, 27.5, 1.02],
-    [7.8, 28.8, 1.05],
-    [14.2, 30.8, 1.08],
-    [23.5, 29.2, 1.12],
+    // SW Woods & South Trail Flanks (X: -32..+25, Z: +3..+32)
+    [-30.2, 3.8, 1.14],
+    [-27.5, 6.5, 1.06],
+    [-31.0, 10.5, 1.15],
+    [-27.8, 12.8, 1.08],
+    [-31.2, 17.5, 1.14],
+    [-27.5, 20.4, 1.1],
+    [-22.2, 19.6, 1.06],
+    [-17.8, 19.8, 1.02],
+    [-13.8, 20.6, 0.98],
+    [-30.5, 24.5, 1.16],
+    [-28.8, 29.2, 1.18],
+    [-24.2, 30.2, 1.12],
+    [-19.5, 28.8, 1.08],
+    [-14.2, 28.5, 1.06],
+    [-9.5, 29.2, 1.04],
+    [-6.2, 31.2, 1.0],
+    [5.8, 30.8, 1.04],
+    [9.2, 28.8, 1.06],
+    [13.5, 30.6, 1.1],
+    [18.2, 31.4, 1.12],
+    [23.5, 29.8, 1.14],
+    [27.8, 31.0, 1.18],
+    [11.2, 26.8, 1.02],
+    [5.2, 25.8, 0.98],
+    [-11.8, 26.2, 1.0],
+    [-21.2, 15.8, 1.02],
+    [-27.2, 1.2, 1.06],
 
-    // Dense Perimeter Boundary Ring (X: ±35, Z: ±35)
-    [-35.0, -34.0, 1.2],
-    [-22.0, -35.2, 1.18],
-    [-8.0, -35.4, 1.15],
-    [6.0, -35.2, 1.2],
-    [22.0, -35.2, 1.18],
-    [34.5, -34.0, 1.22],
-    [35.2, -21.0, 1.18],
-    [35.4, -9.0, 1.15],
-    [35.2, 6.0, 1.18],
-    [35.2, 19.0, 1.2],
-    [34.5, 33.5, 1.22],
-    [20.0, 35.2, 1.16],
-    [8.0, 35.4, 1.14],
-    [-8.0, 35.4, 1.14],
-    [-20.0, 35.2, 1.16],
-    [-34.5, 33.5, 1.2],
-    [-35.4, 18.0, 1.18],
-    [-35.4, -14.0, 1.18],
+    // Thick Dark Perimeter Forest Wall (48 towering pines ringing X/Z ≈ ±34..±36.4)
+    [-35.5, -35.0, 1.28],
+    [-30.0, -35.6, 1.24],
+    [-24.5, -35.4, 1.22],
+    [-19.0, -35.8, 1.25],
+    [-13.5, -35.4, 1.2],
+    [-8.0, -35.8, 1.24],
+    [-2.5, -35.6, 1.22],
+    [3.0, -35.8, 1.24],
+    [8.5, -35.4, 1.22],
+    [14.0, -35.8, 1.26],
+    [19.5, -35.4, 1.22],
+    [25.0, -35.8, 1.25],
+    [30.5, -35.4, 1.24],
+    [35.2, -34.8, 1.28],
+    [35.6, -29.0, 1.24],
+    [35.4, -23.0, 1.22],
+    [35.8, -17.0, 1.25],
+    [35.4, -11.0, 1.2],
+    [35.8, -5.0, 1.22],
+    [35.4, 1.0, 1.24],
+    [35.8, 7.0, 1.22],
+    [35.4, 13.0, 1.25],
+    [35.8, 19.0, 1.24],
+    [35.4, 25.0, 1.22],
+    [35.2, 31.0, 1.26],
+    [34.6, 35.0, 1.28],
+    [29.0, 35.6, 1.24],
+    [23.5, 35.4, 1.22],
+    [18.0, 35.8, 1.24],
+    [12.5, 35.4, 1.2],
+    [7.0, 35.8, 1.22],
+    [-7.0, 35.8, 1.22],
+    [-12.5, 35.4, 1.2],
+    [-18.0, 35.8, 1.24],
+    [-23.5, 35.4, 1.22],
+    [-29.0, 35.6, 1.24],
+    [-34.8, 34.8, 1.28],
+    [-35.6, 29.0, 1.24],
+    [-35.4, 23.0, 1.22],
+    [-35.8, 17.0, 1.25],
+    [-35.4, 11.0, 1.22],
+    [-35.8, 5.0, 1.24],
+    [-35.4, -1.0, 1.2],
+    [-35.8, -7.0, 1.24],
+    [-35.4, -13.0, 1.22],
+    [-35.8, -19.0, 1.25],
+    [-35.4, -25.0, 1.22],
+    [-35.6, -30.5, 1.24],
   ];
 
   for (const [tx, tz, sc] of pinePositions) {
     addPineTree(tx, tz, sc, true);
   }
 
+  // 20 Artillery-Blasted Dead Snags (gnarled bare trunks flanking craters, trenches & creek)
+  const snagPositions: Array<[number, number, number]> = [
+    [-7.5, -5.2, 1.05],
+    [-15.2, -6.2, 1.12],
+    [-23.4, -15.5, 1.08],
+    [-10.2, -16.2, 1.02],
+    [-3.2, -15.8, 0.98],
+    [5.8, -6.2, 1.08],
+    [13.8, -6.8, 1.04],
+    [22.2, -5.8, 1.12],
+    [12.4, 2.2, 1.0],
+    [3.8, 3.6, 0.96],
+    [-6.8, 1.6, 1.04],
+    [-14.2, 0.8, 1.02],
+    [-22.5, 0.6, 1.1],
+    [-14.5, 16.2, 1.06],
+    [-5.8, 21.8, 1.0],
+    [4.4, 21.2, 1.02],
+    [11.8, 22.8, 0.96],
+    [24.5, 11.8, 1.1],
+    [8.2, -26.2, 1.05],
+    [-18.8, -27.2, 1.12],
+  ];
+  for (const [sx, sz, sc] of snagPositions) {
+    addBlastedSnag(sx, sz, sc, true);
+  }
+
   // 8 Fallen Mossy Logs (natural waist-high tactical cover across the woods)
   const fallenLogs: Array<[number, number, number, number, number]> = [
-    [-7.2, 23.2, 4.2, 0.34, 0.32],
-    [-16.8, 16.4, 4.6, 0.36, -0.24],
-    [-22.5, -8.8, 4.8, 0.35, 0.45],
-    [-12.2, -16.8, 4.4, 0.34, -0.38],
-    [4.8, -7.8, 4.2, 0.32, 0.28],
-    [16.2, -10.8, 4.5, 0.35, -0.18],
-    [22.8, 2.2, 4.6, 0.34, 0.52],
-    [8.5, 24.0, 4.0, 0.32, -0.4],
+    [-8.2, 23.8, 4.2, 0.34, 0.32],
+    [-18.2, 16.6, 4.4, 0.36, -0.24],
+    [-24.2, -9.2, 4.4, 0.35, 0.45],
+    [-11.8, -17.8, 4.2, 0.34, -0.38],
+    [4.6, -7.8, 4.0, 0.32, 0.28],
+    [16.2, -10.6, 4.4, 0.35, -0.18],
+    [22.8, 1.8, 4.5, 0.34, 0.52],
+    [8.6, 24.2, 4.0, 0.32, -0.4],
   ];
   for (const [lx, lz, len, rad, rotY] of fallenLogs) {
     const logGeo = new THREE.CylinderGeometry(rad * 0.85, rad, len, 10);
@@ -1203,7 +1445,7 @@ export function buildForestLevel(
     });
   }
 
-  // 14 Mossy Granite Boulder Clusters (natural forest hard cover)
+  // 13 Mossy Granite Boulder Clusters (natural forest hard cover — shifted clear of trenches)
   const boulderGeo = new THREE.DodecahedronGeometry(1.0, 1);
   const addBoulderCluster = (
     bx: number,
@@ -1233,23 +1475,576 @@ export function buildForestLevel(
   };
 
   const boulderClusters: Array<[number, number, number, number, number]> = [
-    [-5.8, 27.2, 1.5, 1.15, 1.3],
-    [6.4, 21.8, 1.6, 1.25, 1.35],
+    [-5.8, 27.6, 1.5, 1.15, 1.3],
+    [6.4, 21.8, 1.5, 1.2, 1.3],
     [-6.2, 12.6, 1.4, 1.05, 1.25],
     [-26.8, 15.8, 1.8, 1.45, 1.5],
     [-26.5, -1.2, 1.9, 1.35, 1.4],
-    [-11.8, -5.8, 1.5, 1.1, 1.3],
-    [-19.5, -25.2, 2.0, 1.55, 1.6],
+    [-11.8, -5.2, 1.4, 1.05, 1.2],
+    [-19.5, -25.2, 1.9, 1.5, 1.55],
     [-7.8, -27.2, 1.7, 1.3, 1.4],
     [4.6, -26.5, 1.6, 1.25, 1.4],
     [7.2, -16.8, 1.45, 1.15, 1.3],
     [25.8, -16.2, 1.85, 1.4, 1.5],
     [25.2, -4.6, 1.7, 1.2, 1.4],
-    [10.2, 8.2, 1.5, 1.15, 1.3],
     [25.5, 25.2, 1.9, 1.45, 1.6],
   ];
   for (const [bx, bz, sx, sy, sz] of boulderClusters) {
     addBoulderCluster(bx, bz, sx, sy, sz, true);
+  }
+
+  // ==========================================================================
+  // 5B. GUERRILLA WARFARE TRENCHES, DUCKBOARDS & CAMO-NETTED FIRING DUGOUTS
+  //     100% Y=0 navigable, wide >= 2.4m interior passages & entry/exit gaps
+  // ==========================================================================
+  const addDuckboardLane = (
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    laneWidth = 2.8
+  ): void => {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const len = Math.hypot(dx, dz);
+    const cx = (x1 + x2) * 0.5;
+    const cz = (z1 + z2) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+
+    // Churned rain-soaked trench mud bed flush at Y = 0.005
+    addBox(laneWidth + 0.9, 0.016, len + 0.5, cx, 0.004, cz, mats.trenchMud, {
+      tileSize: 2.8,
+      collide: false,
+      castShadow: false,
+      receiveShadow: true,
+      rotY: yaw,
+      tag: 'trench-mud',
+    });
+
+    // Wooden duckboard slats flush at Y = 0.022 (non-colliding walkable walkway)
+    const slatStep = 0.42;
+    const count = Math.max(2, Math.floor(len / slatStep));
+    const ux = dx / len;
+    const uz = dz / len;
+    for (let i = 0; i <= count; i++) {
+      const t = (i / count) * len;
+      const sx = x1 + ux * t;
+      const sz = z1 + uz * t;
+      addBox(laneWidth * 0.62, 0.035, 0.24, sx, 0.018, sz, mats.revetmentTimber, {
+        tileSize: 1.6,
+        collide: false,
+        castShadow: false,
+        receiveShadow: true,
+        rotY: yaw,
+        shootable: false,
+        tag: 'duckboard',
+      });
+    }
+  };
+
+  /**
+   * Stepped earthen/mud trench berm backed with dark wet split-log revetment planks
+   * and crowned with military sandbag firing-step parapets.
+   */
+  const addTrenchParapet = (
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    options?: {
+      height?: number;
+      sandbagTop?: boolean;
+      bermSide?: 1 | -1; // which side gets the sloped mud berm exterior
+      tag?: string;
+    }
+  ): void => {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const len = Math.hypot(dx, dz);
+    if (len < 0.4) return;
+    const cx = (x1 + x2) * 0.5;
+    const cz = (z1 + z2) * 0.5;
+    const yaw = Math.atan2(dx, dz);
+    const h = options?.height ?? 1.12;
+    const bermSide = options?.bermSide ?? 1;
+    const tag = options?.tag ?? 'trench-parapet';
+
+    // Normal perpendicular to wall for offsetting exterior mud berm
+    const nx = (dz / len) * bermSide;
+    const nz = (-dx / len) * bermSide;
+
+    // Core timber revetment retaining wall (solid collider)
+    addBox(0.32, h, len, cx, h * 0.5, cz, mats.revetmentTimber, {
+      tileSize: 1.8,
+      collide: true,
+      rotY: yaw,
+      tag,
+    });
+
+    // Stepped churned mud outer berm banking against the timber revetment
+    addBox(0.62, h * 0.62, len * 0.98, cx + nx * 0.42, h * 0.31, cz + nz * 0.42, mats.trenchMud, {
+      tileSize: 2.2,
+      collide: false,
+      rotY: yaw,
+      tag: 'trench-berm',
+    });
+
+    // Vertical split-log bracing stakes along interior face
+    const stakeCount = Math.max(2, Math.floor(len / 1.45) + 1);
+    for (let i = 0; i < stakeCount; i++) {
+      const f = stakeCount === 1 ? 0.5 : i / (stakeCount - 1);
+      const px = x1 + dx * f - nx * 0.17;
+      const pz = z1 + dz * f - nz * 0.17;
+      addBox(0.11, h + 0.18, 0.11, px, (h + 0.18) * 0.5, pz, mats.weatheredTimber, {
+        tileSize: 1.4,
+        collide: false,
+        rotY: yaw,
+        shootable: false,
+      });
+    }
+
+    // Sandbag firing-step crown along the top of the revetment
+    if (options?.sandbagTop !== false) {
+      addBox(0.46, 0.34, len * 0.96, cx + nx * 0.06, h + 0.14, cz + nz * 0.06, mats.sandbagCanvas, {
+        tileSize: 1.2,
+        collide: false,
+        rotY: yaw,
+        tag: 'trench-sandbags',
+      });
+    }
+  };
+
+  /** Overhead corrugated-iron + perforated camo-netting tactical firing dugout */
+  const addCamoDugoutRoof = (cx: number, cz: number, w: number, d: number, rotY = 0): void => {
+    const roofY = 2.66;
+    const hw = w * 0.5;
+    const hd = d * 0.5;
+    const cos = Math.cos(rotY);
+    const sin = Math.sin(rotY);
+
+    // 4 Timber corner support posts tucked into parapet corners (non-colliding so walkway stays wide)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const lx = sx * (hw - 0.14);
+        const lz = sz * (hd - 0.14);
+        const wx = cx + lx * cos + lz * sin;
+        const wz = cz - lx * sin + lz * cos;
+        addBox(0.16, roofY, 0.16, wx, roofY * 0.5, wz, mats.revetmentTimber, {
+          tileSize: 1.6,
+          collide: false,
+          rotY,
+          tag: 'dugout-post',
+        });
+      }
+    }
+
+    // Corrugated tin rain shield + top sandbag blast ballast
+    addBox(w + 0.35, 0.1, d + 0.35, cx, roofY + 0.06, cz, mats.corrugatedTin, {
+      tileSize: 2.0,
+      collide: false,
+      rotY,
+      rotX: 0.06,
+      tag: 'dugout-roof',
+    });
+    addBox(w * 0.72, 0.24, d * 0.68, cx, roofY + 0.22, cz, mats.sandbagCanvas, {
+      tileSize: 1.4,
+      collide: false,
+      rotY,
+      tag: 'dugout-ballast',
+    });
+
+    // Draped perforated tactical camo netting canopy & side camouflage skirts
+    const netRoof = new THREE.Mesh(new THREE.PlaneGeometry(w + 1.2, d + 1.2), mats.camoNetting);
+    netRoof.rotation.x = -Math.PI * 0.5 + 0.07;
+    netRoof.rotation.z = rotY;
+    netRoof.position.set(cx, roofY + 0.38, cz);
+    netRoof.castShadow = true;
+    netRoof.receiveShadow = true;
+    group.add(netRoof);
+
+    // Hanging camo valance flaps along front & back eaves (above head height Y = 2.15..2.65)
+    for (const side of [-1, 1]) {
+      const skirt = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.9, 0.62), mats.camoNetting);
+      const lz = side * (hd + 0.32);
+      skirt.position.set(cx + lz * sin, roofY - 0.16, cz + lz * cos);
+      skirt.rotation.y = rotY;
+      skirt.rotation.x = side * 0.22;
+      group.add(skirt);
+    }
+  };
+
+  // --- TRENCH SECTOR 1: CENTRAL-SOUTH FRONT-LINE ZIGZAG TRENCH (X: +3.0..+11.2, Z: +6.0..+14.4) ---
+  addDuckboardLane(3.0, 7.8, 11.2, 7.8, 2.8);
+  addDuckboardLane(7.4, 9.2, 7.4, 14.4, 2.6);
+  // North parapet facing creek (wide 2.4m breach exit gap at X: +6.4..+8.8)
+  addTrenchParapet(3.0, 6.0, 6.4, 6.0, { bermSide: -1, tag: 'trench-cs-north' });
+  addTrenchParapet(8.8, 6.0, 11.2, 6.0, { bermSide: -1, tag: 'trench-cs-north' });
+  // South parapet (wide 3.2m junction into communication trench at X: +5.8..+9.0)
+  addTrenchParapet(3.0, 9.6, 5.8, 9.6, { bermSide: 1, tag: 'trench-cs-south' });
+  addTrenchParapet(9.0, 9.6, 11.2, 9.6, { bermSide: 1, tag: 'trench-cs-south' });
+  // Communication trench leg leading south toward camp/trail
+  addTrenchParapet(5.7, 9.6, 5.7, 13.8, { bermSide: -1, height: 1.05, tag: 'trench-cs-comm' });
+  addTrenchParapet(9.1, 9.6, 9.1, 13.0, { bermSide: 1, height: 1.05, tag: 'trench-cs-comm' });
+  // Overhead camo-netted firing dugout over West bay
+  addCamoDugoutRoof(4.6, 7.8, 3.0, 3.6, 0);
+  // Ammo-crate alcove tucked against North parapet
+  addBox(0.95, 0.56, 0.52, 4.4, 0.28, 6.48, crateMat, { tag: 'trench-ammo-crate' });
+  addBox(0.64, 0.36, 0.42, 4.4, 0.74, 6.48, crateMat, { collide: false });
+
+  // --- TRENCH SECTOR 2: NORTH-WEST GUERRILLA TRENCH & DUGOUT NETWORK (X: -21.6..-5.6, Z: -13.2..-7.0) ---
+  // East Zigzag Leg (Z = -8.8, X: -12.4..-5.6)
+  addDuckboardLane(-12.4, -8.8, -5.6, -8.8, 2.8);
+  addTrenchParapet(-12.4, -10.6, -5.6, -10.6, { bermSide: -1, tag: 'trench-nw-north' });
+  // South creek-overlook parapet with 2.4m breach gap at X: -9.4..-7.0
+  addTrenchParapet(-12.4, -7.0, -9.4, -7.0, { bermSide: 1, tag: 'trench-nw-south' });
+  addTrenchParapet(-7.0, -7.0, -5.6, -7.0, { bermSide: 1, tag: 'trench-nw-south' });
+
+  // West Zigzag Leg (Z = -11.4, X: -21.6..-15.2) — 2.8m clear traverse between East & West legs!
+  addDuckboardLane(-21.6, -11.4, -15.2, -11.4, 2.8);
+  addTrenchParapet(-21.6, -13.2, -15.2, -13.2, { bermSide: -1, tag: 'trench-nw-north' });
+  // South parapet with 2.4m exit gap at X: -18.6..-16.2
+  addTrenchParapet(-21.6, -9.6, -18.6, -9.6, { bermSide: 1, tag: 'trench-nw-south' });
+  addTrenchParapet(-16.2, -9.6, -15.2, -9.6, { bermSide: 1, tag: 'trench-nw-south' });
+  // Camo-netted firing dugout over NW West leg
+  addCamoDugoutRoof(-19.2, -11.4, 4.2, 3.6, 0);
+  // Ammo crates inside NW dugout corner
+  addBox(0.95, 0.58, 0.54, -20.6, 0.29, -12.65, crateMat, { tag: 'trench-ammo-crate' });
+
+  // --- TRENCH SECTOR 3: SOUTH-WEST TRAILHEAD SANDBAG FIRING BAY (X: -11.2..-5.8, Z: +15.6..+18.8) ---
+  addDuckboardLane(-11.2, 17.4, -6.2, 17.4, 2.8);
+  addTrenchParapet(-11.2, 15.6, -6.0, 15.6, { bermSide: -1, height: 1.08, tag: 'trench-sw-north' });
+  addTrenchParapet(-5.8, 15.6, -5.8, 18.2, { bermSide: 1, height: 1.08, tag: 'trench-sw-east' });
+  addCamoDugoutRoof(-8.6, 17.2, 4.2, 3.0, 0);
+  addBox(0.9, 0.55, 0.5, -10.3, 0.275, 16.15, crateMat, { tag: 'trench-ammo-crate' });
+
+  // ==========================================================================
+  // 5C. HELICAL CONCERTINA BARBED WIRE ENTANGLEMENTS & CHEVAUX-DE-FRISE
+  // ==========================================================================
+  const wireCoilGeo = new THREE.TorusGeometry(0.46, 0.022, 6, 16);
+  const wireStakeGeo = new THREE.CylinderGeometry(0.045, 0.055, 1.48, 6);
+  const wireStrandGeo = new THREE.CylinderGeometry(0.012, 0.012, 1.0, 5);
+
+  const addConcertinaBarrier = (
+    cx: number,
+    cz: number,
+    length: number,
+    rotY = 0,
+    tag = 'barbed-wire'
+  ): void => {
+    const barrier = new THREE.Group();
+    barrier.position.set(cx, 0, cz);
+    barrier.rotation.y = rotY;
+    group.add(barrier);
+
+    // Crossed wooden/rusted-iron X-stakes (chevaux-de-frise) at ends & middle
+    const stakeXs = length > 3.8 ? [-length * 0.44, 0, length * 0.44] : [-length * 0.42, length * 0.42];
+    for (const sx of stakeXs) {
+      for (const tilt of [-0.62, 0.62]) {
+        const stake = new THREE.Mesh(wireStakeGeo, mats.revetmentTimber);
+        stake.position.set(sx, 0.56, 0);
+        stake.rotation.x = tilt;
+        stake.castShadow = true;
+        stake.receiveShadow = true;
+        barrier.add(stake);
+      }
+    }
+
+    // Helical overlapping razor-wire concertina coils along the barrier span
+    const coilStep = 0.42;
+    const coilCount = Math.max(4, Math.floor(length / coilStep));
+    for (let i = 0; i < coilCount; i++) {
+      const lx = -length * 0.46 + (i / Math.max(1, coilCount - 1)) * (length * 0.92);
+      const coil = new THREE.Mesh(wireCoilGeo, mats.barbedWireSteel);
+      coil.position.set(lx, 0.52 + (i % 2) * 0.06, (i % 2 === 0 ? -1 : 1) * 0.05);
+      coil.rotation.y = Math.PI * 0.5 + (i % 2 === 0 ? 0.34 : -0.34);
+      coil.rotation.x = (i % 3 - 1) * 0.14;
+      coil.castShadow = true;
+      barrier.add(coil);
+    }
+
+    // 2 Horizontal tension strands binding the coils
+    for (const [sy, sz] of [
+      [0.34, 0.32],
+      [0.78, -0.28],
+    ]) {
+      const strand = new THREE.Mesh(wireStrandGeo, mats.barbedWireSteel);
+      strand.scale.set(1, length, 1);
+      strand.rotation.z = Math.PI * 0.5;
+      strand.position.set(0, sy, sz);
+      barrier.add(strand);
+    }
+
+    // Clean AABB collider wrapping the wire entanglement
+    const halfLen = length * 0.5;
+    const halfThick = 0.52;
+    const absCos = Math.abs(Math.cos(rotY));
+    const absSin = Math.abs(Math.sin(rotY));
+    const extX = halfLen * absCos + halfThick * absSin;
+    const extZ = halfLen * absSin + halfThick * absCos;
+    colliders.push({
+      box: new THREE.Box3(
+        new THREE.Vector3(cx - extX, 0, cz - extZ),
+        new THREE.Vector3(cx + extX, 1.15, cz + extZ)
+      ),
+      tag,
+    });
+  };
+
+  // 14 Concertina barbed-wire barriers flanking trenches, creek bridge, bunker & trail chokes
+  const wireBarriers: Array<[number, number, number, number]> = [
+    // Flanking Central-South Front-Line Trench North face
+    [4.6, 4.7, 3.2, 0.04],
+    [10.2, 4.7, 2.8, -0.06],
+    // Flanking NW Trench South creek approaches
+    [-11.0, -5.6, 3.0, 0.06],
+    [-20.2, -8.3, 3.0, -0.05],
+    [-18.4, -14.5, 3.8, 0.04],
+    // Creek Bridge approaches (flanking outside the 4.4m bridge deck)
+    [-5.8, -4.6, 2.8, 0.22],
+    [2.8, -4.6, 2.8, -0.22],
+    [-5.8, 1.4, 2.6, -0.18],
+    // Comms Bunker perimeter (leaving West & South 2.4m doorways wide open!)
+    [9.4, -17.6, 2.6, Math.PI * 0.5],
+    [13.4, -14.5, 2.8, 0.04],
+    [20.8, -14.5, 2.8, -0.04],
+    // Logging road choke points & SW firing bay flank
+    [-8.6, 14.3, 3.2, 0.05],
+    [4.2, 23.6, 2.8, -0.35],
+    [-4.8, 24.0, 2.6, 0.32],
+  ];
+  for (const [wx, wz, wlen, wrot] of wireBarriers) {
+    addConcertinaBarrier(wx, wz, wlen, wrot);
+  }
+
+  // ==========================================================================
+  // 5D. HELLISH BATTLEFIELD: 4 BURNING OIL-DRUM BRAZIERS, SMOLDERING WRECKED
+  //     TACTICAL JEEP, 5 CHARRED SHELL CRATERS & 6 RED CHEMICAL FLARES
+  // ==========================================================================
+  const drumGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.92, 12);
+  const coalBedGeo = new THREE.CylinderGeometry(0.28, 0.26, 0.14, 10);
+  const flameConeGeo = new THREE.ConeGeometry(0.22, 0.78, 7);
+
+  const brazierCoords: Array<[number, number]> = [
+    [3.2, 11.2], // 1. Central-South Trench junction
+    [-13.8, -9.2], // 2. NW Trench zigzag gap
+    [2.8, 1.6], // 3. Creek Bridge East bank
+    [17.6, 12.2], // 4. SE Camp / Watchtower edge
+  ];
+
+  for (let i = 0; i < brazierCoords.length; i++) {
+    const [bx, bz] = brazierCoords[i];
+    const drum = new THREE.Mesh(drumGeo, mats.corrugatedTin);
+    drum.position.set(bx, 0.46, bz);
+    drum.castShadow = true;
+    drum.receiveShadow = true;
+    drum.userData.material = 'metal';
+    group.add(drum);
+    shootableMeshes.push(drum);
+
+    const coals = new THREE.Mesh(coalBedGeo, coalEmberMat);
+    coals.position.set(bx, 0.88, bz);
+    group.add(coals);
+
+    // 3 flickering layered flame tongues per oil drum
+    for (let f = 0; f < 3; f++) {
+      const isInner = f === 2;
+      const flame = new THREE.Mesh(flameConeGeo, isInner ? flameInnerMat : flameOuterMat);
+      const baseXZ = isInner ? 0.58 : 0.92 - f * 0.14;
+      const baseY = isInner ? 0.68 : 0.95 + f * 0.12;
+      flame.position.set(
+        bx + (f - 1) * 0.05,
+        0.92 + baseY * 0.34,
+        bz + (f === 1 ? 0.04 : -0.03)
+      );
+      flame.scale.set(baseXZ, baseY, baseXZ);
+      flame.rotation.y = f * 1.1;
+      group.add(flame);
+      fireFlames.push({
+        mesh: flame,
+        baseScaleY: baseY,
+        baseScaleXZ: baseXZ,
+        phase: i * 2.1 + f * 1.7,
+        speed: 9.5 + f * 3.2,
+      });
+    }
+
+    colliders.push({
+      box: new THREE.Box3(
+        new THREE.Vector3(bx - 0.36, 0, bz - 0.36),
+        new THREE.Vector3(bx + 0.36, 1.0, bz + 0.36)
+      ),
+      tag: 'burning-brazier',
+    });
+  }
+
+  // Smoldering Wrecked Tactical Jeep at (-5.6, 0, -18.5), yaw = 0.58
+  const buildWreckedJeep = (jx: number, jz: number, rotY: number): void => {
+    const jeep = new THREE.Group();
+    jeep.position.set(jx, 0, jz);
+    jeep.rotation.y = rotY;
+    jeep.rotation.z = -0.09; // tilted onto blown front-left wheel
+    group.add(jeep);
+
+    const addPart = (
+      w: number,
+      h: number,
+      d: number,
+      px: number,
+      py: number,
+      pz: number,
+      mat: THREE.Material,
+      rx = 0,
+      rz = 0
+    ): void => {
+      const m = new THREE.Mesh(createTiledBox(w, h, d, 1.8), mat);
+      m.position.set(px, py, pz);
+      m.rotation.set(rx, 0, rz);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.userData.material = 'metal';
+      jeep.add(m);
+      shootableMeshes.push(m);
+    };
+
+    // Scorched chassis, buckled hood, open roll-cage frame
+    addPart(1.88, 0.72, 4.15, 0, 0.72, 0, mats.charredEarth);
+    addPart(1.76, 0.14, 1.45, 0, 1.18, -1.25, mats.darkMetal, 0.24, 0.08); // sprung hood
+    addPart(1.82, 0.32, 0.22, 0, 0.56, -2.14, mats.barbedWireSteel); // mangled bumper
+    // Bent roll-cage pillars
+    for (const sx of [-0.82, 0.82]) {
+      for (const sz of [-0.45, 1.25]) {
+        addPart(0.08, 0.92, 0.08, sx, 1.48, sz, mats.darkMetal, 0, sx * 0.06);
+      }
+    }
+    addPart(1.72, 0.08, 1.8, 0, 1.92, 0.4, mats.darkMetal);
+
+    // 3 intact tires + 1 blown tilted rim
+    const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 12);
+    const wheelPos: Array<[number, number, boolean]> = [
+      [-0.92, -1.32, true],
+      [0.92, -1.32, false],
+      [-0.92, 1.32, false],
+      [0.92, 1.32, false],
+    ];
+    for (const [wx, wz, blown] of wheelPos) {
+      const w = new THREE.Mesh(wheelGeo, rubberTireMat);
+      w.rotation.z = Math.PI * 0.5 + (blown ? 0.35 : 0);
+      w.position.set(wx, blown ? 0.26 : 0.4, wz);
+      w.castShadow = true;
+      jeep.add(w);
+    }
+
+    // Glowing smoldering engine-bay fire bed + animated flame tongues
+    const engineCoals = new THREE.Mesh(coalBedGeo, coalEmberMat);
+    engineCoals.scale.set(1.7, 1.0, 1.5);
+    engineCoals.position.set(0, 1.08, -1.35);
+    jeep.add(engineCoals);
+
+    for (let f = 0; f < 3; f++) {
+      const isInner = f === 2;
+      const flame = new THREE.Mesh(flameConeGeo, isInner ? flameInnerMat : flameOuterMat);
+      const baseXZ = isInner ? 0.65 : 1.05;
+      const baseY = isInner ? 0.78 : 1.15;
+      flame.position.set((f - 1) * 0.14, 1.45, -1.35 + (f === 1 ? 0.1 : -0.06));
+      flame.scale.set(baseXZ, baseY, baseXZ);
+      jeep.add(flame);
+      fireFlames.push({
+        mesh: flame,
+        baseScaleY: baseY,
+        baseScaleXZ: baseXZ,
+        phase: 9.4 + f * 1.9,
+        speed: 10.2 + f * 2.8,
+      });
+    }
+
+    jeep.updateMatrixWorld(true);
+    colliders.push({
+      box: new THREE.Box3().setFromObject(jeep),
+      tag: 'wrecked-jeep',
+    });
+  };
+  buildWreckedJeep(-5.6, -18.5, 0.58);
+
+  // 5 Charred Artillery Shell-Blast Craters filled with dark rain puddles
+  const craterRimGeo = new THREE.TorusGeometry(1.0, 0.22, 6, 18);
+  const craterDiscGeo = new THREE.CircleGeometry(1.0, 18);
+  const craterSpecs: Array<[number, number, number]> = [
+    [-4.2, 4.2, 2.2],
+    [13.8, -5.2, 2.4],
+    [-12.8, -19.8, 2.3],
+    [3.8, -16.8, 2.1],
+    [-14.2, 24.2, 2.2],
+  ];
+  for (let i = 0; i < craterSpecs.length; i++) {
+    const [cx, cz, rad] = craterSpecs[i];
+    // Scorched charred earth blast disc
+    const disc = new THREE.Mesh(craterDiscGeo, mats.charredEarth);
+    disc.rotation.x = -Math.PI * 0.5;
+    disc.scale.set(rad * 1.35, rad * 1.35, 1);
+    disc.position.set(cx, 0.009, cz);
+    disc.receiveShadow = true;
+    group.add(disc);
+
+    // Low flattened mud/ash crater rim (non-colliding so players stride right over)
+    const rim = new THREE.Mesh(craterRimGeo, mats.charredEarth);
+    rim.rotation.x = Math.PI * 0.5;
+    rim.scale.set(rad, rad, 0.34);
+    rim.position.set(cx, 0.05, cz);
+    rim.receiveShadow = true;
+    group.add(rim);
+
+    // Dark glossy rainwater puddle pooled in the crater center + animated ripple
+    const cp = new THREE.Mesh(puddleGeo, puddleMat);
+    cp.rotation.x = -Math.PI * 0.5;
+    cp.scale.set(rad * 0.72, rad * 0.66, 1);
+    cp.position.set(cx, 0.015, cz);
+    group.add(cp);
+
+    const rMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xbfd4e6,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      })
+    );
+    const ring = new THREE.Mesh(rippleGeo, rMat);
+    ring.rotation.x = -Math.PI * 0.5;
+    ring.position.set(cx, 0.02, cz);
+    group.add(ring);
+    puddleRipples.push({
+      mesh: ring,
+      mat: rMat,
+      phase: (i * 0.29) % 1,
+      speed: 0.78 + (i % 3) * 0.12,
+      maxScale: rad * 0.65,
+    });
+  }
+
+  // 6 Glowing Red Chemical Flares scattered along trench duckboards, bridge & approaches
+  const chemFlareGeo = new THREE.CylinderGeometry(0.036, 0.036, 0.3, 8);
+  const chemTipGeo = new THREE.SphereGeometry(0.045, 8, 6);
+  const chemicalFlares: Array<[number, number, number]> = [
+    [6.8, 7.8, 0.4], // Central-South Trench duckboard
+    [7.4, 12.6, 1.2], // Central-South Comm Trench
+    [-8.6, -8.8, -0.5], // NW Trench East leg
+    [-18.8, -11.4, 0.8], // NW Dugout duckboard
+    [-8.4, 17.4, -0.3], // SW Sandbag Bay
+    [-1.5, 2.2, 0.9], // Footbridge South approach
+  ];
+  for (const [fx, fz, fyaw] of chemicalFlares) {
+    const fGrp = new THREE.Group();
+    fGrp.position.set(fx, 0.04, fz);
+    fGrp.rotation.y = fyaw;
+    group.add(fGrp);
+
+    const body = new THREE.Mesh(chemFlareGeo, flareBodyMat);
+    body.rotation.z = Math.PI * 0.5;
+    fGrp.add(body);
+
+    const tip = new THREE.Mesh(chemTipGeo, flareTipMat);
+    tip.position.x = 0.16;
+    fGrp.add(tip);
   }
 
   // ==========================================================================

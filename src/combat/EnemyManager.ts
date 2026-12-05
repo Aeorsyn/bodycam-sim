@@ -396,6 +396,44 @@ const RP_RANGER_SQUAD_THEME: RpFactionPaletteSet = {
   },
 };
 
+const RP_ZOMBIE_HORDE_THEME: RpFactionPaletteSet = {
+  // Decayed ashen-grey/bloodstained infected shamblers, sprinters, and heavy riot-gear brutes
+  riflemen: [
+    { uniform: 0x3a3531, pants: 0x252320, vest: 0x452222, plate: 0x2e1717, helmet: 0x343832, mask: 0x626b5e, glove: 0x543835, headgear: 'beanie', lens: 0xd97724, stowedNvg: false, patch: 0x7d1919, lensEmissiveIntensity: 0.55 },
+    { uniform: 0x333830, pants: 0x222522, vest: 0x3d2320, plate: 0x281615, helmet: 0x2d322c, mask: 0x5a6357, glove: 0x4d3431, headgear: 'beanie', lens: 0xe0852a, stowedNvg: false, patch: 0x8a1c1c, lensEmissiveIntensity: 0.55 },
+  ],
+  breacher: {
+    // Sprinter: gaunt blood-drenched charcoal-crimson rags
+    uniform: 0x321d1e,
+    pants: 0x1e1a1b,
+    vest: 0x52181a,
+    plate: 0x381214,
+    helmet: 0x292323,
+    mask: 0x697065,
+    glove: 0x611c1c,
+    headgear: 'beanie',
+    lens: 0xff6b24,
+    stowedNvg: false,
+    patch: 0x9c1b1b,
+    lensEmissiveIntensity: 0.7,
+  },
+  marksman: {
+    // Brute: heavy riot-gear infected
+    uniform: 0x262b28,
+    pants: 0x1b1f1d,
+    vest: 0x1e1717,
+    plate: 0x2e1414,
+    helmet: 0x202523,
+    mask: 0x565f53,
+    glove: 0x4d1d1d,
+    headgear: 'helmet',
+    lens: 0xf59e0b,
+    stowedNvg: false,
+    patch: 0x911919,
+    lensEmissiveIntensity: 0.65,
+  },
+};
+
 interface ThemeMaterials {
   uniform: THREE.MeshStandardMaterial;
   pants: THREE.MeshStandardMaterial;
@@ -406,6 +444,11 @@ interface ThemeMaterials {
   glove: THREE.MeshStandardMaterial;
   patch: THREE.MeshStandardMaterial;
   lens: THREE.MeshStandardMaterial;
+  skin: THREE.MeshPhysicalMaterial;
+  sclera: THREE.MeshStandardMaterial;
+  iris: THREE.MeshStandardMaterial;
+  origSkinHex: number;
+  origIrisHex: number;
 }
 
 interface Joint {
@@ -543,6 +586,11 @@ interface Enemy {
   fallDir: THREE.Vector3;
   slide: THREE.Vector3;
   settled: boolean;
+  // zombie mode state
+  zombieMeleeCd: number;
+  zombieGroanCd: number;
+  zombieAttackAnimT: number;
+  zombieTiltSign: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1321,6 +1369,14 @@ export class EnemyManager {
   private isAuthoritative = true;
   private rpMode: RpModeId = 'tactical_clear';
   private rpPlayerFaction: RpFaction = 'blue';
+  private zombieMode = false;
+  private zombieWave = 1;
+  private zombieGroanGlobalCd = 0;
+  private zombieAudioCallbacks: {
+    onGroan?: (dist: number) => void;
+    onAttack?: () => void;
+    onPlayerHit?: (damage: number, dir: THREE.Vector3) => void;
+  } = {};
 
   // particles (sparks)
   private static readonly PCOUNT = 96;
@@ -1707,6 +1763,7 @@ export class EnemyManager {
     this.lastPlayerPos.copy(playerPos);
     this.shotsThisFrame = 0;
     this.shoutGlobalCd = Math.max(0, this.shoutGlobalCd - dt);
+    this.zombieGroanGlobalCd = Math.max(0, this.zombieGroanGlobalCd - dt);
 
     if (!this.isAuthoritative) {
       // Joined client: interpolate smoothly between host snapshots & animate limbs/corpses
@@ -1799,8 +1856,12 @@ export class EnemyManager {
       return { killed: false, zone: ev.zone as HitZone, health: e.health };
     }
 
-    e.health -= ev.damage;
-    const killed = (ev.zone === 'head' && ev.damage >= 60) || e.health <= 0;
+    const effectiveDamage =
+      this.zombieMode && ev.zone === 'head' ? ev.damage * 3.5 : ev.damage;
+    e.health -= effectiveDamage;
+    const killed = this.zombieMode
+      ? e.health <= 0
+      : (ev.zone === 'head' && ev.damage >= 60) || e.health <= 0;
     if (killed) e.health = 0;
 
     // Local-space push for flinch/stagger
@@ -1809,17 +1870,22 @@ export class EnemyManager {
     if (dir.lengthSq() < 1e-6) dir.set(Math.sin(e.yaw), 0, Math.cos(e.yaw));
     dir.normalize();
     if (killed) {
-      this.killEnemy(e, dir, ev.zone, ev.damage);
+      this.killEnemy(e, dir, ev.zone, effectiveDamage);
     } else {
       const c = Math.cos(-e.yaw);
       const s = Math.sin(-e.yaw);
       e.flinchDir.set(dir.x * c + dir.z * s, -dir.x * s + dir.z * c);
       e.flinchT = ev.zone === 'limb' ? 0.3 : 0.42;
       e.knock.addScaledVector(dir, ev.zone === 'limb' ? 1.0 : 1.8);
-      e.suppressT = 1.5;
-      this.becomeAware(e, this.lastPlayerPos, true);
-      if (Math.random() < 0.6) this.goToCover(e);
-      this.shout(e, 'Taking fire!', 0.3);
+      if (!this.zombieMode) {
+        e.suppressT = 1.5;
+        this.becomeAware(e, this.lastPlayerPos, true);
+        if (Math.random() < 0.6) this.goToCover(e);
+        this.shout(e, 'Taking fire!', 0.3);
+      } else {
+        e.mode = 'engage';
+        e.lastKnown.copy(this.lastPlayerPos);
+      }
     }
     return { killed, zone: ev.zone as HitZone, health: e.health };
   }
@@ -2058,7 +2124,105 @@ export class EnemyManager {
     }
   }
 
+  public setZombieAudioCallbacks(cbs: {
+    onGroan?: (dist: number) => void;
+    onAttack?: () => void;
+    onPlayerHit?: (damage: number, dir: THREE.Vector3) => void;
+  }): void {
+    this.zombieAudioCallbacks = { ...cbs };
+  }
+
+  public setZombieMode(enabled: boolean, wave = 1): void {
+    const wasZombie = this.zombieMode;
+    this.zombieMode = enabled;
+    this.zombieWave = Math.max(1, Math.floor(wave));
+
+    for (const e of this.enemyPool) {
+      this.applyZombieVisuals(e, !wasZombie && enabled);
+    }
+  }
+
+  private getZombieMaxHp(archetype: BotArchetype): number {
+    const w = this.zombieWave;
+    if (archetype === 'breacher') return 85 + w * 8; // Sprinter
+    if (archetype === 'marksman') return 240 + w * 35; // Brute
+    return 100 + w * 10; // Shambler
+  }
+
+  private applyZombieVisuals(e: Enemy, resetHp = false): void {
+    const pal = this.resolvePalette(e.index, e.archetype);
+    e.palette = pal;
+    this.applyPaletteToEnemy(e, pal);
+
+    const tm = e.themeMats;
+    if (this.zombieMode) {
+      e.gun.group.visible = false;
+      e.gun.flash.visible = false;
+      e.root.scale.setScalar(e.archetype === 'marksman' ? 1.16 : 1.0);
+
+      // Decayed ashen-grey/bloodstained skin
+      const decayedSkin =
+        e.archetype === 'breacher'
+          ? 0x736b67
+          : e.archetype === 'marksman'
+            ? 0x5d675b
+            : 0x6f7a6c;
+      tm.skin.color.setHex(decayedSkin);
+      tm.skin.roughness = 0.88;
+      tm.skin.sheenColor.setHex(0x631919);
+
+      // Bloodshot sclera + eerie glowing pale-amber infected eyes
+      tm.sclera.color.setHex(0x8a2424);
+      tm.sclera.emissive.setHex(0x400909);
+      tm.sclera.emissiveIntensity = 0.48;
+
+      const eyeGlow =
+        e.archetype === 'breacher'
+          ? 0xff7b29
+          : e.archetype === 'marksman'
+            ? 0xf59e0b
+            : 0xf7c352;
+      tm.iris.color.setHex(eyeGlow);
+      tm.iris.emissive.setHex(eyeGlow);
+      tm.iris.emissiveIntensity = 1.65;
+
+      const zMax = this.getZombieMaxHp(e.archetype);
+      e.maxHealth = zMax;
+      if (e.alive && (resetHp || e.health > zMax)) {
+        e.health = zMax;
+      }
+    } else {
+      e.gun.group.visible = true;
+      e.root.scale.setScalar(1.0);
+
+      // Restore normal human skin & eyes
+      tm.skin.color.setHex(tm.origSkinHex);
+      tm.skin.roughness = 0.72;
+      tm.skin.sheenColor.setHex(0xdc8872);
+
+      tm.sclera.color.setHex(0xe6e0d8);
+      tm.sclera.emissive.setHex(0x000000);
+      tm.sclera.emissiveIntensity = 0;
+
+      tm.iris.color.setHex(tm.origIrisHex);
+      tm.iris.emissive.setHex(0x000000);
+      tm.iris.emissiveIntensity = 0;
+
+      const baseMax = ARCHETYPE_SPECS[e.archetype].maxHp;
+      e.maxHealth = baseMax;
+      if (e.alive) {
+        e.health = Math.min(e.health, baseMax);
+      }
+    }
+  }
+
   private resolvePalette(index: number, archetype: BotArchetype): Palette {
+    if (this.zombieMode || this.rpMode === 'zombie_horde') {
+      if (archetype === 'breacher') return RP_ZOMBIE_HORDE_THEME.breacher;
+      if (archetype === 'marksman') return RP_ZOMBIE_HORDE_THEME.marksman;
+      return RP_ZOMBIE_HORDE_THEME.riflemen[index % RP_ZOMBIE_HORDE_THEME.riflemen.length];
+    }
+
     let themeSet: RpFactionPaletteSet | null = null;
     if (this.rpMode === 'cops_robbers') {
       themeSet =
@@ -2206,7 +2370,8 @@ export class EnemyManager {
     mats.push(mSkin);
     const mSclera = mk(0xe6e0d8, 0.16, 0.02);
     const irisTones = [0x4c3522, 0x3b4d38, 0x3a4b5c, 0x2b1f16];
-    const mIris = mk(irisTones[index % irisTones.length], 0.18, 0.06);
+    const irisHex = irisTones[index % irisTones.length];
+    const mIris = mk(irisHex, 0.18, 0.06);
     const mPupil = mk(0x09090b, 0.08, 0.1);
     const mBrow = mk(0x281e18, 0.92, 0.0);
     const mMetal = mk(0x1a1c1f, 0.62, 0.78, {
@@ -2761,7 +2926,7 @@ export class EnemyManager {
       }
     });
 
-    return {
+    const enemy: Enemy = {
       id: `enemy-${index}`,
       index,
       archetype,
@@ -2776,6 +2941,11 @@ export class EnemyManager {
         glove: mGlove,
         patch: mPatch,
         lens: mLens,
+        skin: mSkin,
+        sclera: mSclera,
+        iris: mIris,
+        origSkinHex: skinHex,
+        origIrisHex: irisHex,
       },
       root,
       pelvis,
@@ -2882,7 +3052,15 @@ export class EnemyManager {
       fallDir: new THREE.Vector3(0, 0, 1),
       slide: new THREE.Vector3(),
       settled: false,
-    } as Enemy;
+      zombieMeleeCd: 0,
+      zombieGroanCd: rand(1.2, 5.5),
+      zombieAttackAnimT: 0,
+      zombieTiltSign: index % 2 === 0 ? 1 : -1,
+    };
+    if (this.zombieMode) {
+      this.applyZombieVisuals(enemy, true);
+    }
+    return enemy;
   }
 
   private buildGun(
@@ -3196,9 +3374,12 @@ export class EnemyManager {
   private restoreEnemy(e: Enemy): void {
     const spec = ARCHETYPE_SPECS[e.archetype];
     e.alive = true;
-    e.maxHealth = spec.maxHp;
-    e.health = spec.maxHp;
-    e.mode = 'patrol';
+    const maxHp = this.zombieMode
+      ? this.getZombieMaxHp(e.archetype)
+      : spec.maxHp;
+    e.maxHealth = maxHp;
+    e.health = maxHp;
+    e.mode = this.zombieMode ? 'engage' : 'patrol';
     e.vel.set(0, 0, 0);
     e.knock.set(0, 0, 0);
     e.crouch = 0;
@@ -3229,13 +3410,19 @@ export class EnemyManager {
     e.deadT = 0;
     e.toppleAng = 0;
     e.settled = false;
+    e.zombieMeleeCd = 0;
+    e.zombieGroanCd = rand(1.0, 5.0);
+    e.zombieAttackAnimT = 0;
     e.root.visible = true;
     e.root.quaternion.identity();
-    e.root.scale.setScalar(1);
+    e.root.scale.setScalar(
+      this.zombieMode && e.archetype === 'marksman' ? 1.16 : 1.0
+    );
     e.gun.flash.visible = false;
     // Re-attach gun to chest
     e.chest.attach(e.gun.group);
     e.gun.group.rotation.set(0, 0, 0);
+    e.gun.group.visible = !this.zombieMode;
     for (const m of e.materials) {
       const baseOp = typeof m.userData.baseOpacity === 'number' ? m.userData.baseOpacity : 1;
       m.transparent = baseOp < 1;
@@ -3416,6 +3603,11 @@ export class EnemyManager {
     const dist = toPlayer.length();
     if (dist > 1e-3) toPlayer.multiplyScalar(1 / dist);
 
+    if (this.zombieMode) {
+      this.updateZombieAI(e, dt, elapsed, player, dist, toPlayer, fire);
+      return;
+    }
+
     // --- perception (staggered LOS) ---
     e.losTimer -= dt;
     if (e.losTimer <= 0) {
@@ -3551,6 +3743,129 @@ export class EnemyManager {
     // crouch smoothing
     e.crouch = damp(e.crouch, e.crouchTarget, 8, dt);
     e.aimBlend = damp(e.aimBlend, wantAim, 6, dt);
+
+    this.animateAlive(e, dt, elapsed, player);
+  }
+
+  private updateZombieAI(
+    e: Enemy,
+    dt: number,
+    elapsed: number,
+    player: THREE.Vector3,
+    dist: number,
+    toPlayer: THREE.Vector3,
+    fire: (o: THREE.Vector3, d: THREE.Vector3) => void
+  ): void {
+    const p = e.root.position;
+    e.zombieMeleeCd = Math.max(0, e.zombieMeleeCd - dt);
+    e.zombieGroanCd = Math.max(0, e.zombieGroanCd - dt);
+    e.zombieAttackAnimT = Math.max(0, e.zombieAttackAnimT - dt);
+
+    const playerAlive = player.y > -20;
+
+    // Archetype chase speeds: Sprinter 4.4-5.2 m/s, Shambler 2.5-3.2 m/s, Brute 2.15-2.65 m/s
+    const waveBoost = Math.max(0, this.zombieWave - 1);
+    let chaseSpeed: number;
+    if (e.archetype === 'breacher') {
+      chaseSpeed = clamp(4.4 + waveBoost * 0.14 + (e.index % 3) * 0.2, 4.4, 5.2);
+    } else if (e.archetype === 'marksman') {
+      chaseSpeed = clamp(2.15 + waveBoost * 0.08, 2.15, 2.65);
+    } else {
+      chaseSpeed = clamp(2.5 + waveBoost * 0.11 + (e.index % 2) * 0.15, 2.5, 3.25);
+    }
+
+    // Periodic spatial zombie groans within 26m
+    if (
+      playerAlive &&
+      dist <= 26 &&
+      e.zombieGroanCd <= 0 &&
+      this.zombieGroanGlobalCd <= 0
+    ) {
+      this.zombieAudioCallbacks.onGroan?.(dist);
+      e.zombieGroanCd = rand(4.0, 8.5);
+      this.zombieGroanGlobalCd = rand(0.85, 1.45);
+    }
+
+    let moveSpeed = 0;
+    let faceYaw = e.yaw;
+    let turnRate = e.archetype === 'breacher' ? 9.0 : 6.2;
+
+    if (e.blindTimer > 0.35) {
+      // Flashbanged infected stagger blindly
+      turnRate = 2.6;
+      faceYaw = e.yaw + Math.sin(elapsed * 3.4 + e.index * 1.9) * 0.9;
+      const stumbleX = Math.sin(elapsed * 2.4 + e.index) * 0.45 * dt;
+      const stumbleZ = Math.cos(elapsed * 2.1 + e.index * 1.3) * 0.45 * dt;
+      this.tryMove(e, stumbleX, stumbleZ);
+    } else if (playerAlive) {
+      e.mode = 'engage';
+      e.hasLOS = dist < 44;
+      e.lastKnown.copy(player);
+
+      if (dist > 1.3) {
+        this.moveTo(e, player, chaseSpeed, dt, 1.25);
+        moveSpeed = chaseSpeed;
+      } else {
+        e.vel.x = damp(e.vel.x, 0, 10, dt);
+        e.vel.z = damp(e.vel.z, 0, 10, dt);
+        if (e.knock.lengthSq() > 0.01) {
+          this.tryMove(e, e.knock.x * dt, e.knock.z * dt);
+        }
+      }
+
+      // Face player when close or velocity direction while navigating obstacles
+      const velSq = e.vel.x * e.vel.x + e.vel.z * e.vel.z;
+      if (dist < 4.5 || velSq < 0.25) {
+        faceYaw = Math.atan2(toPlayer.x, toPlayer.z);
+      } else {
+        faceYaw = Math.atan2(e.vel.x, e.vel.z);
+      }
+
+      // Relentless melee claw strike within 2.15m (1.1s cooldown, 16-28 damage)
+      if (dist <= 2.15 && e.zombieMeleeCd <= 0) {
+        e.zombieMeleeCd = 1.1;
+        e.zombieAttackAnimT = 0.48;
+        const meleeDmg =
+          e.archetype === 'marksman' ? 28 : e.archetype === 'breacher' ? 16 : 20;
+        this.zombieAudioCallbacks.onAttack?.();
+        if (this.zombieAudioCallbacks.onPlayerHit) {
+          this.zombieAudioCallbacks.onPlayerHit(meleeDmg, toPlayer.clone());
+        } else {
+          // Deliver melee claw hit into player capsule via short-range ballistic ray
+          const strikeDir = _v2
+            .set(player.x - p.x, player.y - 0.32 - (e.home.y + 1.22), player.z - p.z)
+            .normalize();
+          const strikeOrigin = _v3.copy(player).addScaledVector(strikeDir, -0.52);
+          strikeOrigin.y = player.y - 0.26;
+          fire(strikeOrigin, strikeDir);
+        }
+      }
+    } else {
+      // Player dead: shamble slowly in place
+      e.vel.x = damp(e.vel.x, 0, 6, dt);
+      e.vel.z = damp(e.vel.z, 0, 6, dt);
+    }
+
+    // Separation from other infected so hordes flank & surround rather than stack
+    for (const o of this.enemies) {
+      if (o === e || !o.alive) continue;
+      const sx = p.x - o.root.position.x;
+      const sz = p.z - o.root.position.z;
+      const d2 = sx * sx + sz * sz;
+      if (d2 < 0.72 && d2 > 1e-5) {
+        const d = Math.sqrt(d2);
+        this.tryMove(
+          e,
+          (sx / d) * (0.85 - d) * 2 * dt * 4,
+          (sz / d) * (0.85 - d) * 2 * dt * 4
+        );
+      }
+    }
+
+    const dy = angDiff(e.yaw, faceYaw);
+    e.yaw += clamp(dy, -turnRate * dt, turnRate * dt);
+    e.crouch = damp(e.crouch, 0, 8, dt);
+    e.aimBlend = damp(e.aimBlend, moveSpeed > 0 || dist < 4 ? 1 : 0.4, 6, dt);
 
     this.animateAlive(e, dt, elapsed, player);
   }
@@ -4143,6 +4458,95 @@ export class EnemyManager {
     e.shoulderL.position.y = 0.44 + shBreath - (e.limpSide < 0 ? wounded * 0.014 : 0);
     e.shoulderR.position.y = 0.44 + shBreath - (e.limpSide > 0 ? wounded * 0.014 : 0);
 
+    if (this.zombieMode) {
+      // Infected posture: hunched spine, eerie tilted twitching head, outstretched clawing arms + frantic melee lunge swipes
+      const atkT = e.zombieAttackAnimT > 0 ? clamp(1 - e.zombieAttackAnimT / 0.48, 0, 1) : 0;
+      const isSwiping = e.zombieAttackAnimT > 0;
+      const lungePitch = isSwiping
+        ? atkT < 0.28
+          ? -0.14 * (atkT / 0.28)
+          : atkT < 0.72
+            ? lerp(-0.14, 0.28, (atkT - 0.28) / 0.44)
+            : lerp(0.28, 0, (atkT - 0.72) / 0.28)
+        : 0;
+      const isSprinter = e.archetype === 'breacher';
+      const isBrute = e.archetype === 'marksman';
+      const baseHunch = isSprinter ? 0.36 : isBrute ? 0.26 : 0.31;
+      const shambleRoll = Math.sin(elapsed * (isSprinter ? 9.5 : 4.2) + e.index * 1.7) * (isSprinter ? 0.14 : 0.11);
+      const shambleYaw = Math.cos(elapsed * (isSprinter ? 8.0 : 3.6) + e.index * 1.3) * 0.12;
+
+      // Wide unblinking infected stare
+      e.eyelidL.scale.set(1.14, 0.1, 0.82);
+      e.eyelidR.scale.set(1.14, 0.1, 0.82);
+      e.eyelidL.position.y = 0.0125;
+      e.eyelidR.position.y = 0.0125;
+
+      e.chest.rotation.set(
+        baseHunch + lean * 1.15 + lungePitch + woundHunch * 0.6 + e.flinchDir.y * 0.48 * flAmp + 0.14 * blindW,
+        shambleYaw + twist * 1.4 + e.lookYaw * 0.25 + e.flinchDir.x * 0.5 * flAmp + Math.sin(elapsed * 2.9 + e.index) * 0.12 * blindW,
+        shambleRoll - e.flinchDir.x * 0.3 * flAmp + e.zombieTiltSign * 0.06
+      );
+
+      // Eerie tilted head with sporadic micro-twitches locked onto player
+      const twitch = Math.sin(elapsed * 11.5 + e.index * 3.1) * 0.045;
+      e.neck.rotation.set(
+        -aimPitch * 0.35 - e.chest.rotation.x * 0.68 - flAmp * 0.22 + twitch,
+        e.lookYaw * 0.65 - e.chest.rotation.y * 0.35 + Math.sin(elapsed * 3.2 + e.index) * 0.12,
+        e.zombieTiltSign * (0.28 + 0.08 * Math.sin(elapsed * 2.1 + e.index)) - e.flinchDir.x * 0.15 * flAmp
+      );
+
+      e.gun.group.visible = false;
+
+      // Outstretched grasping / clawing arms in chest space
+      const clawFreq = isSprinter ? 10.5 : isBrute ? 4.8 : 6.0;
+      const oscR = Math.sin(elapsed * clawFreq + e.index * 1.9);
+      const oscL = Math.sin(elapsed * clawFreq + e.index * 1.9 + Math.PI * 0.85);
+
+      let rx = 0.19 + oscR * 0.035;
+      let ry = 0.38 + oscR * 0.055 + (isBrute ? 0.03 : 0);
+      let rz = 0.43 + Math.max(0, oscR) * 0.055;
+
+      let lx = -0.19 + oscL * 0.035;
+      let ly = 0.37 + oscL * 0.055 + (isBrute ? 0.03 : 0);
+      let lz = 0.42 + Math.max(0, oscL) * 0.055;
+
+      if (isSwiping) {
+        // Frantic double-claw lunge swipe arc
+        if (atkT < 0.28) {
+          const k = atkT / 0.28;
+          rx = lerp(rx, 0.34, k);
+          ry = lerp(ry, 0.56, k);
+          rz = lerp(rz, 0.24, k);
+          lx = lerp(lx, -0.32, k);
+          ly = lerp(ly, 0.52, k);
+          lz = lerp(lz, 0.26, k);
+        } else if (atkT < 0.72) {
+          const k = (atkT - 0.28) / 0.44;
+          const s = k * k * (3 - 2 * k);
+          rx = lerp(0.34, -0.06, s);
+          ry = lerp(0.56, 0.24, s);
+          rz = lerp(0.24, 0.51, s);
+          lx = lerp(-0.32, 0.06, s);
+          ly = lerp(0.52, 0.27, s);
+          lz = lerp(0.26, 0.49, s);
+        } else {
+          const k = (atkT - 0.72) / 0.28;
+          rx = lerp(-0.06, rx, k);
+          ry = lerp(0.24, ry, k);
+          rz = lerp(0.51, rz, k);
+          lx = lerp(0.06, lx, k);
+          ly = lerp(0.27, ly, k);
+          lz = lerp(0.49, lz, k);
+        }
+      }
+
+      const tR = _v1.set(rx, ry, rz);
+      solveArm(e.shoulderR, e.elbowR, e.shoulderR.position, tR, _hintR);
+      const tL = _v1.set(lx, ly, lz);
+      solveArm(e.shoulderL, e.elbowL, e.shoulderL.position, tL, _hintL);
+      return;
+    }
+
     e.chest.rotation.set(
       0.22 * c + 0.06 * aim + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03 + 0.14 * blindW,
       -0.25 * aim + twist + e.lookYaw * 0.3 + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp + Math.sin(elapsed * 2.9 + e.index) * 0.12 * blindW,
@@ -4196,6 +4600,7 @@ export class EnemyManager {
     e.hasLOS = false;
     e.burstLeft = 0;
     e.gun.flash.visible = false;
+    e.gun.group.visible = !this.zombieMode;
     // Keep weapon in the right hand while body flops
     e.root.updateMatrixWorld(true);
     e.handR.attach(e.gun.group);
@@ -4243,7 +4648,7 @@ export class EnemyManager {
     }
     this.syncHitboxes();
 
-    if (!this.isAuthoritative) return;
+    if (!this.isAuthoritative || this.zombieMode) return;
 
     // team reaction
     for (const o of this.enemies) {

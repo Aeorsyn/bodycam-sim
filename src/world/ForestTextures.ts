@@ -20,6 +20,11 @@ export interface ForestMaterialLibrary {
   steelTarget: THREE.MeshStandardMaterial;
   darkMetal: THREE.MeshStandardMaterial;
   sandbagCanvas: THREE.MeshStandardMaterial;
+  trenchMud: THREE.MeshStandardMaterial;
+  revetmentTimber: THREE.MeshStandardMaterial;
+  barbedWireSteel: THREE.MeshStandardMaterial;
+  charredEarth: THREE.MeshStandardMaterial;
+  camoNetting: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -1788,6 +1793,622 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     );
   };
 
+  // ==========================================================================
+  // 13. trenchMud (1024) — churned rain-soaked clay mud with bootprints,
+  //     duckboard impressions, and slick waterlogged depressions
+  // ==========================================================================
+  const buildTrenchMud = (): THREE.MeshStandardMaterial => {
+    const S = HERO_SIZE;
+    const rng = createRng(3113);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    // Churned dark wet clay base
+    aCtx.fillStyle = '#261d14';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.34;
+    aCtx.drawImage(coarseNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 0.28;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 0.2;
+    aCtx.drawImage(microNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    aCtx.fillStyle = 'rgba(30, 21, 13, 0.56)';
+    aCtx.fillRect(0, 0, S, S);
+
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, S, S);
+    hCtx.globalAlpha = 0.38;
+    hCtx.drawImage(coarseNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 0.42;
+    hCtx.drawImage(fineNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 0.32;
+    hCtx.drawImage(microNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 1.0;
+
+    // Wet churned clay roughness (0.58 - 0.84 base)
+    rCtx.fillStyle = '#bcbcbc';
+    rCtx.fillRect(0, 0, S, S);
+    rCtx.globalAlpha = 0.28;
+    rCtx.drawImage(coarseNoise, 0, 0, S, S);
+    rCtx.globalAlpha = 1.0;
+
+    // Churned clay mounds & deep waterlogged ruts
+    for (let i = 0; i < 26; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 40 + rng() * 125;
+      const ry = 32 + rng() * 110;
+      const mound = rng() > 0.46;
+      drawWrappedBlob(
+        aCtx,
+        S,
+        x,
+        y,
+        rx,
+        ry,
+        mound ? 'rgba(66, 48, 30, 0.46)' : 'rgba(14, 11, 8, 0.58)',
+        'rgba(24, 18, 12, 0)'
+      );
+      drawWrappedBlob(
+        hCtx,
+        S,
+        x,
+        y,
+        rx * 0.9,
+        ry * 0.9,
+        mound ? 'rgba(186, 186, 186, 0.42)' : 'rgba(46, 46, 46, 0.52)',
+        'rgba(128, 128, 128, 0)'
+      );
+      if (!mound) {
+        drawWrappedBlob(
+          rCtx,
+          S,
+          x,
+          y,
+          rx * 0.85,
+          ry * 0.85,
+          'rgba(34, 34, 34, 0.88)',
+          'rgba(34, 34, 34, 0)'
+        );
+      }
+    }
+
+    // Subtle duckboard slat impressions pressed into the wet mud
+    for (let y = 0; y < S; y += 64) {
+      const jitter = (rng() - 0.5) * 6;
+      aCtx.fillStyle = 'rgba(14, 10, 7, 0.24)';
+      aCtx.fillRect(0, y + jitter, S, 18);
+      hCtx.fillStyle = 'rgba(54, 54, 54, 0.34)';
+      hCtx.fillRect(0, y + jitter, S, 18);
+      hCtx.fillStyle = 'rgba(164, 164, 164, 0.24)';
+      hCtx.fillRect(0, y + jitter + 18, S, 6);
+    }
+
+    // Stamped combat bootprints scattered across the trench mud
+    for (let i = 0; i < 48; i++) {
+      const bx = rng() * S;
+      const by = rng() * S;
+      const rot = (rng() - 0.5) * 1.1;
+      aCtx.save();
+      hCtx.save();
+      rCtx.save();
+      aCtx.translate(bx, by);
+      hCtx.translate(bx, by);
+      rCtx.translate(bx, by);
+      aCtx.rotate(rot);
+      hCtx.rotate(rot);
+      rCtx.rotate(rot);
+
+      // Sole & heel depression
+      aCtx.fillStyle = 'rgba(12, 9, 7, 0.46)';
+      hCtx.fillStyle = 'rgba(42, 42, 42, 0.58)';
+      rCtx.fillStyle = 'rgba(42, 42, 42, 0.72)';
+      // Forefoot oval
+      for (const ctx of [aCtx, hCtx, rCtx]) {
+        ctx.beginPath();
+        ctx.ellipse(0, -10, 11, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Heel block
+        ctx.beginPath();
+        ctx.ellipse(0, 14, 9.5, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Lug bars across sole
+      hCtx.fillStyle = 'rgba(145, 145, 145, 0.35)';
+      for (let ly = -20; ly <= 20; ly += 6) {
+        hCtx.fillRect(-8, ly, 16, 2.2);
+      }
+
+      aCtx.restore();
+      hCtx.restore();
+      rCtx.restore();
+    }
+
+    // Embedded wet pebbles, twigs & straw bits
+    for (let i = 0; i < 2200; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 1.2 + rng() * 3.6;
+      const ry = 0.9 + rng() * 2.8;
+      const rot = rng() * Math.PI;
+      const shade = 42 + ((rng() * 54) | 0);
+      aCtx.fillStyle = `rgba(${shade + 5}, ${shade}, ${shade - 6}, ${(0.42 + rng() * 0.38).toFixed(3)})`;
+      drawWrappedEllipse(aCtx, S, x, y, rx, ry, rot);
+      const hv = 164 + ((rng() * 64) | 0);
+      hCtx.fillStyle = `rgba(${hv}, ${hv}, ${hv}, 0.52)`;
+      drawWrappedEllipse(hCtx, S, x, y, rx, ry, rot);
+    }
+
+    // Glossy standing rainwater pools inside churned hollows
+    for (let i = 0; i < 12; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 56 + rng() * 140;
+      const ry = 44 + rng() * 120;
+      drawWrappedBlob(aCtx, S, x, y, rx, ry, 'rgba(9, 10, 11, 0.54)', 'rgba(9, 10, 11, 0)');
+      drawWrappedBlob(rCtx, S, x, y, rx * 0.9, ry * 0.9, 'rgba(28, 28, 28, 0.94)', 'rgba(28, 28, 28, 0)');
+      drawWrappedBlob(hCtx, S, x, y, rx * 0.8, ry * 0.8, 'rgba(104, 104, 104, 0.78)', 'rgba(104, 104, 104, 0)');
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 5800, 0.24, 0.12, 2.0);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 3.2),
+        normalScale: new THREE.Vector2(1.25, 1.25),
+        roughnessMap: toTexture(rC, false),
+        roughness: 1.0,
+        aoMap: heightToAOTexture(hC, 1.65),
+        aoMapIntensity: 0.82,
+        metalness: 0.04,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 14. revetmentTimber (512) — dark wet split-log trench retaining planks
+  //     with deep horizontal seams, mud splashes, moss & iron spike lashings
+  // ==========================================================================
+  const buildRevetmentTimber = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3114);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#241c15';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#363636';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#b4b4b4';
+    rCtx.fillRect(0, 0, S, S);
+
+    const plankCount = 7;
+    const plankH = S / plankCount;
+    for (let i = 0; i < plankCount; i++) {
+      const y0 = i * plankH;
+      const shade = 34 + ((rng() * 24) | 0);
+      const r = shade + 12;
+      const g = shade + 4;
+      const b = shade - 6;
+
+      // Cylindrical split-log shading across plank height
+      const pGrad = aCtx.createLinearGradient(0, y0, 0, y0 + plankH);
+      pGrad.addColorStop(0, `rgb(${Math.max(12, r - 16)}, ${Math.max(10, g - 14)}, ${Math.max(8, b - 10)})`);
+      pGrad.addColorStop(0.28, `rgb(${r + 8}, ${g + 6}, ${b + 3})`);
+      pGrad.addColorStop(0.72, `rgb(${r}, ${g}, ${b})`);
+      pGrad.addColorStop(1, `rgb(${Math.max(10, r - 20)}, ${Math.max(8, g - 16)}, ${Math.max(6, b - 12)})`);
+      aCtx.fillStyle = pGrad;
+      aCtx.fillRect(0, y0 + 3, S, plankH - 6);
+
+      const hGrad = hCtx.createLinearGradient(0, y0, 0, y0 + plankH);
+      hGrad.addColorStop(0, '#2e2e2e');
+      hGrad.addColorStop(0.22, '#c8c8c8');
+      hGrad.addColorStop(0.5, '#e8e8e8');
+      hGrad.addColorStop(0.78, '#c2c2c2');
+      hGrad.addColorStop(1, '#2a2a2a');
+      hCtx.fillStyle = hGrad;
+      hCtx.fillRect(0, y0 + 2, S, plankH - 4);
+
+      // Horizontal wood grain fibers & bark splinters
+      for (let f = 0; f < 44; f++) {
+        const fy = y0 + 5 + rng() * (plankH - 10);
+        const dark = rng() > 0.42;
+        aCtx.strokeStyle = dark
+          ? `rgba(14, 10, 7, ${(0.22 + rng() * 0.34).toFixed(3)})`
+          : `rgba(88, 68, 48, ${(0.14 + rng() * 0.22).toFixed(3)})`;
+        aCtx.lineWidth = 1.0 + rng() * 2.2;
+        aCtx.beginPath();
+        aCtx.moveTo(0, fy);
+        aCtx.bezierCurveTo(S * 0.33, fy + (rng() - 0.5) * 6, S * 0.66, fy + (rng() - 0.5) * 6, S, fy);
+        aCtx.stroke();
+
+        hCtx.strokeStyle = dark ? 'rgba(64, 64, 64, 0.34)' : 'rgba(220, 220, 220, 0.26)';
+        hCtx.lineWidth = 1.2;
+        hCtx.beginPath();
+        hCtx.moveTo(0, fy);
+        hCtx.lineTo(S, fy);
+        hCtx.stroke();
+      }
+
+      // Deep dark mud-filled joint between logs
+      aCtx.fillStyle = '#0d0a07';
+      aCtx.fillRect(0, y0, S, 4);
+      hCtx.fillStyle = '#141414';
+      hCtx.fillRect(0, y0, S, 4);
+
+      // Vertical rusted iron wire / spike lashing near ends
+      for (const bx of [S * 0.16, S * 0.84]) {
+        aCtx.fillStyle = 'rgba(48, 32, 22, 0.78)';
+        aCtx.fillRect(bx - 3, y0 + 2, 6, plankH - 4);
+        hCtx.fillStyle = 'rgba(230, 230, 230, 0.65)';
+        hCtx.fillRect(bx - 2, y0 + 2, 4, plankH - 4);
+      }
+    }
+
+    // Damp moss streaks & mud spatter along retaining timber
+    for (let i = 0; i < 12; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      drawWrappedBlob(aCtx, S, x, y, 22 + rng() * 52, 16 + rng() * 44, 'rgba(32, 46, 22, 0.48)', 'rgba(32, 46, 22, 0)');
+      drawWrappedBlob(rCtx, S, x, y, 24 + rng() * 54, 18 + rng() * 46, 'rgba(72, 72, 72, 0.65)', 'rgba(72, 72, 72, 0)');
+    }
+    // Rain-slick glossy sheen patches
+    for (let i = 0; i < 9; i++) {
+      drawWrappedBlob(rCtx, S, rng() * S, rng() * S, 32 + rng() * 72, 44 + rng() * 96, 'rgba(54, 54, 54, 0.72)', 'rgba(54, 54, 54, 0)');
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 2600, 0.2, 0.1, 1.6);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 3.1),
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        roughnessMap: toTexture(rC, false),
+        roughness: 1.0,
+        aoMap: heightToAOTexture(hC, 1.6),
+        aoMapIntensity: 0.8,
+        metalness: 0.06,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 15. barbedWireSteel (512) — rusted twisted razor/barbed steel with heavy
+  //     oxidation pitting and scraped metallic glints
+  // ==========================================================================
+  const buildBarbedWireSteel = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3115);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    // Dark oxidized iron base
+    aCtx.fillStyle = '#312b27';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.25;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    hCtx.fillStyle = '#787878';
+    hCtx.fillRect(0, 0, S, S);
+    hCtx.globalAlpha = 0.3;
+    hCtx.drawImage(microNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 1.0;
+
+    rCtx.fillStyle = '#929292';
+    rCtx.fillRect(0, 0, S, S);
+
+    // Diagonal twisted-strand ridges
+    for (let i = -S; i < S * 2; i += 22) {
+      aCtx.strokeStyle = 'rgba(92, 98, 104, 0.34)';
+      aCtx.lineWidth = 6;
+      aCtx.beginPath();
+      aCtx.moveTo(i, 0);
+      aCtx.lineTo(i + S, S);
+      aCtx.stroke();
+
+      hCtx.strokeStyle = 'rgba(218, 218, 218, 0.56)';
+      hCtx.lineWidth = 7;
+      hCtx.beginPath();
+      hCtx.moveTo(i, 0);
+      hCtx.lineTo(i + S, S);
+      hCtx.stroke();
+
+      hCtx.strokeStyle = 'rgba(34, 34, 34, 0.52)';
+      hCtx.lineWidth = 4;
+      hCtx.beginPath();
+      hCtx.moveTo(i + 9, 0);
+      hCtx.lineTo(i + S + 9, S);
+      hCtx.stroke();
+    }
+
+    // Heavy iron-oxide rust blotches (high roughness, burnt orange-brown)
+    for (let i = 0; i < 24; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 18 + rng() * 58;
+      const ry = 16 + rng() * 52;
+      const bright = rng() > 0.55;
+      drawWrappedBlob(
+        aCtx,
+        S,
+        x,
+        y,
+        rx,
+        ry,
+        bright ? 'rgba(118, 52, 22, 0.66)' : 'rgba(68, 32, 16, 0.72)',
+        'rgba(68, 32, 16, 0)'
+      );
+      drawWrappedBlob(rCtx, S, x, y, rx * 0.9, ry * 0.9, 'rgba(216, 216, 216, 0.78)', 'rgba(216, 216, 216, 0)');
+    }
+
+    // Bright scraped steel razor-edge highlights (low roughness specular catch)
+    for (let i = 0; i < 160; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const len = 10 + rng() * 34;
+      const ang = Math.PI * 0.25 + (rng() - 0.5) * 0.25;
+      aCtx.strokeStyle = 'rgba(166, 174, 182, 0.42)';
+      aCtx.lineWidth = 1.4;
+      drawWrappedSegment(aCtx, S, x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      rCtx.strokeStyle = 'rgba(38, 38, 38, 0.75)';
+      rCtx.lineWidth = 2.0;
+      drawWrappedSegment(rCtx, S, x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 2800, 0.24, 0.16, 1.5);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 2.8),
+        normalScale: new THREE.Vector2(1.1, 1.1),
+        roughnessMap: toTexture(rC, false),
+        roughness: 1.0,
+        aoMap: heightToAOTexture(hC, 1.4),
+        aoMapIntensity: 0.68,
+        metalness: 0.76,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 16. charredEarth (512) — blackened shell-crater scorch, grey ash pockets,
+  //     cracked blast crust, and rain-slicked cinder grit
+  // ==========================================================================
+  const buildCharredEarth = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3116);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    // Soot-black scorched base
+    aCtx.fillStyle = '#121110';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.28;
+    aCtx.drawImage(coarseNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 0.24;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    aCtx.fillStyle = 'rgba(14, 13, 12, 0.68)';
+    aCtx.fillRect(0, 0, S, S);
+
+    hCtx.fillStyle = '#787878';
+    hCtx.fillRect(0, 0, S, S);
+    hCtx.globalAlpha = 0.42;
+    hCtx.drawImage(coarseNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 0.36;
+    hCtx.drawImage(microNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 1.0;
+
+    rCtx.fillStyle = '#d6d6d6';
+    rCtx.fillRect(0, 0, S, S);
+
+    // Pale wood-ash drifts & dark soot pockets
+    for (let i = 0; i < 20; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 28 + rng() * 88;
+      const ry = 24 + rng() * 80;
+      const ash = rng() > 0.45;
+      drawWrappedBlob(
+        aCtx,
+        S,
+        x,
+        y,
+        rx,
+        ry,
+        ash ? 'rgba(72, 68, 64, 0.46)' : 'rgba(6, 6, 6, 0.72)',
+        'rgba(12, 12, 12, 0)'
+      );
+      drawWrappedBlob(
+        rCtx,
+        S,
+        x,
+        y,
+        rx * 0.85,
+        ry * 0.85,
+        ash ? 'rgba(232, 232, 232, 0.68)' : 'rgba(42, 42, 42, 0.78)',
+        'rgba(140, 140, 140, 0)'
+      );
+    }
+
+    // Scorched crust blast cracks
+    for (let i = 0; i < 36; i++) {
+      let x = rng() * S;
+      let y = rng() * S;
+      let ang = rng() * Math.PI * 2;
+      aCtx.strokeStyle = 'rgba(4, 4, 4, 0.78)';
+      aCtx.lineWidth = 1.4 + rng() * 1.8;
+      hCtx.strokeStyle = 'rgba(24, 24, 24, 0.8)';
+      hCtx.lineWidth = 2.4;
+      for (let s = 0; s < 5; s++) {
+        const len = 10 + rng() * 20;
+        const nx = x + Math.cos(ang) * len;
+        const ny = y + Math.sin(ang) * len;
+        drawWrappedSegment(aCtx, S, x, y, nx, ny);
+        drawWrappedSegment(hCtx, S, x, y, nx, ny);
+        x = nx;
+        y = ny;
+        ang += (rng() - 0.5) * 0.7;
+      }
+    }
+
+    // Charred cinder chunks & tiny ember-stained flecks
+    for (let i = 0; i < 950; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 1.2 + rng() * 3.8;
+      const ry = 1.0 + rng() * 3.0;
+      const rot = rng() * Math.PI;
+      const emberTint = rng() > 0.94;
+      aCtx.fillStyle = emberTint
+        ? 'rgba(130, 46, 18, 0.55)'
+        : `rgba(${18 + ((rng() * 36) | 0)}, ${16 + ((rng() * 34) | 0)}, ${15 + ((rng() * 32) | 0)}, 0.72)`;
+      drawWrappedEllipse(aCtx, S, x, y, rx, ry, rot);
+      hCtx.fillStyle = 'rgba(188, 188, 188, 0.55)';
+      drawWrappedEllipse(hCtx, S, x, y, rx, ry, rot);
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 3400, 0.28, 0.14, 1.8);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 3.0),
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        roughnessMap: toTexture(rC, false),
+        roughness: 1.0,
+        aoMap: heightToAOTexture(hC, 1.65),
+        aoMapIntensity: 0.85,
+        metalness: 0.05,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 17. camoNetting (512) — olive-brown perforated tactical camouflage mesh
+  //     with crisp alphaMap cutout so light & rain filter through dugouts
+  // ==========================================================================
+  const buildCamoNetting = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3117);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+    const [mC, mCtx] = makeCanvas(S); // alphaMap (white = opaque, black = cutout hole)
+
+    // Base olive-drab scrim
+    aCtx.fillStyle = '#303923';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#707070';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#d4d4d4';
+    rCtx.fillRect(0, 0, S, S);
+
+    // Start alphaMap black (open holes), then paint woven cord grid + scrim leaf patches white
+    mCtx.fillStyle = '#000000';
+    mCtx.fillRect(0, 0, S, S);
+
+    // Diagonal nylon support cord mesh (always opaque in alphaMap)
+    const gridStep = 32;
+    aCtx.strokeStyle = '#1e2218';
+    aCtx.lineWidth = 3.2;
+    mCtx.strokeStyle = '#ffffff';
+    mCtx.lineWidth = 4.2;
+    hCtx.strokeStyle = '#a8a8a8';
+    hCtx.lineWidth = 3.2;
+    for (let i = -S; i <= S * 2; i += gridStep) {
+      for (const ctx of [aCtx, mCtx, hCtx]) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i + S, S);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(i + S, 0);
+        ctx.lineTo(i, S);
+        ctx.stroke();
+      }
+    }
+
+    // Layered woodland camo scrim foliage swatches (olive, mud-brown, dark pine, charcoal)
+    const camoPalette = [
+      '#354026',
+      '#463924',
+      '#26301d',
+      '#3d3422',
+      '#2b3320',
+      '#1e221a',
+      '#4f432c',
+    ];
+    for (let i = 0; i < 210; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 14 + rng() * 34;
+      const ry = 8 + rng() * 20;
+      const rot = rng() * Math.PI;
+      aCtx.fillStyle = camoPalette[(rng() * camoPalette.length) | 0];
+      drawWrappedEllipse(aCtx, S, x, y, rx, ry, rot);
+      mCtx.fillStyle = '#ffffff';
+      drawWrappedEllipse(mCtx, S, x, y, rx, ry, rot);
+      const hv = 135 + ((rng() * 75) | 0);
+      hCtx.fillStyle = `rgb(${hv}, ${hv}, ${hv})`;
+      drawWrappedEllipse(hCtx, S, x, y, rx, ry, rot);
+    }
+
+    // Punch organic irregular leaf-cutout perforations through the scrim
+    for (let i = 0; i < 165; i++) {
+      const x = rng() * S;
+      const y = rng() * S;
+      const rx = 6 + rng() * 16;
+      const ry = 4 + rng() * 11;
+      const rot = rng() * Math.PI;
+      mCtx.fillStyle = '#000000';
+      drawWrappedEllipse(mCtx, S, x, y, rx, ry, rot);
+    }
+
+    // Re-stroke thin support cords so cutout holes show realistic cord filaments crossing them
+    mCtx.strokeStyle = '#ffffff';
+    mCtx.lineWidth = 2.4;
+    for (let i = -S; i <= S * 2; i += gridStep) {
+      mCtx.beginPath();
+      mCtx.moveTo(i, 0);
+      mCtx.lineTo(i + S, S);
+      mCtx.stroke();
+      mCtx.beginPath();
+      mCtx.moveTo(i + S, 0);
+      mCtx.lineTo(i, S);
+      mCtx.stroke();
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 2000, 0.22, 0.08, 1.5);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        alphaMap: toTexture(mC, false),
+        alphaTest: 0.45,
+        normalMap: heightToNormalTexture(hC, 2.2),
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughnessMap: toTexture(rC, false),
+        roughness: 1.0,
+        aoMap: heightToAOTexture(hC, 1.3),
+        aoMapIntensity: 0.65,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      })
+    );
+  };
+
   const library: ForestMaterialLibrary = {
     wetForestFloor: buildWetForestFloor(),
     dirtTrack: buildDirtTrack(),
@@ -1801,6 +2422,11 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     steelTarget: buildSteelTarget(),
     darkMetal: buildDarkMetal(),
     sandbagCanvas: buildSandbagCanvas(),
+    trenchMud: buildTrenchMud(),
+    revetmentTimber: buildRevetmentTimber(),
+    barbedWireSteel: buildBarbedWireSteel(),
+    charredEarth: buildCharredEarth(),
+    camoNetting: buildCamoNetting(),
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -1816,7 +2442,7 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     },
   };
 
-  // Apply canvas surface wear + shader per-pixel detail layer to all opaque materials.
+  // Apply canvas surface wear + shader per-pixel detail layer to all opaque & cutout materials.
   const opaqueSpecs: Array<[keyof ForestMaterialLibrary, WearKind, number, number, number, number]> = [
     ['wetForestFloor', 'organic', 8, 0.7, 0.4, 0.55],
     ['dirtTrack', 'organic', 7, 0.65, 0.38, 0.6],
@@ -1829,6 +2455,11 @@ export function createForestMaterialLibrary(maxAnisotropy?: number): ForestMater
     ['steelTarget', 'metal', 9, 0.4, 0.25, 0.85],
     ['darkMetal', 'metal', 9, 0.42, 0.32, 0.85],
     ['sandbagCanvas', 'fabric', 11, 0.58, 0.34, 0.9],
+    ['trenchMud', 'organic', 8, 0.72, 0.45, 0.65],
+    ['revetmentTimber', 'wood', 7, 0.64, 0.42, 0.88],
+    ['barbedWireSteel', 'rust', 10, 0.55, 0.38, 0.9],
+    ['charredEarth', 'organic', 8, 0.7, 0.48, 0.7],
+    ['camoNetting', 'fabric', 10, 0.5, 0.3, 0.8],
   ];
 
   opaqueSpecs.forEach(([key, kind, scale, nStr, grime, wearIntensity], idx) => {

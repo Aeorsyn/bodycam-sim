@@ -511,6 +511,20 @@ export class WeaponRig {
     this.applyActiveOpticVisibility();
   }
 
+  public resupplyAmmo(): void {
+    this.ammoByWeapon.pistol = Math.max(this.ammoByWeapon.pistol, PISTOL_MAX_AMMO);
+    this.ammoByWeapon.carbine = Math.max(this.ammoByWeapon.carbine, CARBINE_MAX_AMMO);
+    this.chamberedByWeapon.pistol = true;
+    this.chamberedByWeapon.carbine = true;
+    this.slideLockedByWeapon.pistol = false;
+    this.slideLockedByWeapon.carbine = false;
+    this.isReloading = false;
+    this.reloadIsEmpty = false;
+    this.reloadTimer = 0;
+    this.reloadStageEmitted = -1;
+    this.emptyAutoReloadTimer = 0;
+  }
+
   public triggerReload(): void {
     if (this.isReloading || this.isHolstering) return;
 

@@ -17,6 +17,7 @@ interface LootSpotSpec {
 interface MapRpLayout {
   lootSpots: [LootSpotSpec, LootSpotSpec, LootSpotSpec];
   extraction: [number, number, number];
+  supplyCrate: [number, number, number];
 }
 
 interface LootBagInstance {
@@ -34,6 +35,11 @@ const LOOT_VALUE_POLICE = 50_000;
 const TEAM_TARGET_SCORE = 15;
 const LOOT_INTERACT_RADIUS = 2.8;
 const EXTRACT_INTERACT_RADIUS = 3.4;
+const SUPPLY_INTERACT_RADIUS = 2.8;
+const SUPPLY_COOLDOWN_SEC = 20;
+const WAVE_PULSE_DURATION = 4.0;
+const ZOMBIE_WAVE_BASE = 8;
+const ZOMBIE_WAVE_STEP = 4;
 
 /**
  * Safe, collider-free coordinates tailored per map (derived from verified
@@ -47,6 +53,7 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
       { id: 'wh-loot-3', label: 'NORTH VAULT BAY', position: [1.8, 0, -10.5] },
     ],
     extraction: [0, 0, 10.6],
+    supplyCrate: [0, 0, 8.8],
   },
   hotel: {
     lootSpots: [
@@ -55,6 +62,7 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
       { id: 'ht-loot-3', label: 'CONFERENCE BRIEFCASE', position: [-9.5, 0, -13.6] },
     ],
     extraction: [0, 0, 26.0],
+    supplyCrate: [-1.2, 0, -2.5],
   },
   forest: {
     lootSpots: [
@@ -63,6 +71,7 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
       { id: 'fr-loot-3', label: 'WATCHTOWER DROP', position: [21.0, 0, 15.0] },
     ],
     extraction: [0, 0, 30.6],
+    supplyCrate: [0, 0, 27.8],
   },
 };
 
@@ -109,6 +118,7 @@ export class RpModeManager {
   private propGroup: THREE.Group | null = null;
   private trackedGeometries: THREE.BufferGeometry[] = [];
   private trackedMaterials: THREE.Material[] = [];
+  private trackedTextures: THREE.Texture[] = [];
 
   private lootBags: LootBagInstance[] = [];
   private extractionPos = new THREE.Vector3();
@@ -120,6 +130,17 @@ export class RpModeManager {
   private strobeBlueLight: THREE.PointLight | null = null;
   private strobeRedLensMat: THREE.MeshBasicMaterial | null = null;
   private strobeBlueLensMat: THREE.MeshBasicMaterial | null = null;
+
+  // Zombie Horde wave & tactical supply crate state
+  private zombieWave = 1;
+  private zombieKills = 0;
+  private zombiesRemaining = 0;
+  private wavePulseTimer = 0;
+  private supplyCratePos = new THREE.Vector3();
+  private supplyCrateCooldown = 0;
+  private supplyBeaconRing: THREE.Mesh | null = null;
+  private supplyBeaconCyl: THREE.Mesh | null = null;
+  private supplyCrateLight: THREE.PointLight | null = null;
 
   private cashSecured = 0;
   private carryingLoot = 0;
@@ -158,9 +179,18 @@ export class RpModeManager {
     this.heistWave = 1;
     this.killLineCursor = 0;
 
+    this.zombieWave = 1;
+    this.zombieKills = 0;
+    this.zombiesRemaining = mode === 'zombie_horde' ? ZOMBIE_WAVE_BASE : 0;
+    this.wavePulseTimer = 0;
+    this.supplyCrateCooldown = 0;
+
     if (mode === 'cops_robbers') {
       this.buildCopsRobbersProps(mapId);
       this.totalLootBags = this.lootBags.length;
+    } else if (mode === 'zombie_horde') {
+      this.buildZombieSupplyProps(mapId);
+      this.totalLootBags = 0;
     } else {
       this.totalLootBags = 0;
     }
@@ -169,6 +199,63 @@ export class RpModeManager {
   }
 
   public update(dt: number, elapsed: number, playerPos: THREE.Vector3): void {
+    if (this.mode === 'zombie_horde') {
+      this.nearbyLootIndex = -1;
+      this.inExtractionZone = false;
+
+      // Cooldown tick for Tactical Supply / Ammo Crate
+      if (this.supplyCrateCooldown > 0) {
+        this.supplyCrateCooldown = Math.max(0, this.supplyCrateCooldown - dt);
+      }
+
+      // Eerie red hazard pulse for 4s when a new wave starts
+      if (this.wavePulseTimer > 0) {
+        this.wavePulseTimer = Math.max(0, this.wavePulseTimer - dt);
+        const fade = Math.min(1, this.wavePulseTimer / 0.8);
+        const osc = 0.5 + 0.5 * Math.sin(elapsed * 8.5);
+        this.sirenPulse = fade * (0.35 + 0.65 * osc);
+      } else {
+        this.sirenPulse = 0;
+      }
+
+      // Animate supply crate pulsing amber beacon ring & fill light
+      const ready = this.supplyCrateCooldown <= 0;
+      const phase = elapsed * (ready ? 3.2 : 1.4);
+      if (this.supplyBeaconRing) {
+        const pulse = ready ? 0.92 + 0.14 * Math.sin(phase) : 0.95;
+        this.supplyBeaconRing.scale.set(pulse, pulse, 1);
+        const mat = this.supplyBeaconRing.material as THREE.MeshBasicMaterial;
+        mat.color.setHex(ready ? 0xf59e0b : 0x6b7280);
+        mat.opacity = ready ? 0.52 + 0.28 * Math.sin(phase) : 0.22;
+      }
+      if (this.supplyBeaconCyl) {
+        const mat = this.supplyBeaconCyl.material as THREE.MeshBasicMaterial;
+        mat.color.setHex(ready ? 0xf59e0b : 0x6b7280);
+        mat.opacity = ready ? 0.12 + 0.07 * Math.sin(phase) : 0.04;
+      }
+      if (this.supplyCrateLight) {
+        this.supplyCrateLight.color.setHex(ready ? 0xf59e0b : 0x6b7280);
+        this.supplyCrateLight.intensity = ready ? 1.35 + 0.45 * Math.sin(phase) : 0.35;
+      }
+
+      // Proximity check against supply crate (XZ distance)
+      const crateDist = Math.hypot(
+        playerPos.x - this.supplyCratePos.x,
+        playerPos.z - this.supplyCratePos.z
+      );
+      if (crateDist <= SUPPLY_INTERACT_RADIUS) {
+        if (ready) {
+          this.interactPrompt = '[SPACE] RESUPPLY AMMO & ORDNANCE';
+        } else {
+          const secs = Math.ceil(this.supplyCrateCooldown);
+          this.interactPrompt = `SUPPLY CRATE RECHARGING (${secs}s)`;
+        }
+      } else {
+        this.interactPrompt = null;
+      }
+      return;
+    }
+
     if (this.mode !== 'cops_robbers') {
       this.interactPrompt = null;
       this.nearbyLootIndex = -1;
@@ -269,6 +356,24 @@ export class RpModeManager {
   }
 
   public tryInteract(playerPos: THREE.Vector3): boolean {
+    if (this.mode === 'zombie_horde') {
+      const crateDist = Math.hypot(
+        playerPos.x - this.supplyCratePos.x,
+        playerPos.z - this.supplyCratePos.z
+      );
+      if (crateDist <= SUPPLY_INTERACT_RADIUS && this.supplyCrateCooldown <= 0) {
+        this.supplyCrateCooldown = SUPPLY_COOLDOWN_SEC;
+        this.callbacks.onResupply?.();
+        this.emitRadio({
+          sender: 'SUPPLY CRATE',
+          text: 'SUPPLY CRATE: AMMO, GRENADES & MEDKIT RESTORED',
+          tone: 'success',
+        });
+        return true;
+      }
+      return false;
+    }
+
     if (this.mode !== 'cops_robbers') return false;
 
     // Refresh proximity immediately against passed playerPos so interaction never lags a frame
@@ -392,6 +497,29 @@ export class RpModeManager {
       this.redScore += 1;
     }
 
+    if (this.mode === 'zombie_horde') {
+      this.zombieKills += 1;
+      this.zombiesRemaining = Math.max(0, this.zombiesRemaining - 1);
+      if (this.zombiesRemaining <= 0) {
+        this.zombieWave += 1;
+        this.zombiesRemaining = ZOMBIE_WAVE_BASE + (this.zombieWave - 1) * ZOMBIE_WAVE_STEP;
+        this.wavePulseTimer = WAVE_PULSE_DURATION;
+        this.callbacks.onWaveStart?.(this.zombieWave);
+        this.emitRadio({
+          sender: 'BIOHAZARD CMD',
+          text: `OUTBREAK ALERT: WAVE ${this.zombieWave} INBOUND — ${this.zombiesRemaining} INFECTED BREACHING PERIMETER!`,
+          tone: 'alert',
+        });
+      } else if (this.zombiesRemaining === 3) {
+        this.emitRadio({
+          sender: 'SURVIVOR NET',
+          text: `3 INFECTED REMAINING IN WAVE ${this.zombieWave} — WATCH YOUR FLANKS!`,
+          tone: 'info',
+        });
+      }
+      return;
+    }
+
     if (this.mode === 'tactical_clear') return;
 
     const myScore = this.faction === 'blue' ? this.blueScore : this.redScore;
@@ -451,6 +579,15 @@ export class RpModeManager {
       this.blueScore += 1;
     }
 
+    if (this.mode === 'zombie_horde') {
+      this.emitRadio({
+        sender: 'BIOHAZARD CMD',
+        text: `OPERATOR OVERRUN ON WAVE ${this.zombieWave} (${this.zombieKills} INFECTED ELIMINATED) — REDEPLOYING!`,
+        tone: 'alert',
+      });
+      return;
+    }
+
     if (this.mode === 'tactical_clear') return;
 
     if (this.mode === 'cops_robbers') {
@@ -507,6 +644,9 @@ export class RpModeManager {
       redScore: this.redScore,
       alarmActive: this.alarmActive,
       sirenPulse: this.sirenPulse,
+      zombieWave: this.zombieWave,
+      zombieKills: this.zombieKills,
+      zombiesRemaining: this.zombiesRemaining,
     };
   }
 
@@ -527,6 +667,8 @@ export class RpModeManager {
 
   private getFactionLabels(): { factionLabel: string; enemyFactionLabel: string } {
     switch (this.mode) {
+      case 'zombie_horde':
+        return { factionLabel: 'SURVIVOR UNIT', enemyFactionLabel: 'INFECTED HORDE' };
       case 'cops_robbers':
         return this.faction === 'blue'
           ? { factionLabel: 'METRO SWAT', enemyFactionLabel: 'HEIST CREW' }
@@ -549,6 +691,8 @@ export class RpModeManager {
 
   private buildObjectiveText(): string {
     switch (this.mode) {
+      case 'zombie_horde':
+        return `WAVE ${this.zombieWave} — SURVIVE THE HORDE (${this.zombiesRemaining} LEFT · ${this.zombieKills} KILLS)`;
       case 'cops_robbers': {
         const remaining = this.countRemainingBags();
         if (this.faction === 'red') {
@@ -571,6 +715,14 @@ export class RpModeManager {
 
   private emitOpeningRadioLine(): void {
     switch (this.mode) {
+      case 'zombie_horde':
+        this.wavePulseTimer = 2.6;
+        this.emitRadio({
+          sender: 'BIOHAZARD CMD',
+          text: `CONTAINMENT BREACH! WAVE 1 LIVE (${this.zombiesRemaining} INFECTED) — RESUPPLY AT THE AMBER AMMO CRATE.`,
+          tone: 'alert',
+        });
+        break;
       case 'cops_robbers':
         if (this.faction === 'red') {
           this.emitRadio({
@@ -928,6 +1080,251 @@ export class RpModeManager {
     this.scene.add(root);
   }
 
+  private buildZombieSupplyProps(mapId: MapId): void {
+    const layout = MAP_RP_LAYOUTS[mapId] ?? MAP_RP_LAYOUTS.warehouse;
+    this.supplyCratePos.set(
+      layout.supplyCrate[0],
+      layout.supplyCrate[1],
+      layout.supplyCrate[2]
+    );
+
+    const root = new THREE.Group();
+    root.name = 'rp-mode-props';
+    this.propGroup = root;
+
+    const crateGroup = new THREE.Group();
+    crateGroup.position.copy(this.supplyCratePos);
+
+    // Olive-drab military steel body & dark gunmetal hardware materials
+    const oliveMetalMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b442d,
+        roughness: 0.62,
+        metalness: 0.42,
+      })
+    );
+    const darkSteelMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1f2326,
+        roughness: 0.48,
+        metalness: 0.72,
+      })
+    );
+    const latchMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x8f989f,
+        roughness: 0.35,
+        metalness: 0.85,
+      })
+    );
+    const medkitMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd9dde0,
+        roughness: 0.55,
+        metalness: 0.1,
+      })
+    );
+    const crossRedMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc92a2a,
+        emissive: 0x551010,
+        emissiveIntensity: 0.35,
+        roughness: 0.45,
+      })
+    );
+
+    // Procedural stenciled lid texture ("AMMO / RESUPPLY" + hazard chevrons)
+    let lidMat: THREE.MeshStandardMaterial = oliveMetalMat;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 320;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        // Olive steel base with subtle worn grain
+        ctx.fillStyle = '#3b442d';
+        ctx.fillRect(0, 0, 512, 320);
+
+        ctx.fillStyle = 'rgba(20, 24, 16, 0.22)';
+        for (let i = 0; i < 180; i++) {
+          const rx = ((i * 73) % 512);
+          const ry = ((i * 41) % 320);
+          ctx.fillRect(rx, ry, 18 + (i % 24), 2 + (i % 4));
+        }
+
+        // Recessed border frame
+        ctx.strokeStyle = '#252b1c';
+        ctx.lineWidth = 10;
+        ctx.strokeRect(14, 14, 484, 292);
+
+        // Top & bottom amber/black hazard stripes
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(24, 24, 464, 22);
+        ctx.rect(24, 274, 464, 22);
+        ctx.clip();
+        ctx.fillStyle = '#d98a0b';
+        ctx.fillRect(24, 24, 464, 272);
+        ctx.fillStyle = '#1b1d1a';
+        for (let sx = -320; sx < 640; sx += 36) {
+          ctx.beginPath();
+          ctx.moveTo(sx, 0);
+          ctx.lineTo(sx + 18, 0);
+          ctx.lineTo(sx - 120, 320);
+          ctx.lineTo(sx - 138, 320);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+
+        // Bold military stencil lettering
+        ctx.fillStyle = '#f2b838';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = 'bold 54px monospace';
+        ctx.fillText('AMMO SUPPLY', 256, 134);
+        ctx.fillStyle = '#d8dcc8';
+        ctx.font = 'bold 26px monospace';
+        ctx.fillText('5.56 / 9MM / ORD / MED', 256, 198);
+        ctx.fillStyle = 'rgba(242, 184, 56, 0.78)';
+        ctx.font = 'bold 18px monospace';
+        ctx.fillText('LOT #ZD-04  •  TACTICAL RESUPPLY', 256, 240);
+      }
+
+      const lidTex = new THREE.CanvasTexture(canvas);
+      lidTex.colorSpace = THREE.SRGBColorSpace;
+      lidTex.anisotropy = 4;
+      lidTex.needsUpdate = true;
+      this.trackedTextures.push(lidTex);
+
+      lidMat = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          map: lidTex,
+          roughness: 0.56,
+          metalness: 0.36,
+        })
+      );
+    }
+
+    // Crate main body (0.94m wide x 0.44m tall x 0.58m deep)
+    const bodyGeo = this.trackGeo(new THREE.BoxGeometry(0.94, 0.44, 0.58));
+    const bodyMesh = new THREE.Mesh(bodyGeo, oliveMetalMat);
+    bodyMesh.position.y = 0.24;
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    crateGroup.add(bodyMesh);
+
+    // Bottom skid runners so crate sits cleanly on ground
+    const skidGeo = this.trackGeo(new THREE.BoxGeometry(0.98, 0.04, 0.1));
+    for (const sz of [-0.21, 0.21]) {
+      const skid = new THREE.Mesh(skidGeo, darkSteelMat);
+      skid.position.set(0, 0.02, sz);
+      skid.castShadow = true;
+      skid.receiveShadow = true;
+      crateGroup.add(skid);
+    }
+
+    // Stenciled top lid
+    const lidGeo = this.trackGeo(new THREE.BoxGeometry(0.98, 0.075, 0.62));
+    const lidMaterials = [
+      oliveMetalMat,
+      oliveMetalMat,
+      lidMat, // +Y stenciled top
+      oliveMetalMat,
+      oliveMetalMat,
+      oliveMetalMat,
+    ];
+    const lidMesh = new THREE.Mesh(lidGeo, lidMaterials);
+    lidMesh.position.y = 0.495;
+    lidMesh.castShadow = true;
+    lidMesh.receiveShadow = true;
+    crateGroup.add(lidMesh);
+
+    // Corner reinforcement bumper rails
+    const cornerGeo = this.trackGeo(new THREE.BoxGeometry(0.06, 0.48, 0.06));
+    for (const cx of [-0.46, 0.46]) {
+      for (const cz of [-0.28, 0.28]) {
+        const corner = new THREE.Mesh(cornerGeo, darkSteelMat);
+        corner.position.set(cx, 0.26, cz);
+        crateGroup.add(corner);
+      }
+    }
+
+    // Front heavy steel latches
+    const latchGeo = this.trackGeo(new THREE.BoxGeometry(0.065, 0.13, 0.032));
+    for (const lx of [-0.26, 0.26]) {
+      const latch = new THREE.Mesh(latchGeo, latchMat);
+      latch.position.set(lx, 0.43, 0.305);
+      crateGroup.add(latch);
+    }
+
+    // Side carry handles
+    const handleGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.045, 0.24));
+    for (const hx of [-0.49, 0.49]) {
+      const handle = new THREE.Mesh(handleGeo, darkSteelMat);
+      handle.position.set(hx, 0.32, 0);
+      crateGroup.add(handle);
+    }
+
+    // Small field IFAK medkit sitting on corner of lid
+    const medGeo = this.trackGeo(new THREE.BoxGeometry(0.22, 0.08, 0.16));
+    const medMesh = new THREE.Mesh(medGeo, medkitMat);
+    medMesh.position.set(0.32, 0.57, -0.15);
+    medMesh.rotation.y = -0.22;
+    medMesh.castShadow = true;
+    crateGroup.add(medMesh);
+
+    const crossHGeo = this.trackGeo(new THREE.BoxGeometry(0.09, 0.008, 0.028));
+    const crossVGeo = this.trackGeo(new THREE.BoxGeometry(0.028, 0.008, 0.09));
+    const crossH = new THREE.Mesh(crossHGeo, crossRedMat);
+    crossH.position.set(0, 0.042, 0);
+    medMesh.add(crossH);
+    const crossV = new THREE.Mesh(crossVGeo, crossRedMat);
+    crossV.position.set(0, 0.042, 0);
+    medMesh.add(crossV);
+
+    // Pulsing amber beacon ring on the floor
+    const ringGeo = this.trackGeo(new THREE.RingGeometry(0.76, 0.98, 36));
+    ringGeo.rotateX(-Math.PI / 2);
+    const ringMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.7,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.supplyBeaconRing = new THREE.Mesh(ringGeo, ringMat);
+    this.supplyBeaconRing.position.y = 0.032;
+    crateGroup.add(this.supplyBeaconRing);
+
+    // Subtle translucent amber vertical beacon cylinder
+    const cylGeo = this.trackGeo(new THREE.CylinderGeometry(0.68, 0.84, 2.25, 24, 1, true));
+    const cylMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.supplyBeaconCyl = new THREE.Mesh(cylGeo, cylMat);
+    this.supplyBeaconCyl.position.y = 1.14;
+    crateGroup.add(this.supplyBeaconCyl);
+
+    // Warm amber fill light so crate stands out in night_raid & forest fog
+    this.supplyCrateLight = new THREE.PointLight(0xf59e0b, 1.5, 6.5, 1.8);
+    this.supplyCrateLight.position.set(0, 1.05, 0);
+    crateGroup.add(this.supplyCrateLight);
+
+    root.add(crateGroup);
+    this.scene.add(root);
+  }
+
   private clearProps(): void {
     if (this.propGroup) {
       this.scene.remove(this.propGroup);
@@ -944,6 +1341,11 @@ export class RpModeManager {
     }
     this.trackedMaterials = [];
 
+    for (const tex of this.trackedTextures) {
+      tex.dispose();
+    }
+    this.trackedTextures = [];
+
     this.lootBags = [];
     this.extractionRingMesh = null;
     this.extractionInnerRingMesh = null;
@@ -953,5 +1355,8 @@ export class RpModeManager {
     this.strobeBlueLight = null;
     this.strobeRedLensMat = null;
     this.strobeBlueLensMat = null;
+    this.supplyBeaconRing = null;
+    this.supplyBeaconCyl = null;
+    this.supplyCrateLight = null;
   }
 }

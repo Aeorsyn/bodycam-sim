@@ -20,8 +20,23 @@ export interface CritterRunAnchor {
 
 export interface FoliageClusterAnchor {
   position: [number, number, number];
-  kind: 'palm' | 'shrub' | 'fern' | 'weed' | 'ivy';
+  kind:
+    | 'palm'
+    | 'shrub'
+    | 'fern'
+    | 'weed'
+    | 'ivy'
+    | 'bramble'
+    | 'tallgrass'
+    | 'mushroom'
+    | 'hanging_moss';
   scale?: number;
+}
+
+export interface EmberZoneConfig {
+  position: [number, number, number];
+  radius: number;
+  count?: number;
 }
 
 export interface AtmosphericLifeConfig {
@@ -29,6 +44,8 @@ export interface AtmosphericLifeConfig {
   dustCount?: number; // floating interior/exterior dust motes
   pollenCount?: number; // outdoor drifting pollen/ash flecks
   mistZones?: { position: [number, number, number]; radius: number; count?: number; color?: number }[];
+  emberZones?: EmberZoneConfig[]; // rising hellfire ember sparks
+  fireflyCount?: number; // nocturnal pulsing forest fireflies / spores
   lampSwarms?: LampSwarmAnchor[];
   birdPerches?: BirdPerchAnchor[];
   critterRuns?: CritterRunAnchor[];
@@ -216,6 +233,239 @@ function createLeafCardGeometry(length: number, width: number): THREE.BufferGeom
   ];
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Arched thorny bramble cane geometry (origin at root base, arching upward
+ * along +Y/+Z with alternating sharp thorns jutting off the stem).
+ */
+function createBrambleCaneGeometry(length: number, archHeight: number): THREE.BufferGeometry {
+  const segments = 7;
+  const sides = 4;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const z = t * length;
+    const y = Math.sin(t * Math.PI * 0.88) * archHeight - t * t * (archHeight * 0.35);
+    const xWobble = Math.sin(t * Math.PI * 2.2) * 0.045;
+    const radius = 0.017 * (1 - t * 0.62);
+
+    // Approximate tangent for cross-section orientation
+    const tNext = Math.min(1, t + 0.02);
+    const dz = tNext * length - z;
+    const dy =
+      Math.sin(tNext * Math.PI * 0.88) * archHeight -
+      tNext * tNext * (archHeight * 0.35) -
+      y;
+    const tLen = Math.max(1e-4, Math.hypot(dy, dz));
+    const ny = dz / tLen;
+    const nz = -dy / tLen;
+
+    for (let s = 0; s < sides; s++) {
+      const a = (s / sides) * Math.PI * 2;
+      const ca = Math.cos(a) * radius;
+      const sa = Math.sin(a) * radius;
+      positions.push(xWobble + ca, y + sa * ny, z + sa * nz);
+    }
+
+    if (i < segments) {
+      const row = i * sides;
+      const next = (i + 1) * sides;
+      for (let s = 0; s < sides; s++) {
+        const sn = (s + 1) % sides;
+        indices.push(row + s, next + s, row + sn);
+        indices.push(row + sn, next + s, next + sn);
+      }
+    }
+
+    // Add sharp protruding thorns along mid-cane segments
+    if (i >= 1 && i <= segments - 1) {
+      const baseIdx = positions.length / 3;
+      const sideSign = i % 2 === 0 ? 1 : -1;
+      const thornLen = 0.048 * (1 - t * 0.3);
+      positions.push(
+        xWobble + sideSign * radius * 0.8,
+        y + 0.008,
+        z - 0.014,
+        xWobble + sideSign * radius * 0.8,
+        y - 0.008,
+        z + 0.014,
+        xWobble + sideSign * (radius + thornLen),
+        y + 0.018,
+        z - 0.006
+      );
+      indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
+      indices.push(baseIdx, baseIdx + 2, baseIdx + 1);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Compound dense tuft of 6 arched wild sedge / tall forest grass blades merged
+ * into a single BufferGeometry to keep draw calls low.
+ */
+function createTallGrassTuftGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const segments = 5;
+
+  const bladeSpecs: ReadonlyArray<{
+    angle: number;
+    offsetR: number;
+    height: number;
+    width: number;
+    bend: number;
+    droop: number;
+  }> = [
+    { angle: 0.0, offsetR: 0.02, height: 0.96, width: 0.052, bend: 0.34, droop: 0.12 },
+    { angle: 1.05, offsetR: 0.05, height: 0.84, width: 0.046, bend: 0.28, droop: 0.09 },
+    { angle: 2.18, offsetR: 0.04, height: 1.08, width: 0.055, bend: 0.42, droop: 0.16 },
+    { angle: 3.14, offsetR: 0.06, height: 0.78, width: 0.044, bend: 0.25, droop: 0.08 },
+    { angle: 4.25, offsetR: 0.03, height: 0.92, width: 0.048, bend: 0.36, droop: 0.14 },
+    { angle: 5.32, offsetR: 0.05, height: 0.88, width: 0.045, bend: 0.31, droop: 0.1 },
+  ];
+
+  for (const spec of bladeSpecs) {
+    const baseVertex = positions.length / 3;
+    const cosA = Math.cos(spec.angle);
+    const sinA = Math.sin(spec.angle);
+    const ox = cosA * spec.offsetR;
+    const oz = sinA * spec.offsetR;
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const y = t * spec.height - t * t * t * spec.droop;
+      const radial = t * t * spec.bend;
+      const halfW = spec.width * 0.5 * (1 - t * 0.92);
+
+      // Local forward along (cosA, sinA), lateral along (-sinA, cosA)
+      const cx = ox + cosA * radial;
+      const cz = oz + sinA * radial;
+      const lx = -sinA * halfW;
+      const lz = cosA * halfW;
+
+      positions.push(cx - lx, y, cz - lz);
+      positions.push(cx + lx, y, cz + lz);
+
+      if (i < segments) {
+        const r = baseVertex + i * 2;
+        const n = baseVertex + (i + 1) * 2;
+        indices.push(r, n, r + 1);
+        indices.push(r + 1, n, n + 1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Organic domed forest mushroom / toadstool cap geometry (origin at stem-cap
+ * underside junction, dome rising along +Y with slight flared rim).
+ */
+function createMushroomCapGeometry(radius: number, height: number): THREE.BufferGeometry {
+  const radialSegs = 9;
+  const ringProfile: ReadonlyArray<[number, number]> = [
+    [0.0, height],
+    [0.34, height * 0.94],
+    [0.68, height * 0.7],
+    [0.95, height * 0.28],
+    [1.0, 0.0],
+    [0.86, -height * 0.08],
+    [0.24, 0.0],
+  ];
+
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  // Top center apex vertex
+  positions.push(0, ringProfile[0][1], 0);
+
+  for (let r = 1; r < ringProfile.length; r++) {
+    const [rFrac, y] = ringProfile[r];
+    for (let s = 0; s < radialSegs; s++) {
+      const a = (s / radialSegs) * Math.PI * 2;
+      // Subtle organic rim undulation
+      const wobble = r >= 3 && r <= 5 ? 1 + Math.sin(a * 3) * 0.06 : 1;
+      const rad = radius * rFrac * wobble;
+      positions.push(Math.cos(a) * rad, y, Math.sin(a) * rad);
+    }
+  }
+
+  // Cap apex fan
+  for (let s = 0; s < radialSegs; s++) {
+    const sn = (s + 1) % radialSegs;
+    indices.push(0, 1 + sn, 1 + s);
+  }
+
+  // Ring strips
+  for (let r = 1; r < ringProfile.length - 1; r++) {
+    const row = 1 + (r - 1) * radialSegs;
+    const next = 1 + r * radialSegs;
+    for (let s = 0; s < radialSegs; s++) {
+      const sn = (s + 1) % radialSegs;
+      indices.push(row + s, row + sn, next + s);
+      indices.push(row + sn, next + sn, next + s);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Drooping mossy lichen / Spanish moss curtain geometry (origin at top
+ * attachment point y=0, hanging downward along -Y with scalloped taper).
+ */
+function createHangingMossGeometry(length: number, maxWidth: number): THREE.BufferGeometry {
+  const segments = 7;
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const y = -t * length;
+    // Irregular scalloped lichen taper: fuller near top, frayed wisps at tip
+    const scallop = 0.78 + 0.22 * Math.sin(t * Math.PI * 4.5);
+    const taper = Math.pow(1 - t, 0.72) * (0.35 + 0.65 * Math.sin(Math.min(1, t * 2.4) * Math.PI * 0.5));
+    const halfW = maxWidth * 0.5 * taper * scallop;
+    const zWave = Math.sin(t * Math.PI * 2.1) * 0.04;
+    const fold = halfW * 0.25;
+
+    positions.push(-halfW, y, zWave - fold);
+    positions.push(0, y, zWave + fold);
+    positions.push(halfW, y, zWave - fold);
+
+    if (i < segments) {
+      const row = i * 3;
+      const next = (i + 1) * 3;
+      indices.push(row, next, row + 1);
+      indices.push(row + 1, next, next + 1);
+      indices.push(row + 1, next + 1, row + 2);
+      indices.push(row + 2, next + 1, next + 2);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -881,6 +1131,12 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     const trunkSegGeo = trackGeo(new THREE.CylinderGeometry(0.16, 0.2, 0.78, 7));
     const stemGeo = trackGeo(new THREE.CylinderGeometry(0.018, 0.028, 0.34, 5));
     const vineStemGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.01, 1.15, 4));
+    const brambleCaneGeo = trackGeo(createBrambleCaneGeometry(1.18, 0.56));
+    const brambleLeafGeo = trackGeo(createLeafCardGeometry(0.28, 0.17));
+    const tallgrassTuftGeo = trackGeo(createTallGrassTuftGeometry());
+    const mushroomCapGeo = trackGeo(createMushroomCapGeometry(0.095, 0.068));
+    const mushroomStemGeo = trackGeo(new THREE.CylinderGeometry(0.016, 0.026, 0.13, 6));
+    const hangingMossGeo = trackGeo(createHangingMossGeometry(1.18, 0.28));
 
     // Shared organic foliage materials
     const palmBarkMat = trackMat(
@@ -944,6 +1200,60 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     );
     const woodyStemMat = trackMat(
       new THREE.MeshStandardMaterial({ color: 0x443629, roughness: 0.92 })
+    );
+    const brambleStemMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3b2a22,
+        roughness: 0.94,
+        side: THREE.DoubleSide,
+      })
+    );
+    const brambleLeafMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x253820,
+        roughness: 0.84,
+        side: THREE.DoubleSide,
+      })
+    );
+    const tallgrassMatA = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x375126,
+        roughness: 0.82,
+        side: THREE.DoubleSide,
+      })
+    );
+    const tallgrassMatB = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x56622d,
+        roughness: 0.86,
+        side: THREE.DoubleSide,
+      })
+    );
+    const mushroomCapMatA = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x6e432a, roughness: 0.68 })
+    );
+    const mushroomCapMatB = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xb49f7a, roughness: 0.75 })
+    );
+    const mushroomCapMatC = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x7b3124, roughness: 0.65 })
+    );
+    const mushroomStemMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xc8bea6, roughness: 0.86 })
+    );
+    const hangingMossMatA = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x5d6c4b,
+        roughness: 0.94,
+        side: THREE.DoubleSide,
+      })
+    );
+    const hangingMossMatB = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x445637,
+        roughness: 0.96,
+        side: THREE.DoubleSide,
+      })
     );
 
     for (const item of config.foliage) {
@@ -1167,8 +1477,342 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
             freq: 1.7 + rng() * 0.4,
           });
         }
+      } else if (item.kind === 'bramble') {
+        const thicket = new THREE.Group();
+        root.add(thicket);
+
+        // Tangled arching thorny canes crossing in guerrilla undergrowth
+        const caneCount = 6;
+        for (let c = 0; c < caneCount; c++) {
+          const cane = new THREE.Mesh(brambleCaneGeo, brambleStemMat);
+          const a = (c / caneCount) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+          cane.position.set(Math.cos(a) * rng() * 0.14, 0, Math.sin(a) * rng() * 0.14);
+          cane.rotation.order = 'YXZ';
+          cane.rotation.y = a;
+          cane.rotation.x = -0.1 + rng() * 0.25;
+          cane.rotation.z = (rng() - 0.5) * 0.35;
+          const cs = 0.78 + rng() * 0.44;
+          cane.scale.set(cs, 0.75 + rng() * 0.5, cs);
+          cane.castShadow = true;
+          cane.receiveShadow = true;
+          thicket.add(cane);
+        }
+
+        // Dark forest undergrowth leaves tucked into the thorny canes
+        const leafCount = 9;
+        for (let l = 0; l < leafCount; l++) {
+          const a = (l / leafCount) * Math.PI * 2 + rng() * 0.5;
+          const r = 0.12 + rng() * 0.42;
+          const leaf = new THREE.Mesh(brambleLeafGeo, l % 3 === 0 ? shrubMatA : brambleLeafMat);
+          leaf.position.set(Math.cos(a) * r, 0.16 + rng() * 0.34, Math.sin(a) * r);
+          leaf.rotation.order = 'YXZ';
+          leaf.rotation.y = a + (rng() - 0.5) * 0.8;
+          leaf.rotation.x = -0.2 + rng() * 0.55;
+          leaf.rotation.z = (rng() - 0.5) * 0.4;
+          leaf.scale.setScalar(0.75 + rng() * 0.45);
+          thicket.add(leaf);
+        }
+
+        swayEntries.push({
+          node: thicket,
+          baseRotX: 0,
+          baseRotZ: 0,
+          worldX: fx,
+          worldZ: fz,
+          phase: rng() * Math.PI * 2,
+          ampX: 0.032,
+          ampZ: 0.038,
+          freq: 1.2 + rng() * 0.32,
+        });
+      } else if (item.kind === 'tallgrass') {
+        const clump = new THREE.Group();
+        root.add(clump);
+
+        // 3 overlapping compound 6-blade tufts = 18 wild sedge blades in just 3 meshes
+        const tuftCount = 3;
+        for (let t = 0; t < tuftCount; t++) {
+          const tuft = new THREE.Mesh(
+            tallgrassTuftGeo,
+            t === 1 ? tallgrassMatB : tallgrassMatA
+          );
+          const a = (t / tuftCount) * Math.PI * 2 + (rng() - 0.5) * 0.5;
+          const r = t === 0 ? 0.0 : 0.08 + rng() * 0.12;
+          tuft.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+          tuft.rotation.y = a + rng() * 0.7;
+          tuft.scale.set(
+            0.82 + rng() * 0.38,
+            0.78 + rng() * 0.48,
+            0.82 + rng() * 0.38
+          );
+          clump.add(tuft);
+        }
+
+        swayEntries.push({
+          node: clump,
+          baseRotX: 0,
+          baseRotZ: 0,
+          worldX: fx,
+          worldZ: fz,
+          phase: rng() * Math.PI * 2,
+          ampX: 0.13,
+          ampZ: 0.15,
+          freq: 1.85 + rng() * 0.55,
+        });
+      } else if (item.kind === 'mushroom') {
+        const patch = new THREE.Group();
+        root.add(patch);
+
+        // Pick one coherent species palette per cluster (brown, cream, or woodland rust)
+        const paletteRoll = rng();
+        const capMat =
+          paletteRoll < 0.45
+            ? mushroomCapMatA
+            : paletteRoll < 0.8
+              ? mushroomCapMatB
+              : mushroomCapMatC;
+
+        const fungiCount = 4 + Math.floor(rng() * 3); // 4..6 mushrooms
+        for (let m = 0; m < fungiCount; m++) {
+          const shroom = new THREE.Group();
+          const a = (m / fungiCount) * Math.PI * 2 + rng() * 0.6;
+          const dist = m === 0 ? 0 : 0.065 + rng() * 0.16;
+          const s = m === 0 ? 1.05 + rng() * 0.3 : 0.55 + rng() * 0.55;
+          const stemH = 0.13 * (0.75 + rng() * 0.6);
+
+          shroom.position.set(Math.cos(a) * dist, 0, Math.sin(a) * dist);
+          shroom.rotation.z = (rng() - 0.5) * 0.28;
+          shroom.rotation.x = (rng() - 0.5) * 0.28;
+          shroom.rotation.y = rng() * Math.PI * 2;
+
+          const stem = new THREE.Mesh(mushroomStemGeo, mushroomStemMat);
+          stem.scale.set(s * 0.9, stemH / 0.13, s * 0.9);
+          stem.position.y = stemH * 0.5;
+          shroom.add(stem);
+
+          const cap = new THREE.Mesh(mushroomCapGeo, capMat);
+          cap.position.y = stemH * 0.92;
+          cap.scale.set(s * (0.9 + rng() * 0.25), s * (0.75 + rng() * 0.35), s * (0.9 + rng() * 0.25));
+          cap.castShadow = true;
+          cap.receiveShadow = true;
+          shroom.add(cap);
+
+          patch.add(shroom);
+        }
+      } else if (item.kind === 'hanging_moss') {
+        const drapeGroup = new THREE.Group();
+        root.add(drapeGroup);
+
+        const strandCount = 3 + (rng() < 0.5 ? 1 : 0);
+        for (let st = 0; st < strandCount; st++) {
+          const strand = new THREE.Group();
+          strand.position.set(
+            (st - (strandCount - 1) * 0.5) * 0.22 + (rng() - 0.5) * 0.08,
+            0,
+            (rng() - 0.5) * 0.14
+          );
+
+          const curtain = new THREE.Mesh(
+            hangingMossGeo,
+            st % 2 === 0 ? hangingMossMatA : hangingMossMatB
+          );
+          curtain.rotation.y = rng() * Math.PI;
+          curtain.scale.set(
+            0.75 + rng() * 0.55,
+            0.68 + rng() * 0.65,
+            0.8 + rng() * 0.4
+          );
+          strand.add(curtain);
+          drapeGroup.add(strand);
+
+          swayEntries.push({
+            node: strand,
+            baseRotX: 0,
+            baseRotZ: 0,
+            worldX: fx,
+            worldZ: fz,
+            phase: rng() * Math.PI * 2,
+            ampX: 0.075,
+            ampZ: 0.095,
+            freq: 1.15 + rng() * 0.35,
+          });
+        }
       }
     }
+  }
+
+  // ==========================================================================
+  // 8. Rising Hellfire Ember Sparks (single Points draw call across all zones)
+  // ==========================================================================
+  let emberTotal = 0;
+  if (config.emberZones && config.emberZones.length > 0) {
+    for (const z of config.emberZones) {
+      emberTotal += Math.max(1, Math.floor(z.count ?? 28));
+    }
+  }
+
+  let emberPositions: Float32Array | null = null;
+  let emberColors: Float32Array | null = null;
+  let emberPosAttr: THREE.BufferAttribute | null = null;
+  let emberColAttr: THREE.BufferAttribute | null = null;
+  let emberZoneCx: Float32Array | null = null;
+  let emberZoneCy: Float32Array | null = null;
+  let emberZoneCz: Float32Array | null = null;
+  let emberZoneRadius: Float32Array | null = null;
+  let emberAge: Float32Array | null = null;
+  let emberLife: Float32Array | null = null;
+  let emberRiseSpeed: Float32Array | null = null;
+  let emberSwirlPhase: Float32Array | null = null;
+  let emberSwirlFreq: Float32Array | null = null;
+  let emberBaseHue: Float32Array | null = null;
+  let emberMat: THREE.PointsMaterial | null = null;
+
+  if (emberTotal > 0 && config.emberZones) {
+    emberPositions = new Float32Array(emberTotal * 3);
+    emberColors = new Float32Array(emberTotal * 3);
+    emberZoneCx = new Float32Array(emberTotal);
+    emberZoneCy = new Float32Array(emberTotal);
+    emberZoneCz = new Float32Array(emberTotal);
+    emberZoneRadius = new Float32Array(emberTotal);
+    emberAge = new Float32Array(emberTotal);
+    emberLife = new Float32Array(emberTotal);
+    emberRiseSpeed = new Float32Array(emberTotal);
+    emberSwirlPhase = new Float32Array(emberTotal);
+    emberSwirlFreq = new Float32Array(emberTotal);
+    emberBaseHue = new Float32Array(emberTotal);
+
+    let idx = 0;
+    for (const zone of config.emberZones) {
+      const count = Math.max(1, Math.floor(zone.count ?? 28));
+      const radius = Math.max(0.25, zone.radius);
+      for (let i = 0; i < count; i++) {
+        const i3 = idx * 3;
+        const life = 2.4 + rng() * 3.2;
+        const age = rng() * life;
+        const riseSpeed = 0.65 + rng() * 1.15;
+        const a = rng() * Math.PI * 2;
+        const r = Math.sqrt(rng()) * radius;
+
+        emberZoneCx[idx] = zone.position[0];
+        emberZoneCy[idx] = zone.position[1];
+        emberZoneCz[idx] = zone.position[2];
+        emberZoneRadius[idx] = radius;
+        emberAge[idx] = age;
+        emberLife[idx] = life;
+        emberRiseSpeed[idx] = riseSpeed;
+        emberSwirlPhase[idx] = rng() * Math.PI * 2;
+        emberSwirlFreq[idx] = 1.6 + rng() * 2.6;
+        emberBaseHue[idx] = rng();
+
+        emberPositions[i3] = zone.position[0] + Math.cos(a) * r;
+        emberPositions[i3 + 1] = zone.position[1] + age * riseSpeed;
+        emberPositions[i3 + 2] = zone.position[2] + Math.sin(a) * r;
+
+        emberColors[i3] = 1.0;
+        emberColors[i3 + 1] = 0.38;
+        emberColors[i3 + 2] = 0.08;
+        idx++;
+      }
+    }
+
+    const emberGeo = trackGeo(new THREE.BufferGeometry());
+    emberPosAttr = new THREE.BufferAttribute(emberPositions, 3);
+    emberColAttr = new THREE.BufferAttribute(emberColors, 3);
+    emberGeo.setAttribute('position', emberPosAttr);
+    emberGeo.setAttribute('color', emberColAttr);
+
+    emberMat = trackMat(
+      new THREE.PointsMaterial({
+        size: 0.115,
+        map: bokehTex,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        sizeAttenuation: true,
+      })
+    );
+
+    const emberPoints = new THREE.Points(emberGeo, emberMat);
+    emberPoints.frustumCulled = false;
+    group.add(emberPoints);
+  }
+
+  // ==========================================================================
+  // 9. Nocturnal Forest Fireflies / Pulsing Spores
+  // ==========================================================================
+  const fireflyCount = Math.max(0, Math.floor(config.fireflyCount ?? 0));
+  let fireflyPositions: Float32Array | null = null;
+  let fireflyColors: Float32Array | null = null;
+  let fireflyPosAttr: THREE.BufferAttribute | null = null;
+  let fireflyColAttr: THREE.BufferAttribute | null = null;
+  let fireflyBaseR: Float32Array | null = null;
+  let fireflyBaseG: Float32Array | null = null;
+  let fireflyBaseB: Float32Array | null = null;
+  let fireflyPhase: Float32Array | null = null;
+  let fireflySpeed: Float32Array | null = null;
+  let fireflyPulseFreq: Float32Array | null = null;
+  let fireflyMat: THREE.PointsMaterial | null = null;
+  let fireflyPoints: THREE.Points | null = null;
+  const fireflyMaxY = Math.min(bounds.maxY - 0.4, bounds.minY + 5.6);
+  const fireflySpanY = Math.max(0.8, fireflyMaxY - (bounds.minY + 0.45));
+
+  if (fireflyCount > 0) {
+    fireflyPositions = new Float32Array(fireflyCount * 3);
+    fireflyColors = new Float32Array(fireflyCount * 3);
+    fireflyBaseR = new Float32Array(fireflyCount);
+    fireflyBaseG = new Float32Array(fireflyCount);
+    fireflyBaseB = new Float32Array(fireflyCount);
+    fireflyPhase = new Float32Array(fireflyCount);
+    fireflySpeed = new Float32Array(fireflyCount);
+    fireflyPulseFreq = new Float32Array(fireflyCount);
+
+    for (let i = 0; i < fireflyCount; i++) {
+      const i3 = i * 3;
+      fireflyPositions[i3] = bounds.minX + rng() * spanX;
+      fireflyPositions[i3 + 1] = bounds.minY + 0.45 + rng() * fireflySpanY;
+      fireflyPositions[i3 + 2] = bounds.minZ + rng() * spanZ;
+
+      fireflyPhase[i] = rng() * Math.PI * 2;
+      fireflySpeed[i] = 0.35 + rng() * 0.65;
+      fireflyPulseFreq[i] = 1.1 + rng() * 1.9;
+
+      // Pale bioluminescent green-yellow and warm amber firefly hues
+      const isAmber = rng() < 0.35;
+      const r = isAmber ? 0.98 : 0.68 + rng() * 0.16;
+      const g = isAmber ? 0.8 + rng() * 0.14 : 0.96;
+      const b = isAmber ? 0.32 : 0.38 + rng() * 0.14;
+      fireflyBaseR[i] = r;
+      fireflyBaseG[i] = g;
+      fireflyBaseB[i] = b;
+
+      fireflyColors[i3] = r * 0.5;
+      fireflyColors[i3 + 1] = g * 0.5;
+      fireflyColors[i3 + 2] = b * 0.5;
+    }
+
+    const fireflyGeo = trackGeo(new THREE.BufferGeometry());
+    fireflyPosAttr = new THREE.BufferAttribute(fireflyPositions, 3);
+    fireflyColAttr = new THREE.BufferAttribute(fireflyColors, 3);
+    fireflyGeo.setAttribute('position', fireflyPosAttr);
+    fireflyGeo.setAttribute('color', fireflyColAttr);
+
+    fireflyMat = trackMat(
+      new THREE.PointsMaterial({
+        size: 0.09,
+        map: bokehTex,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        sizeAttenuation: true,
+      })
+    );
+
+    fireflyPoints = new THREE.Points(fireflyGeo, fireflyMat);
+    fireflyPoints.frustumCulled = false;
+    group.add(fireflyPoints);
   }
 
   // ==========================================================================
@@ -1186,6 +1830,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         mm.opacity = 0.92;
         mm.emissiveIntensity = 0.48;
       }
+      if (emberMat) emberMat.opacity = 0.98;
+      if (fireflyMat && fireflyPoints) {
+        fireflyPoints.visible = true;
+        fireflyMat.opacity = 0.92;
+      }
     } else if (preset === 'harsh_sun') {
       if (dustMat) dustMat.opacity = 0.44;
       if (pollenMat) pollenMat.opacity = 0.42;
@@ -1194,6 +1843,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       for (const mm of mothMaterials) {
         mm.opacity = 0.42;
         mm.emissiveIntensity = 0.05;
+      }
+      if (emberMat) emberMat.opacity = 0.72;
+      if (fireflyMat && fireflyPoints) {
+        fireflyPoints.visible = false;
+        fireflyMat.opacity = 0.0;
       }
     } else {
       // overcast_cqb
@@ -1204,6 +1858,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       for (const mm of mothMaterials) {
         mm.opacity = 0.76;
         mm.emissiveIntensity = 0.22;
+      }
+      if (emberMat) emberMat.opacity = 0.9;
+      if (fireflyMat && fireflyPoints) {
+        fireflyPoints.visible = true;
+        fireflyMat.opacity = 0.28;
       }
     }
   }
@@ -1567,6 +2226,133 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
 
       s.node.rotation.x = s.baseRotX + gust * s.ampX;
       s.node.rotation.z = s.baseRotZ + cross * s.ampZ;
+    }
+
+    // 8. Rising hellfire ember sparks with turbulent swirl & flickering brightness
+    if (
+      emberPositions &&
+      emberColors &&
+      emberPosAttr &&
+      emberColAttr &&
+      emberZoneCx &&
+      emberZoneCy &&
+      emberZoneCz &&
+      emberZoneRadius &&
+      emberAge &&
+      emberLife &&
+      emberRiseSpeed &&
+      emberSwirlPhase &&
+      emberSwirlFreq &&
+      emberBaseHue
+    ) {
+      for (let i = 0; i < emberTotal; i++) {
+        const i3 = i * 3;
+        let age = emberAge[i] + safeDt;
+        const life = emberLife[i];
+
+        if (age >= life) {
+          age -= life;
+          const a = rng() * Math.PI * 2;
+          const r = Math.sqrt(rng()) * emberZoneRadius[i];
+          emberPositions[i3] = emberZoneCx[i] + Math.cos(a) * r;
+          emberPositions[i3 + 1] = emberZoneCy[i] + rng() * 0.25;
+          emberPositions[i3 + 2] = emberZoneCz[i] + Math.sin(a) * r;
+        } else {
+          const p = emberSwirlPhase[i];
+          const f = emberSwirlFreq[i];
+          const lifeFrac = age / life;
+          // Upward buoyancy + turbulent vortex drift
+          const swirlX =
+            (Math.sin(elapsed * f + p) * 0.42 +
+              Math.cos(elapsed * (f * 1.9) + p * 1.7) * 0.24) *
+            (0.6 + lifeFrac * 0.8);
+          const swirlZ =
+            (Math.cos(elapsed * (f * 0.92) + p * 1.3) * 0.42 +
+              Math.sin(elapsed * (f * 2.1) + p * 0.8) * 0.24) *
+            (0.6 + lifeFrac * 0.8);
+
+          emberPositions[i3] += swirlX * safeDt;
+          emberPositions[i3 + 1] += emberRiseSpeed[i] * (1.0 - lifeFrac * 0.25) * safeDt;
+          emberPositions[i3 + 2] += swirlZ * safeDt;
+        }
+
+        emberAge[i] = age;
+
+        // Smooth fade-in, hot turbulent flicker, fade-out as ember cools
+        const lifeFrac = age / life;
+        const fadeIn = Math.min(1, lifeFrac * 6.0);
+        const fadeOut = 1.0 - lifeFrac * lifeFrac;
+        const flicker =
+          0.62 +
+          0.38 *
+            Math.sin(elapsed * (9.5 + emberSwirlFreq[i] * 3.2) + emberSwirlPhase[i] * 2.3);
+        const intensity = fadeIn * fadeOut * flicker;
+        const hue = emberBaseHue[i];
+
+        // Hot gold-orange core shifting toward deep crimson-orange as it cools
+        emberColors[i3] = intensity * (0.95 + hue * 0.05);
+        emberColors[i3 + 1] = intensity * ((0.28 + hue * 0.44) * (1.0 - lifeFrac * 0.55));
+        emberColors[i3 + 2] = intensity * (0.04 + hue * 0.08) * (1.0 - lifeFrac * 0.7);
+      }
+      emberPosAttr.needsUpdate = true;
+      emberColAttr.needsUpdate = true;
+    }
+
+    // 9. Nocturnal forest fireflies / pulsing bioluminescent spores
+    if (
+      fireflyPoints &&
+      fireflyPoints.visible &&
+      fireflyPositions &&
+      fireflyColors &&
+      fireflyPosAttr &&
+      fireflyColAttr &&
+      fireflyBaseR &&
+      fireflyBaseG &&
+      fireflyBaseB &&
+      fireflyPhase &&
+      fireflySpeed &&
+      fireflyPulseFreq
+    ) {
+      const minY = bounds.minY + 0.35;
+      for (let i = 0; i < fireflyCount; i++) {
+        const i3 = i * 3;
+        const p = fireflyPhase[i];
+        const sp = fireflySpeed[i];
+
+        let x =
+          fireflyPositions[i3] +
+          (Math.sin(elapsed * 0.55 * sp + p) * 0.24 +
+            Math.cos(elapsed * 0.27 + p * 1.9) * 0.12) *
+            safeDt;
+        let y =
+          fireflyPositions[i3 + 1] +
+          Math.sin(elapsed * 0.78 * sp + p * 1.4) * 0.14 * safeDt;
+        let z =
+          fireflyPositions[i3 + 2] +
+          (Math.cos(elapsed * 0.51 * sp + p * 0.8) * 0.24 +
+            Math.sin(elapsed * 0.31 + p * 2.1) * 0.12) *
+            safeDt;
+
+        if (x < bounds.minX) x += spanX;
+        else if (x > bounds.maxX) x -= spanX;
+        if (y < minY) y = minY + 0.05;
+        else if (y > fireflyMaxY) y = fireflyMaxY - 0.05;
+        if (z < bounds.minZ) z += spanZ;
+        else if (z > bounds.maxZ) z -= spanZ;
+
+        fireflyPositions[i3] = x;
+        fireflyPositions[i3 + 1] = y;
+        fireflyPositions[i3 + 2] = z;
+
+        // Organic bioluminescent pulse (sharp glow peaks with dim rest intervals)
+        const wave = 0.5 + 0.5 * Math.sin(elapsed * fireflyPulseFreq[i] + p);
+        const pulse = 0.12 + 0.88 * wave * wave * wave;
+        fireflyColors[i3] = fireflyBaseR[i] * pulse;
+        fireflyColors[i3 + 1] = fireflyBaseG[i] * pulse;
+        fireflyColors[i3 + 2] = fireflyBaseB[i] * pulse;
+      }
+      fireflyPosAttr.needsUpdate = true;
+      fireflyColAttr.needsUpdate = true;
     }
   }
 

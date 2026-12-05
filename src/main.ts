@@ -201,12 +201,14 @@ function bootstrap(): void {
     },
     () => {
       level.resetTargets();
-      enemies.reset();
-      osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
       if (rpMode) {
         rpMode.reset();
-        osd.updateRpState(rpMode.getHudState());
+        const rpState = rpMode.getHudState();
+        enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState.zombieWave ?? 1);
+        osd.updateRpState(rpState);
       }
+      enemies.reset();
+      osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     }
   );
   osd.setActiveMap(activeMapId);
@@ -214,7 +216,7 @@ function bootstrap(): void {
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
 
-  // Tactical Roleplay Mode Engine (Tactical Clear, Cops & Robbers, SWAT vs SWAT, Soldier vs Soldier)
+  // Tactical Roleplay Mode Engine (Tactical Clear, Cops & Robbers, SWAT vs SWAT, Soldier vs Soldier, Zombie Horde)
   rpMode = new RpModeManager(scene, {
     onRadioLine: (line) => {
       audio.playRadioChirp();
@@ -229,18 +231,48 @@ function bootstrap(): void {
     onAlarmTrigger: () => {
       audio.playAlarmPulse();
     },
+    onWaveStart: (wave) => {
+      audio.playWaveHorn();
+      enemies.setZombieMode(true, wave);
+      const waveBots = Math.min(14, 7 + wave * 2);
+      enemies.setMaxBots(waveBots);
+      osd.setMatchConfig(waveBots, lobbyFriendlyFire);
+    },
+    onResupply: () => {
+      weaponRig.resupplyAmmo();
+      ordnance.reset();
+      playerCombat.health = Math.min(100, playerCombat.health + 35);
+      osd.setPlayerHealth(playerCombat.health);
+      osd.updateOrdnance(ordnance.getHudState());
+      audio.playAmmoResupply();
+    },
+  });
+
+  enemies.setZombieAudioCallbacks?.({
+    onGroan: (d) => audio.playZombieGroan(d),
+    onAttack: () => {
+      audio.playZombieAttack();
+      concussAmount = Math.max(concussAmount, 0.32);
+    },
   });
 
   const applyRpSelection = (mode: RpModeId, faction: RpFaction): void => {
     activeRpMode = mode;
-    activeRpFaction = faction;
+    activeRpFaction = mode === 'zombie_horde' ? 'blue' : faction;
     rpMode!.configure(activeRpMode, activeRpFaction, activeMapId);
+    const rpState = rpMode!.getHudState();
     enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+    enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState.zombieWave ?? 1);
+    if (activeRpMode === 'zombie_horde') {
+      const waveBots = Math.min(14, 7 + (rpState.zombieWave ?? 1) * 2);
+      enemies.setMaxBots(waveBots);
+      osd.setMatchConfig(waveBots, lobbyFriendlyFire);
+    }
     if (!mp || mp.getStatus().role !== 'client') {
       enemies.reset();
     }
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
-    osd.updateRpState(rpMode!.getHudState());
+    osd.updateRpState(rpState);
   };
 
   osd.setRpCallbacks({
@@ -248,8 +280,10 @@ function bootstrap(): void {
     onFactionChange: (faction) => applyRpSelection(activeRpMode, faction),
   });
   rpMode.configure(activeRpMode, activeRpFaction, activeMapId);
+  const initialRpState = rpMode.getHudState();
   enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
-  osd.updateRpState(rpMode.getHudState());
+  enemies.setZombieMode(initialRpState.mode === 'zombie_horde', initialRpState.zombieWave ?? 1);
+  osd.updateRpState(initialRpState);
   osd.setAdsCallbacks({
     onToggleFocusAds: () => {
       if (playerCombat.dead) return;
@@ -459,6 +493,15 @@ function bootstrap(): void {
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
     ordnance.reset();
+    if (activeRpMode === 'zombie_horde' && rpMode) {
+      rpMode.reset();
+      const rpState = rpMode.getHudState();
+      enemies.setZombieMode(true, rpState.zombieWave ?? 1);
+      const waveBots = Math.min(14, 7 + (rpState.zombieWave ?? 1) * 2);
+      enemies.setMaxBots(waveBots);
+      osd.setMatchConfig(waveBots, lobbyFriendlyFire);
+      osd.updateRpState(rpState);
+    }
     if (!mp || mp.getStatus().role !== 'client') {
       enemies.reset();
     }
@@ -497,6 +540,13 @@ function bootstrap(): void {
     enemies.setLevel(level);
     enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
     rpMode?.configure(activeRpMode, activeRpFaction, mapId);
+    const rpState = rpMode?.getHudState();
+    enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState?.zombieWave ?? 1);
+    if (activeRpMode === 'zombie_horde') {
+      const waveBots = Math.min(14, 7 + (rpState?.zombieWave ?? 1) * 2);
+      enemies.setMaxBots(waveBots);
+      osd.setMatchConfig(waveBots, lobbyFriendlyFire);
+    }
     level.resetTargets();
 
     osd.showDeathScreen(false, respawnPlayer);
