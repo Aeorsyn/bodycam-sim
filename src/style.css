@@ -688,8 +688,19 @@ body,
 
 .bc-rp-mode-group {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
+}
+
+.bc-rp-mode-group .bc-preset-btn.bc-rp-zombie-btn {
+  grid-column: 1 / -1;
+  padding: 8px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  background: rgba(215, 48, 28, 0.22);
+  border-color: rgba(255, 118, 56, 0.68);
+  color: #ffd8bd;
 }
 
 .bc-rp-faction-group {
@@ -708,21 +719,17 @@ body,
   word-break: break-word;
 }
 
-.bc-rp-zombie-btn {
-  border-color: rgba(235, 92, 42, 0.42);
-  color: rgba(255, 208, 178, 0.92);
+.bc-rp-mode-group .bc-preset-btn.bc-rp-zombie-btn:hover {
+  background: rgba(226, 62, 34, 0.36);
+  border-color: rgba(255, 152, 76, 0.92);
+  color: #fff0e3;
 }
 
-.bc-rp-zombie-btn:hover {
-  background: rgba(220, 62, 34, 0.22);
-  border-color: rgba(255, 138, 62, 0.72);
-}
-
-.bc-rp-zombie-btn.bc-active {
-  background: linear-gradient(135deg, rgba(226, 56, 36, 0.94) 0%, rgba(242, 138, 36, 0.94) 100%);
+.bc-rp-mode-group .bc-preset-btn.bc-rp-zombie-btn.bc-active {
+  background: linear-gradient(135deg, rgba(226, 56, 36, 0.96) 0%, rgba(242, 138, 36, 0.96) 100%);
   border-color: #ffd08a;
   color: #160704;
-  box-shadow: 0 0 12px rgba(238, 86, 36, 0.42);
+  box-shadow: 0 0 14px rgba(238, 86, 36, 0.55);
 }
 
 .bc-faction-blue {
