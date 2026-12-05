@@ -8,7 +8,9 @@ export interface GamepadSnapshot {
   lookY: number;       // Right stick Y (-1 up, +1 down)
   // Continuous holds
   fireHeld: boolean;   // R2
-  aimHeld: boolean;    // L2
+  aimHeld: boolean;    // L2 stage 1 (light squeeze -> canted aim)
+  l2Analog: number;    // L2 raw analog pressure (0..1 clamped)
+  focusAdsHeld: boolean; // L2 stage 2 (full squeeze -> Focus ADS)
   sprintHeld: boolean; // L3
   leanLeft: boolean;   // L1
   leanRight: boolean;  // R1
@@ -34,6 +36,8 @@ const EMPTY_SNAPSHOT: GamepadSnapshot = {
   lookY: 0,
   fireHeld: false,
   aimHeld: false,
+  l2Analog: 0,
+  focusAdsHeld: false,
   sprintHeld: false,
   leanLeft: false,
   leanRight: false,
@@ -75,6 +79,8 @@ function isBtnDown(gp: Gamepad, idx: number, threshold = 0.35): boolean {
 export class GamepadInput {
   private prevButtons: boolean[] = [];
   private activePadIndex: number | null = null;
+  private l2AimActive = false;
+  private l2FocusAdsActive = false;
   private snapshot: GamepadSnapshot = { ...EMPTY_SNAPSHOT };
 
   public poll(): GamepadSnapshot {
@@ -113,6 +119,8 @@ export class GamepadInput {
 
     if (!gp) {
       this.prevButtons.length = 0;
+      this.l2AimActive = false;
+      this.l2FocusAdsActive = false;
       this.snapshot = { ...EMPTY_SNAPSHOT };
       return this.snapshot;
     }
@@ -136,6 +144,24 @@ export class GamepadInput {
       1.85
     );
 
+    // PS5 DualSense two-stage L2 analog trigger with hysteresis:
+    // Stage 1 (light squeeze): regular canted aim (engage >= 0.14, release < 0.10)
+    // Stage 2 (full squeeze):  Focus ADS down optic (engage >= 0.78, release < 0.65)
+    const rawL2 = gp.buttons[6]?.value ?? (gp.buttons[6]?.pressed ? 1 : 0);
+    const l2Analog = Math.min(1, Math.max(0, Number.isFinite(rawL2) ? rawL2 : 0));
+
+    if (this.l2AimActive) {
+      if (l2Analog < 0.10) this.l2AimActive = false;
+    } else if (l2Analog >= 0.14) {
+      this.l2AimActive = true;
+    }
+
+    if (this.l2FocusAdsActive) {
+      if (l2Analog < 0.65) this.l2FocusAdsActive = false;
+    } else if (l2Analog >= 0.78) {
+      this.l2FocusAdsActive = true;
+    }
+
     const snap: GamepadSnapshot = {
       connected: true,
       controllerName: gp.id,
@@ -144,7 +170,9 @@ export class GamepadInput {
       lookX,
       lookY,
       fireHeld: isBtnDown(gp, 7, 0.25),   // R2
-      aimHeld: isBtnDown(gp, 6, 0.25),    // L2
+      aimHeld: this.l2AimActive,          // L2 Stage 1
+      l2Analog,                           // L2 0..1 pressure
+      focusAdsHeld: this.l2FocusAdsActive, // L2 Stage 2
       sprintHeld: isBtnDown(gp, 10, 0.5), // L3
       leanLeft: isBtnDown(gp, 4, 0.5),    // L1
       leanRight: isBtnDown(gp, 5, 0.5),   // R1

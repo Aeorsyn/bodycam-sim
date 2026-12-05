@@ -136,7 +136,8 @@ export class WeaponRig {
   };
   private isAiming = false;
   private opticType: OpticType = 'iron';
-  private focusAdsActive = false;
+  private focusAdsToggled = false;
+  private analogFocusAds = false;
   private flashlightOn = true;
   private laserOn = true;
   private triggerDown = false;
@@ -367,12 +368,16 @@ export class WeaponRig {
   }
 
   public toggleFocusAds(): boolean {
-    this.focusAdsActive = !this.focusAdsActive;
-    return this.focusAdsActive;
+    this.focusAdsToggled = !this.focusAdsToggled;
+    return this.focusAdsToggled || this.analogFocusAds;
   }
 
   public setFocusAds(active: boolean): void {
-    this.focusAdsActive = active;
+    this.focusAdsToggled = active;
+  }
+
+  public setAnalogFocusAds(active: boolean): void {
+    this.analogFocusAds = active;
   }
 
   public cycleOptic(dir: 1 | -1 = 1): OpticType {
@@ -393,14 +398,15 @@ export class WeaponRig {
   }
 
   public isFocusAdsActive(): boolean {
-    return this.focusAdsActive;
+    return this.focusAdsToggled || this.analogFocusAds;
   }
 
   public getAdsRenderState(): AdsRenderState {
+    const effectiveFocusAds = this.focusAdsToggled || this.analogFocusAds;
     return {
       adsBlend: this.adsBlend,
       opticType: this.opticType,
-      focusAdsActive: this.focusAdsActive,
+      focusAdsActive: effectiveFocusAds,
     };
   }
 
@@ -442,7 +448,8 @@ export class WeaponRig {
     this.holsterProgress = 0;
     this.equipBlend = 1;
 
-    this.focusAdsActive = false;
+    this.focusAdsToggled = false;
+    this.analogFocusAds = false;
     this.adsBlend = 0;
 
     this.triggerDown = false;
@@ -532,6 +539,7 @@ export class WeaponRig {
   }
 
   public getState(): WeaponState {
+    const effectiveFocusAds = this.focusAdsToggled || this.analogFocusAds;
     return {
       weaponType: this.weaponType,
       ammo: this.ammoByWeapon[this.weaponType],
@@ -545,7 +553,7 @@ export class WeaponRig {
       fireMode: this.getActiveFireMode(),
       chambered: this.chamberedByWeapon[this.weaponType],
       opticType: this.opticType,
-      focusAdsActive: this.focusAdsActive,
+      focusAdsActive: effectiveFocusAds,
       adsBlend: this.adsBlend,
     };
   }
@@ -925,8 +933,9 @@ export class WeaponRig {
       this.wallProximity < 0.7;
     this.aimBlend += ((aimingActive ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-13 * dt));
 
+    const effectiveFocusAds = this.focusAdsToggled || this.analogFocusAds;
     const focusActive =
-      this.focusAdsActive &&
+      effectiveFocusAds &&
       !movement.isSprinting &&
       !this.isReloading &&
       !this.isHolstering &&

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { BulletHitEvent, ColliderBox, HitZone } from '../types/bodycam';
+import type {
+  BulletHitEvent,
+  ColliderBox,
+  EnemySpawnSpec,
+  HitZone,
+  LevelContext,
+} from '../types/bodycam';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -88,6 +94,9 @@ interface Enemy {
   materials: THREE.Material[];
   hitboxes: THREE.Mesh[];
   home: THREE.Vector3;
+  patrolRoute: THREE.Vector3[];
+  patrolIndex: number;
+  zone: string;
 
   // state
   alive: boolean;
@@ -748,7 +757,9 @@ export class EnemyManager {
   totalCount = 0;
 
   private scene: THREE.Scene;
+  private level: LevelContext | null = null;
   private root = new THREE.Group();
+  private enemyPool: Enemy[] = [];
   private enemies: Enemy[] = [];
   private geo = new GeoCache();
   private textures: TacticalTextures;
@@ -762,6 +773,10 @@ export class EnemyManager {
   private shoutGlobalCd = 0;
   private lastPlayerPos = PLAYER_SPAWN.clone();
   private colliders: ColliderBox[] = [];
+  private boundsMinX = -BOUNDS_X;
+  private boundsMaxX = BOUNDS_X;
+  private boundsMinZ = -BOUNDS_Z;
+  private boundsMaxZ = BOUNDS_Z;
   private flashMat = new THREE.MeshBasicMaterial({
     color: 0xffc070,
     transparent: true,
@@ -787,7 +802,7 @@ export class EnemyManager {
   private pGeo = new THREE.BufferGeometry();
   private pMat: THREE.PointsMaterial;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, level?: LevelContext) {
     this.scene = scene;
     this.scene.add(this.root);
     this.root.name = 'EnemyManager';
@@ -808,20 +823,107 @@ export class EnemyManager {
     this.points.frustumCulled = false;
     this.root.add(this.points);
 
-    for (let i = 0; i < ENEMY_COUNT; i++) {
-      const e = this.buildEnemy(i);
-      this.enemies.push(e);
-      this.root.add(e.root);
+    if (level) {
+      this.setLevel(level);
+    } else {
+      this.syncEnemyCount(ENEMY_COUNT);
+      // Provisional spawn (colliders unknown until first update).
+      this.placeAtProvisionalSpawns();
+      this.syncHitboxes();
     }
-    this.totalCount = this.enemies.length;
-    // Provisional spawn (colliders unknown until first update).
-    this.placeAtProvisionalSpawns();
-    this.syncHitboxes();
   }
 
   // -------------------------------------------------------------------------
   // Public API
   // -------------------------------------------------------------------------
+  setLevel(level: LevelContext): void {
+    this.level = level;
+    this.colliders = level.colliders;
+    this.relevantSrc = null;
+    this.relevantLen = -1;
+    this.updateBounds();
+    this.refreshRelevant(level.colliders);
+    this.lastPlayerPos.set(level.spawnPosition.x, 0, level.spawnPosition.z);
+
+    const customSpawns = this.getCustomSpawns();
+    const desiredCount = customSpawns ? customSpawns.length : ENEMY_COUNT;
+    this.syncEnemyCount(desiredCount);
+    this.reset();
+  }
+
+  private getCustomSpawns(): EnemySpawnSpec[] | null {
+    const spawns = this.level?.enemySpawns;
+    return spawns && spawns.length > 0 ? spawns : null;
+  }
+
+  private getPlayerSpawn(): THREE.Vector3 {
+    if (this.level?.spawnPosition) {
+      return this.level.spawnPosition;
+    }
+    return PLAYER_SPAWN;
+  }
+
+  private syncEnemyCount(desiredCount: number): void {
+    while (this.enemyPool.length < desiredCount) {
+      const e = this.buildEnemy(this.enemyPool.length);
+      this.enemyPool.push(e);
+    }
+    this.enemies = this.enemyPool.slice(0, desiredCount);
+    for (let i = 0; i < this.enemyPool.length; i++) {
+      const e = this.enemyPool[i];
+      if (i < desiredCount) {
+        if (e.root.parent !== this.root) this.root.add(e.root);
+      } else {
+        if (e.root.parent === this.root) this.root.remove(e.root);
+        e.alive = false;
+        e.root.visible = false;
+      }
+    }
+    this.totalCount = this.enemies.length;
+  }
+
+  private updateBounds(): void {
+    const customSpawns = this.getCustomSpawns();
+    if (!customSpawns) {
+      this.boundsMinX = -BOUNDS_X;
+      this.boundsMaxX = BOUNDS_X;
+      this.boundsMinZ = -BOUNDS_Z;
+      this.boundsMaxZ = BOUNDS_Z;
+      return;
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    const include = (x: number, z: number, pad = 0): void => {
+      if (x - pad < minX) minX = x - pad;
+      if (x + pad > maxX) maxX = x + pad;
+      if (z - pad < minZ) minZ = z - pad;
+      if (z + pad > maxZ) maxZ = z + pad;
+    };
+
+    const sp = this.getPlayerSpawn();
+    include(sp.x, sp.z, 4);
+    for (const s of customSpawns) {
+      include(s.position[0], s.position[2], 4);
+      for (const wp of s.patrol) {
+        include(wp[0], wp[2], 4);
+      }
+    }
+    for (const c of this.colliders) {
+      if (c.box.min.y < 1.4 && c.box.max.y > 0.25) {
+        include(c.box.min.x, c.box.min.z, 1);
+        include(c.box.max.x, c.box.max.z, 1);
+      }
+    }
+
+    this.boundsMinX = Number.isFinite(minX) ? minX : -BOUNDS_X;
+    this.boundsMaxX = Number.isFinite(maxX) ? maxX : BOUNDS_X;
+    this.boundsMinZ = Number.isFinite(minZ) ? minZ : -BOUNDS_Z;
+    this.boundsMaxZ = Number.isFinite(maxZ) ? maxZ : BOUNDS_Z;
+  }
+
   update(
     dt: number,
     elapsed: number,
@@ -901,15 +1003,22 @@ export class EnemyManager {
     for (const e of this.enemies) {
       this.restoreEnemy(e);
     }
+    for (let k = 0; k < EnemyManager.PCOUNT; k++) {
+      this.pLife[k] = 0;
+      this.pPos[k * 3 + 1] = -100;
+    }
+    this.pActive = 0;
+    this.pGeo.attributes.position.needsUpdate = true;
+
     this.spawnsReady = false;
-    if (this.colliders.length) this.computeSpawns();
+    if (this.colliders.length || this.getCustomSpawns()) this.computeSpawns();
     else this.placeAtProvisionalSpawns();
     this.syncHitboxes();
   }
 
   dispose(): void {
     this.scene.remove(this.root);
-    for (const e of this.enemies) {
+    for (const e of this.enemyPool) {
       for (const m of e.materials) m.dispose();
     }
     this.geo.dispose();
@@ -918,9 +1027,11 @@ export class EnemyManager {
     this.flashMat.dispose();
     this.pGeo.dispose();
     this.pMat.dispose();
+    this.enemyPool = [];
     this.enemies = [];
     this.hitboxes = [];
     this.aliveCount = 0;
+    this.totalCount = 0;
   }
 
   // -------------------------------------------------------------------------
@@ -1518,6 +1629,9 @@ export class EnemyManager {
       materials: mats,
       hitboxes,
       home: new THREE.Vector3(),
+      patrolRoute: [],
+      patrolIndex: 0,
+      zone: '',
       alive: true,
       health: HEALTH_MAX,
       mode: 'patrol',
@@ -1706,25 +1820,52 @@ export class EnemyManager {
   }
 
   private computeSpawns(): void {
+    const customSpawns = this.getCustomSpawns();
+    if (customSpawns) {
+      this.updateBounds();
+      const chosen: THREE.Vector3[] = [];
+      this.enemies.forEach((e, i) => {
+        const spec = customSpawns[i % customSpawns.length];
+        const [sx, sy, sz] = spec.position;
+        const free = this.findFree(sx, sz, ENEMY_RADIUS + 0.05);
+        const pos = free
+          ? new THREE.Vector3(free.x, sy, free.z)
+          : new THREE.Vector3(sx, sy, sz);
+        chosen.push(pos);
+        e.zone = spec.zone;
+        e.patrolRoute = spec.patrol.map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
+        e.patrolIndex = 0;
+        this.placeEnemy(e, pos);
+      });
+      this.spawnPoints = chosen;
+      this.spawnsReady = true;
+      this.syncHitboxes();
+      return;
+    }
+
+    const playerSpawn = this.getPlayerSpawn();
     const chosen: THREE.Vector3[] = [];
     for (const [cx, cz] of EnemyManager.SPAWN_CANDIDATES) {
-      if (chosen.length >= ENEMY_COUNT) break;
+      if (chosen.length >= this.enemies.length) break;
       const p = this.findFree(cx, cz, 0.55);
       if (!p) continue;
-      if (p.distanceTo(PLAYER_SPAWN) < 9) continue;
+      if (p.distanceTo(playerSpawn) < 9) continue;
       if (chosen.some((o) => o.distanceTo(p) < 5)) continue;
       chosen.push(p);
     }
     // fallback: random search
     let guard = 0;
-    while (chosen.length < ENEMY_COUNT && guard++ < 400) {
+    while (chosen.length < this.enemies.length && guard++ < 400) {
       const p = this.findFree(rand(-15, 15), rand(-12, 8), 0.55);
-      if (p && p.distanceTo(PLAYER_SPAWN) > 9 && !chosen.some((o) => o.distanceTo(p) < 3)) chosen.push(p);
+      if (p && p.distanceTo(playerSpawn) > 9 && !chosen.some((o) => o.distanceTo(p) < 3)) chosen.push(p);
     }
     this.spawnPoints = chosen;
     this.spawnsReady = true;
     this.enemies.forEach((e, i) => {
       const p = chosen[i % Math.max(1, chosen.length)] ?? new THREE.Vector3(0, 0, -8);
+      e.zone = '';
+      e.patrolRoute = [];
+      e.patrolIndex = 0;
       this.placeEnemy(e, p);
     });
     this.syncHitboxes();
@@ -1745,10 +1886,10 @@ export class EnemyManager {
   }
 
   private placeEnemy(e: Enemy, p: THREE.Vector3): void {
+    const playerSpawn = this.getPlayerSpawn();
     e.home.copy(p);
     e.root.position.copy(p);
-    e.root.position.y = 0;
-    e.yaw = Math.atan2(PLAYER_SPAWN.x - p.x, PLAYER_SPAWN.z - p.z) + rand(-1.2, 1.2);
+    e.yaw = Math.atan2(playerSpawn.x - p.x, playerSpawn.z - p.z) + rand(-1.2, 1.2);
     e.root.rotation.set(0, e.yaw, 0);
     e.lastPos.copy(p);
   }
@@ -1772,6 +1913,7 @@ export class EnemyManager {
     e.burstPause = 0.5;
     e.burstsDone = 0;
     e.waypoint = null;
+    e.patrolIndex = 0;
     e.idleT = rand(0.5, 3);
     e.stuckT = 0;
     e.repathT = 0;
@@ -1825,7 +1967,14 @@ export class EnemyManager {
   }
 
   private blockedAt(x: number, z: number, r: number): boolean {
-    if (x < -BOUNDS_X || x > BOUNDS_X || z < -BOUNDS_Z || z > BOUNDS_Z) return true;
+    if (
+      x < this.boundsMinX ||
+      x > this.boundsMaxX ||
+      z < this.boundsMinZ ||
+      z > this.boundsMaxZ
+    ) {
+      return true;
+    }
     for (const c of this.relevant) {
       const b = c.box;
       const cx = clamp(x, b.min.x, b.max.x);
@@ -2068,7 +2217,7 @@ export class EnemyManager {
   }
 
   private hasLineOfSight(e: Enemy, target: THREE.Vector3, meshes: THREE.Object3D[]): boolean {
-    const eye = _v2.set(e.root.position.x, 1.55 - e.crouch * 0.55, e.root.position.z);
+    const eye = _v2.set(e.root.position.x, e.home.y + 1.55 - e.crouch * 0.55, e.root.position.z);
     const dir = _v3.copy(target).sub(eye);
     const dist = dir.length();
     if (dist < 0.5) return true;
@@ -2095,16 +2244,24 @@ export class EnemyManager {
       e.idleT -= dt;
       e.vel.multiplyScalar(0.8);
       if (e.idleT <= 0) {
-        const a = Math.random() * Math.PI * 2;
-        const r = rand(2, 5);
-        const w = this.findFree(e.home.x + Math.cos(a) * r, e.home.z + Math.sin(a) * r, ENEMY_RADIUS + 0.1);
-        if (w) e.waypoint = w;
-        else e.idleT = 1;
+        if (e.patrolRoute.length > 0) {
+          const next = e.patrolRoute[e.patrolIndex % e.patrolRoute.length];
+          e.patrolIndex = (e.patrolIndex + 1) % e.patrolRoute.length;
+          const free = this.findFree(next.x, next.z, ENEMY_RADIUS + 0.05);
+          e.waypoint = free ? new THREE.Vector3(free.x, next.y, free.z) : next.clone();
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          const r = rand(2, 5);
+          const w = this.findFree(e.home.x + Math.cos(a) * r, e.home.z + Math.sin(a) * r, ENEMY_RADIUS + 0.1);
+          if (w) e.waypoint = w;
+          else e.idleT = 1;
+        }
       }
       return;
     }
     const arrived = this.moveTo(e, e.waypoint, 1.1, dt, 0.5);
-    if (arrived || p.distanceTo(e.waypoint) > 14) {
+    const maxPatrolDist = e.patrolRoute.length > 0 ? 45 : 14;
+    if (arrived || p.distanceTo(e.waypoint) > maxPatrolDist) {
       e.waypoint = null;
       e.idleT = rand(1.5, 4);
     }
@@ -2468,7 +2625,7 @@ export class EnemyManager {
     const sgn = fwd >= -0.05 ? 1 : -1;
     const amp = clamp(speed * 0.3, 0, 0.75) * (Math.abs(fwd) > Math.abs(rgt) ? 1 : 0.6);
 
-    e.root.position.y = 0;
+    e.root.position.y = e.home.y;
     e.root.rotation.set(0, e.yaw, 0);
 
     const sw = Math.sin(ph) * amp * sgn;
@@ -2631,7 +2788,7 @@ export class EnemyManager {
     _q1.setFromAxisAngle(e.toppleAxis, ang);
     _q2.setFromAxisAngle(UP, e.yaw);
     e.root.quaternion.copy(_q1.multiply(_q2));
-    e.root.position.y = 0.14 * Math.sin(Math.min(ang, Math.PI / 2));
+    e.root.position.y = e.home.y + 0.14 * Math.sin(Math.min(ang, Math.PI / 2));
 
     // fade & removal
     if (e.deadT > CORPSE_LIFETIME - CORPSE_FADE) {

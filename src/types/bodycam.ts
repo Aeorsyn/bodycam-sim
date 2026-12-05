@@ -107,6 +107,22 @@ export interface WeaponState {
   adsBlend: number;
 }
 
+export type MapId = 'warehouse' | 'hotel';
+
+export const MAP_ORDER: readonly MapId[] = ['warehouse', 'hotel'];
+
+export const MAP_LABELS: Record<MapId, string> = {
+  warehouse: 'WAREHOUSE CQB',
+  hotel: 'DREADVIEW HOTEL',
+};
+
+export interface EnemySpawnSpec {
+  id: string;
+  position: [number, number, number];
+  patrol: [number, number, number][];
+  zone: string;
+}
+
 export interface LevelContext {
   group: THREE.Group;
   colliders: ColliderBox[];
@@ -115,10 +131,13 @@ export interface LevelContext {
   spawnYaw: number;
   targetsHitCount: number;
   totalTargets: number;
+  mapId?: MapId;
+  enemySpawns?: EnemySpawnSpec[];
   update: (dt: number, elapsed: number) => void;
   registerBulletImpact: (hit: TargetHitResult) => void;
   setLightingPreset: (preset: BodycamSettings['lightingPreset']) => void;
   resetTargets: () => void;
+  dispose?: () => void;
 }
 
 // ---------------------------------------------------------------------------

@@ -178,3 +178,30 @@ body,
   grid-column: span 2;
 }
 
+/* DREADCAM Map Selector & Active Sector Badge */
+.bc-axon-map {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: rgba(164, 214, 240, 0.88);
+  margin-top: 2px;
+}
+
+.bc-briefing-selector-block {
+  margin-bottom: 12px;
+}
+
+.bc-briefing-selector-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: rgba(164, 186, 202, 0.72);
+  margin-bottom: 5px;
+}
+
+.bc-map-group {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+}
+

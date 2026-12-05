@@ -1,5 +1,6 @@
 {
-  "name": "bodycam-sim",
+  "name": "dreadcam",
+  "description": "DREADCAM — Tactical Bodycam Simulator",
   "version": "1.0.0",
   "private": true,
   "type": "module",

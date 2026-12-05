@@ -1,8 +1,11 @@
 import {
+  MAP_LABELS,
+  MAP_ORDER,
   OPTIC_LABELS,
   OPTIC_ORDER,
   type AdsRenderState,
   type BodycamSettings,
+  type MapId,
   type MovementState,
   type OpticType,
   type WeaponState,
@@ -619,6 +622,10 @@ export class BodycamOSD {
   private keybindsEl: HTMLDivElement | null = null;
   private gamepadStatusEls: HTMLDivElement[] = [];
   private gamepadConnected = false;
+  private activeMap: MapId = 'warehouse';
+  private mapButtons: Array<{ mapId: MapId; btn: HTMLButtonElement }> = [];
+  private onMapChangeCb: ((mapId: MapId) => void) | null = null;
+  private readonly mapBadgeEl: HTMLDivElement;
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.deathVisible && e.code === 'KeyR' && this.respawnCb) {
@@ -663,7 +670,11 @@ export class BodycamOSD {
 
     const unitEl = document.createElement('div');
     unitEl.className = 'bc-axon-unit';
-    unitEl.textContent = 'AXON BODY 4  X6039A82F';
+    unitEl.textContent = 'DREADCAM // AXON B4  X6039A82F';
+
+    this.mapBadgeEl = document.createElement('div');
+    this.mapBadgeEl.className = 'bc-axon-map';
+    this.mapBadgeEl.textContent = `SECTOR // ${MAP_LABELS[this.activeMap]}`;
 
     const metaEl = document.createElement('div');
     metaEl.className = 'bc-axon-meta';
@@ -698,7 +709,7 @@ export class BodycamOSD {
     }
 
     metaEl.append(recBadge, this.isoEl, battWrap, vuWrap);
-    this.axonEl.append(this.timeEl, unitEl, metaEl);
+    this.axonEl.append(this.timeEl, unitEl, this.mapBadgeEl, metaEl);
 
     // 2. Minimal Tactical Status Strip (bottom-left)
     const tacStrip = document.createElement('div');
@@ -770,7 +781,7 @@ export class BodycamOSD {
     this.deathEl.className = 'bc-death';
     const dTitle = document.createElement('div');
     dTitle.className = 'bc-death-title';
-    dTitle.textContent = 'FEED LOST // SIGNAL TERMINATED';
+    dTitle.textContent = 'DREADCAM // FEED LOST — SIGNAL TERMINATED';
     this.deathSubEl = document.createElement('div');
     this.deathSubEl.className = 'bc-death-sub';
     this.deathSubEl.textContent = 'KIA';
@@ -882,6 +893,19 @@ export class BodycamOSD {
     this.onToggleFocusAdsCb = callbacks.onToggleFocusAds ?? null;
     this.onCycleOpticCb = callbacks.onCycleOptic ?? null;
     this.onSelectOpticCb = callbacks.onSelectOptic ?? null;
+  }
+
+  public setMapChangeCallback(cb: (mapId: MapId) => void): void {
+    this.onMapChangeCb = cb;
+  }
+
+  public setActiveMap(mapId: MapId): void {
+    if (this.disposed) return;
+    this.activeMap = mapId;
+    this.mapBadgeEl.textContent = `SECTOR // ${MAP_LABELS[mapId]}`;
+    for (const entry of this.mapButtons) {
+      entry.btn.classList.toggle('bc-active', entry.mapId === mapId);
+    }
   }
 
   public update(
@@ -1199,6 +1223,39 @@ export class BodycamOSD {
     return wrap;
   }
 
+  private createMapSelector(showLabel: boolean): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-briefing-selector-block';
+
+    if (showLabel) {
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-briefing-selector-label';
+      lbl.textContent = 'MAP SELECT';
+      wrap.appendChild(lbl);
+    }
+
+    const group = document.createElement('div');
+    group.className = 'bc-map-group';
+
+    for (const mapId of MAP_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.activeMap === mapId ? ' bc-active' : ''}`;
+      btn.textContent = MAP_LABELS[mapId];
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.activeMap === mapId) return;
+        this.setActiveMap(mapId);
+        this.onMapChangeCb?.(mapId);
+      });
+      this.mapButtons.push({ mapId, btn });
+      group.appendChild(btn);
+    }
+
+    wrap.appendChild(group);
+    return wrap;
+  }
+
   private renderKeybinds(): void {
     if (!this.keybindsEl) return;
     this.keybindsEl.innerHTML = '';
@@ -1211,7 +1268,7 @@ export class BodycamOSD {
             ['○ / R3', 'Crouch'],
             ['L1 / R1', 'Lean'],
             ['R2', 'Fire'],
-            ['L2', 'Point-Aim'],
+            ['L2', 'Half-Pull: Point-Aim | Full Squeeze: Focus ADS', true],
             ['D-LEFT', 'Toggle Focus ADS'],
             ['□', 'Reload'],
             ['△', 'Switch Weapon'],
@@ -1262,12 +1319,13 @@ export class BodycamOSD {
 
     const kicker = document.createElement('div');
     kicker.className = 'bc-briefing-kicker';
-    kicker.textContent = 'AXON-CLASS CHEST-MOUNTED CMOS FEED // LIVE OPTICS';
+    kicker.textContent = 'DREADCAM // AXON-CLASS CHEST-MOUNTED CMOS FEED';
 
     const title = document.createElement('h1');
     title.className = 'bc-briefing-title';
-    title.textContent = 'BODYCAM // TACTICAL OPTICS SIM';
+    title.textContent = 'DREADCAM // TACTICAL BODYCAM SIM';
 
+    const mapSelector = this.createMapSelector(true);
     const inputSelector = this.createInputModeSelector();
 
     const keybinds = document.createElement('div');
@@ -1297,7 +1355,7 @@ export class BodycamOSD {
     });
 
     actions.append(deployBtn, settingsBtn);
-    card.append(kicker, title, inputSelector, keybinds, actions);
+    card.append(kicker, title, mapSelector, inputSelector, keybinds, actions);
     overlay.appendChild(card);
 
     return overlay;
@@ -1314,7 +1372,7 @@ export class BodycamOSD {
 
     const title = document.createElement('div');
     title.className = 'bc-drawer-title';
-    title.textContent = 'OPTICS & FEEL CALIBRATION';
+    title.textContent = 'DREADCAM // OPTICS & CALIBRATION';
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
@@ -1327,7 +1385,11 @@ export class BodycamOSD {
     const body = document.createElement('div');
     body.className = 'bc-drawer-body';
 
-    // Section 0: Input Device (Keyboard & Mouse vs PS5 Controller)
+    // Section 0a: Map Select (hot-swap anytime)
+    body.appendChild(this.makeSectionLabel('MAP SELECT'));
+    body.appendChild(this.createMapSelector(false));
+
+    // Section 0b: Input Device (Keyboard & Mouse vs PS5 Controller)
     body.appendChild(this.makeSectionLabel('INPUT DEVICE'));
     body.appendChild(this.createInputModeSelector());
 

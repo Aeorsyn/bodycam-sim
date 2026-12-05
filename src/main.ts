@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {
   DEFAULT_BODYCAM_SETTINGS,
   type BodycamSettings,
+  type LevelContext,
+  type MapId,
   type PlayerCombatState,
 } from './types/bodycam';
 import { BodycamPostProcess } from './optics/BodycamPostProcess';
@@ -9,6 +11,7 @@ import { BodycamOSD } from './ui/BodycamOSD';
 import { BodycamController } from './player/BodycamController';
 import { WeaponRig } from './player/WeaponRig';
 import { createCQBLevel } from './world/CQBLevel';
+import { buildHotelLevel } from './world/HotelLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
@@ -58,12 +61,9 @@ function bootstrap(): void {
   );
   scene.add(camera);
 
-  // Build CQB derelict concrete warehouse & killhouse
-  const level = createCQBLevel(scene);
-  level.setLightingPreset(settings.lightingPreset);
-
   // Upgrade sun shadow map to 4096x4096 on hardware GL (keep 2048 fallback / disabled on software GL)
-  if (!isSoftwareGL) {
+  const upgradeShadowMaps = (): void => {
+    if (isSoftwareGL) return;
     const maxTexSize = renderer.capabilities.maxTextureSize || 2048;
     const sunShadowSize = maxTexSize >= 4096 ? 4096 : 2048;
     scene.traverse((obj) => {
@@ -75,7 +75,42 @@ function bootstrap(): void {
         }
       }
     });
-  }
+  };
+
+  const disposeLevel = (lvl: LevelContext): void => {
+    if (typeof lvl.dispose === 'function') {
+      lvl.dispose();
+    } else {
+      lvl.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh || obj instanceof THREE.Points || obj instanceof THREE.Line) {
+          obj.geometry?.dispose?.();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (mat && typeof mat.dispose === 'function') {
+              mat.dispose();
+            }
+          }
+        }
+      });
+    }
+    scene.remove(lvl.group);
+  };
+
+  const buildMapLevel = (mapId: MapId): LevelContext => {
+    const built =
+      mapId === 'hotel'
+        ? buildHotelLevel(scene, renderer, settings.lightingPreset)
+        : createCQBLevel(scene);
+    if (mapId === 'warehouse') {
+      built.setLightingPreset(settings.lightingPreset);
+    }
+    upgradeShadowMaps();
+    return built;
+  };
+
+  // Build initial map (Warehouse CQB)
+  let activeMapId: MapId = 'warehouse';
+  let level: LevelContext = buildMapLevel(activeMapId);
 
   // Player chest-mounted controller & decoupled weapon rig
   const controller = new BodycamController(
@@ -89,6 +124,7 @@ function bootstrap(): void {
   // Projectile ballistics & articulated hostile operators
   const ballistics = new BallisticsSystem(scene);
   const enemies = new EnemyManager(scene);
+  enemies.setLevel(level);
 
   // Multi-pass HDR Bodycam Optics Post-Processing
   const postProcess = new BodycamPostProcess(
@@ -125,6 +161,7 @@ function bootstrap(): void {
       osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     }
   );
+  osd.setActiveMap(activeMapId);
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
   osd.setAdsCallbacks({
@@ -160,6 +197,34 @@ function bootstrap(): void {
     controller.requestPointerLock();
   };
 
+  const loadMap = (mapId: MapId): void => {
+    disposeLevel(level);
+    activeMapId = mapId;
+    level = buildMapLevel(mapId);
+
+    playerCombat.health = 100;
+    playerCombat.lastDamageTime = -99;
+    playerCombat.lastDamageDir = null;
+    playerCombat.dead = false;
+
+    controller.resetPosition(level.spawnPosition, level.spawnYaw);
+    weaponRig.reset();
+    enemies.setLevel(level);
+    level.resetTargets();
+
+    osd.showDeathScreen(false, respawnPlayer);
+    osd.setPlayerHealth(100);
+    osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+    osd.setActiveMap(mapId);
+    audio.setPlayerHealth(1);
+  };
+
+  osd.setMapChangeCallback((mapId) => {
+    if (mapId !== activeMapId) {
+      loadMap(mapId);
+    }
+  });
+
   // Ensure audio initializes on any first user gesture
   const ensureAudioInit = (): void => {
     audio.init();
@@ -167,13 +232,17 @@ function bootstrap(): void {
   window.addEventListener('pointerdown', ensureAudioInit, { passive: true });
   window.addEventListener('keydown', ensureAudioInit, { passive: true });
 
+  let rmbHeld = false;
+
   const setFeedActive = (active: boolean): void => {
     controller.setActive(active);
     osd.setPointerLocked(active);
     canvas.style.cursor = active ? 'crosshair' : 'default';
     if (!active) {
+      rmbHeld = false;
       weaponRig.setTriggerDown(false);
       weaponRig.setAiming(false);
+      weaponRig.setAnalogFocusAds(false);
     } else {
       audio.init();
     }
@@ -214,6 +283,7 @@ function bootstrap(): void {
     if (e.button === 0) {
       weaponRig.setTriggerDown(true);
     } else if (e.button === 2) {
+      rmbHeld = true;
       weaponRig.setAiming(true);
     }
   });
@@ -222,7 +292,7 @@ function bootstrap(): void {
     if (e.button === 0) {
       weaponRig.setTriggerDown(false);
     } else if (e.button === 2) {
-      weaponRig.setAiming(false);
+      rmbHeld = false;
     }
   });
 
@@ -337,7 +407,6 @@ function bootstrap(): void {
   let pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
   let shoutCounter = 0;
   let prevGpFire = false;
-  let prevGpAim = false;
 
   const fireEnemyBullet = (origin: THREE.Vector3, direction: THREE.Vector3): void => {
     ballistics.spawnBullet(origin, direction, 'enemy', false);
@@ -383,10 +452,6 @@ function bootstrap(): void {
             weaponRig.setTriggerDown(gp.fireHeld);
             prevGpFire = gp.fireHeld;
           }
-          if (gp.aimHeld !== prevGpAim) {
-            weaponRig.setAiming(gp.aimHeld);
-            prevGpAim = gp.aimHeld;
-          }
           if (gp.reloadPressed) weaponRig.triggerReload();
           if (gp.flashlightPressed) weaponRig.toggleFlashlight();
           if (gp.laserPressed) weaponRig.toggleLaser();
@@ -400,12 +465,16 @@ function bootstrap(): void {
           }
         }
       }
-    } else if (prevGpFire || prevGpAim) {
+    } else if (prevGpFire) {
       prevGpFire = false;
-      prevGpAim = false;
       weaponRig.setTriggerDown(false);
-      weaponRig.setAiming(false);
     }
+
+    // Two-stage DualSense L2 trigger: light squeeze -> canted aim, full squeeze -> Focus ADS
+    const canOperateWeapon = !playerCombat.dead && controller.isActive();
+    const isAiming = canOperateWeapon && (rmbHeld || (ps5Active && gp.aimHeld));
+    weaponRig.setAiming(isAiming);
+    weaponRig.setAnalogFocusAds(canOperateWeapon && ps5Active && gp.focusAdsHeld);
 
     const currentWeaponState = weaponRig.getState();
     const preAdsState = weaponRig.getAdsRenderState();
@@ -567,9 +636,11 @@ function bootstrap(): void {
 
             if (playerCombat.health <= 0) {
               playerCombat.dead = true;
+              rmbHeld = false;
               weaponRig.setTriggerDown(false);
               weaponRig.setAiming(false);
               weaponRig.setFocusAds(false);
+              weaponRig.setAnalogFocusAds(false);
               document.exitPointerLock?.();
               osd.showDeathScreen(true, respawnPlayer);
             }
