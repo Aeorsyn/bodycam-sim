@@ -308,7 +308,24 @@ export function applyMaterialDetail(
         float mdPuddle = smoothstep(0.66, 0.88, mdWetField + mdCrev * 0.18 - mdFine * 0.08) * mdUpMask;
         // Porous wet darkening in damp spots & pooled micro-puddles
         float mdWetDark = clamp(mdDampPatch * 0.17 + mdPuddle * 0.23, 0.0, 0.40);
-        diffuseColor.rgb *= (1.0 - mdWetDark);`
+        diffuseColor.rgb *= (1.0 - mdWetDark);
+
+        // Vertical wall rain-streak runoff & ground-splash rising damp (vertical/steep surfaces)
+        float mdWallMask = 1.0 - smoothstep(0.22, 0.45, abs(mdWorldN.y));
+        float mdWallU = vDetailWorldPos.x * abs(mdWorldN.z) + vDetailWorldPos.z * abs(mdWorldN.x);
+        float mdStreakLo = mdNoise2D(vec2(mdWallU * 1.35 + 2.1, vDetailWorldPos.y * 0.24));
+        float mdStreakHi = mdNoise2D(vec2(mdWallU * 4.20 + 11.7, vDetailWorldPos.y * 0.58 + mdStreakLo * 0.6));
+        float mdStreakRibbon = smoothstep(0.50, 0.86, mdStreakLo * 0.58 + mdStreakHi * 0.42);
+        float mdWallRunoff = mdWallMask * mdStreakRibbon * (0.55 + 0.45 * mdMacro);
+
+        float mdDampTideNoise = mdNoise2D(vec2(mdWallU * 0.85 + 5.3, vDetailWorldPos.y * 1.4)) * 0.26
+                              + mdNoise2D(vec2(mdWallU * 2.90, 1.7)) * 0.12;
+        float mdFloorSplash = smoothstep(0.78, 0.04, vDetailWorldPos.y + (mdDampTideNoise - 0.19))
+                            * smoothstep(-0.60, -0.05, vDetailWorldPos.y);
+        float mdRisingDamp = mdWallMask * mdFloorSplash * (0.68 + 0.32 * mdMacro);
+
+        float mdWallDark = clamp(mdWallRunoff * 0.14 + mdRisingDamp * 0.22, 0.0, 0.34);
+        diffuseColor.rgb *= (1.0 - mdWallDark);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -319,6 +336,7 @@ export function applyMaterialDetail(
         roughnessFactor -= mdMacroS.b * 0.12;
         // World-space dampness & micro-puddle gloss for crisp rain-soaked specular glints
         roughnessFactor -= mdDampPatch * 0.18;
+        roughnessFactor -= mdWallRunoff * 0.11 + mdRisingDamp * 0.14;
         roughnessFactor = mix(roughnessFactor, min(roughnessFactor, 0.08 + mdFine * 0.05), mdPuddle * 0.78);
         roughnessFactor = clamp(roughnessFactor, 0.04, 1.0);`
       )
@@ -338,8 +356,10 @@ export function applyMaterialDetail(
           vec3 mdT = mdQ1p * mdS0.x + mdQ0p * mdS1.x;
           vec3 mdB = mdQ1p * mdS0.y + mdQ0p * mdS1.y;
           float mdDet = max(dot(mdT, mdT), dot(mdB, mdB));
-          float mdSc = (mdDet == 0.0) ? 0.0 : inversesqrt(mdDet);
-          normal = normalize(mat3(mdT * mdSc, mdB * mdSc, normal) * mdN);
+          float mdSc = (mdDet > 1e-10) ? inversesqrt(mdDet) : 0.0;
+          vec3 mdPerturbedN = mat3(mdT * mdSc, mdB * mdSc, normal) * mdN;
+          float mdPNLen = length(mdPerturbedN);
+          normal = (mdPNLen > 1e-5) ? (mdPerturbedN / mdPNLen) : normal;
         }`
       )
       .replace(
@@ -351,17 +371,41 @@ export function applyMaterialDetail(
           vec3 mdViewDir = (mdVLen > 1e-5) ? (vViewPosition / mdVLen) : vec3(0.0, 0.0, 1.0);
           float mdNdotV = clamp(dot(normal, mdViewDir), 0.0, 1.0);
           float mdGrazing = pow(max(1.0 - mdNdotV, 1e-5), 4.2);
-          float mdWetSheenMask = clamp(0.26 + mdDampPatch * 0.46 + mdPuddle * 0.56 + (1.0 - roughnessFactor) * 0.24, 0.0, 1.2);
+          float mdWetSheenMask = clamp(
+            0.26 + mdDampPatch * 0.46 + mdPuddle * 0.56 + mdRisingDamp * 0.28 + mdWallRunoff * 0.16 + (1.0 - roughnessFactor) * 0.24,
+            0.0,
+            1.25
+          );
           vec3 mdDirectLit = reflectedLight.directDiffuse + reflectedLight.directSpecular;
           vec3 mdIndirectLit = reflectedLight.indirectDiffuse + reflectedLight.indirectSpecular;
           vec3 mdSheenSrc = mdDirectLit * 0.42 + mdIndirectLit * 0.22;
           float mdMicroGlint = 0.78 + 0.44 * smoothstep(0.35, 0.85, mdFine);
           outgoingLight += mdSheenSrc * (mdGrazing * mdWetSheenMask * mdMicroGlint * 0.34);
+
+          // View-angle-dependent micro-aggregate / mineral silica glints under direct lights/flashlight
+          // Strictly gated by direct illumination so unlit darkness has zero self-glow
+          float mdDirectLum = dot(mdDirectLit, vec3(0.2126, 0.7152, 0.0722));
+          float mdGlintGate = smoothstep(0.025, 0.28, mdDirectLum);
+          if (mdGlintGate > 0.001) {
+            vec3 mdCell = floor(vDetailWorldPos * 36.0 + mdWorldN * 0.25);
+            float mdCellA = mdHash12(mdCell.xz + vec2(mdCell.y * 19.31, 7.13));
+            float mdCellB = mdHash12(mdCell.xy * 1.37 + vec2(mdCell.z * 23.17, 13.7));
+            vec3 mdSparkRaw = vec3(mdCellA * 2.0 - 1.0, mdCellB * 2.0 - 1.0, 0.45 + 0.55 * mdFine);
+            float mdSparkLen = length(mdSparkRaw);
+            vec3 mdSparkDir = (mdSparkLen > 1e-5) ? (mdSparkRaw / mdSparkLen) : vec3(0.0, 0.0, 1.0);
+            float mdAlign = clamp(dot(mdSparkDir, mdViewDir), 0.0, 1.0);
+            float mdSparkle = pow(max(mdAlign, 1e-5), 26.0)
+                            * smoothstep(0.74, 0.985, mdCellA)
+                            * smoothstep(0.42, 0.92, mdFine);
+            float mdMineralMask = (1.0 - smoothstep(0.84, 0.96, roughnessFactor))
+                                * clamp(0.30 + mdDampPatch * 0.65 + mdPuddle * 0.45 + mdRisingDamp * 0.50 + mdWallRunoff * 0.25, 0.0, 1.25);
+            outgoingLight += mdDirectLit * (mdSparkle * mdMineralMask * mdGlintGate * 0.85);
+          }
         }
         #include <opaque_fragment>`
       );
   };
-  mat.customProgramCacheKey = () => 'materialDetail-v2';
+  mat.customProgramCacheKey = () => 'materialDetail-v3';
   mat.needsUpdate = true;
   return mat;
 }

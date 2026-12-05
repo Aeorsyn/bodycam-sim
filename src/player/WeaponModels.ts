@@ -22,11 +22,11 @@ export interface Tracker {
 export interface WeaponMaterials {
   polymer: THREE.MeshStandardMaterial;
   polymerGrip: THREE.MeshStandardMaterial;
-  slide: THREE.MeshStandardMaterial;
-  steel: THREE.MeshStandardMaterial;
-  darkSteel: THREE.MeshStandardMaterial;
-  alu: THREE.MeshStandardMaterial;
-  aluLight: THREE.MeshStandardMaterial;
+  slide: THREE.MeshPhysicalMaterial;
+  steel: THREE.MeshPhysicalMaterial;
+  darkSteel: THREE.MeshPhysicalMaterial;
+  alu: THREE.MeshPhysicalMaterial;
+  aluLight: THREE.MeshPhysicalMaterial;
   fde: THREE.MeshStandardMaterial;
   black: THREE.MeshStandardMaterial;
   glove: THREE.MeshPhysicalMaterial;
@@ -44,7 +44,7 @@ export interface WeaponMaterials {
   redDot: THREE.MeshBasicMaterial;
   glass: THREE.MeshBasicMaterial;
   opticGlass: THREE.MeshPhysicalMaterial;
-  scopeLens: THREE.MeshStandardMaterial;
+  scopeLens: THREE.MeshPhysicalMaterial;
   redDotReticle: THREE.MeshBasicMaterial;
   holoReticle: THREE.MeshBasicMaterial;
   glowSprite: THREE.SpriteMaterial;
@@ -266,7 +266,77 @@ function createTacticalTextures(t: Tracker) {
     false
   );
 
-  // C. Machined nDLC Slide / Blued Steel (512x512 directional CNC grain + serration micro-marks)
+  // C. Machined nDLC Slide / Blued Steel (512x512 diffuse + CNC normal + gun-oil/fouling roughness)
+  const slideDiffuse = createCanvasTex(
+    t,
+    S,
+    (ctx, s) => {
+      const rand = makePrng(77318);
+      ctx.fillStyle = '#1d2024';
+      ctx.fillRect(0, 0, s, s);
+
+      // Fine directional brushed nDLC grain
+      for (let y = 0; y < s; y++) {
+        const d = Math.floor((rand() - 0.5) * 9);
+        ctx.fillStyle = `rgb(${29 + d},${32 + d},${36 + d})`;
+        ctx.fillRect(0, y, s, 1);
+      }
+
+      // Subtle muzzle carbon fouling & propellant soot mottling
+      for (let i = 0; i < 48; i++) {
+        const cx = rand() * s;
+        const cy = rand() * s;
+        const rx = 16 + rand() * 52;
+        const ry = 10 + rand() * 32;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
+        g.addColorStop(0, 'rgba(9, 10, 11, 0.34)');
+        g.addColorStop(0.6, 'rgba(16, 17, 19, 0.16)');
+        g.addColorStop(1, 'rgba(29, 32, 36, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Fine holster & handling micro-scratches catching light
+      for (let i = 0; i < 420; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 10 + rand() * 44;
+        const ang = (rand() - 0.5) * 0.24;
+        const bright = 56 + Math.floor(rand() * 48);
+        ctx.strokeStyle = `rgba(${bright},${bright + 4},${bright + 9},${0.16 + rand() * 0.2})`;
+        ctx.lineWidth = 0.7 + rand() * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+
+      // Crisp burnished chamfer edge-wear highlights
+      ctx.fillStyle = 'rgba(138, 148, 160, 0.15)';
+      ctx.fillRect(0, 0, s, 2.5);
+      ctx.fillRect(0, s - 2.5, s, 2.5);
+
+      // Subtle laser-etched slide proof / caliber markings
+      ctx.save();
+      ctx.fillStyle = 'rgba(150, 158, 168, 0.24)';
+      ctx.font = 'bold 10px monospace';
+      ctx.fillText('9x19  NATO  CIP', 42, 138);
+      ctx.fillText('G19 GEN5  AUSTRIA', 292, 372);
+      // Small proof stamp cartouche
+      ctx.strokeStyle = 'rgba(145, 154, 166, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(202, 128, 18, 12);
+      ctx.font = 'bold 8px monospace';
+      ctx.fillText('NPv', 204, 137);
+      ctx.restore();
+    },
+    2,
+    2,
+    true
+  );
+
   const slideHeightCanvas = makeCanvas(S, (ctx, s) => {
     const rand = makePrng(77319);
     ctx.fillStyle = '#808080';
@@ -280,13 +350,27 @@ function createTacticalTextures(t: Tracker) {
     }
 
     // Micro machined horizontal passes & subtle holster rub marks
-    for (let i = 0; i < 1200; i++) {
+    for (let i = 0; i < 1400; i++) {
       const x = rand() * s;
       const y = rand() * s;
       const len = 14 + rand() * 55;
-      const v = rand() > 0.5 ? 142 + Math.floor(rand() * 24) : 102 + Math.floor(rand() * 18);
+      const v = rand() > 0.5 ? 142 + Math.floor(rand() * 26) : 98 + Math.floor(rand() * 20);
       ctx.fillStyle = `rgb(${v},${v},${v})`;
       ctx.fillRect(x, y, len, 1);
+    }
+
+    // Diagonal hairline micro-scratches incised into finish
+    for (let i = 0; i < 240; i++) {
+      const x = rand() * s;
+      const y = rand() * s;
+      const len = 8 + rand() * 34;
+      const ang = (rand() - 0.5) * 0.45;
+      ctx.strokeStyle = rand() > 0.4 ? 'rgba(64,64,64,0.45)' : 'rgba(176,176,176,0.35)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      ctx.stroke();
     }
 
     // Subtle bead-blast micro-pitting
@@ -296,30 +380,31 @@ function createTacticalTextures(t: Tracker) {
       ctx.fillRect(rand() * s, rand() * s, 1.5, 1.5);
     }
   });
-  const slideNormal = heightCanvasToNormalTex(t, slideHeightCanvas, 1.0, 2, 2);
+  const slideNormal = heightCanvasToNormalTex(t, slideHeightCanvas, 1.05, 2, 2);
   const slideRoughness = createCanvasTex(
     t,
     S,
     (ctx, s) => {
       const rand = makePrng(77320);
-      ctx.fillStyle = '#626262';
+      ctx.fillStyle = '#5c5c5c';
       ctx.fillRect(0, 0, s, s);
-      // Subtle gun-oil sheen patches & holster edge burnishing
-      for (let i = 0; i < 160; i++) {
+      // Subtle gun-oil sheen patches (lower roughness) & matte carbon fouling patches (higher roughness)
+      for (let i = 0; i < 170; i++) {
         const x = rand() * s;
         const y = rand() * s;
         const rx = 18 + rand() * 48;
         const ry = 8 + rand() * 24;
-        const v = 72 + Math.floor(rand() * 46);
-        ctx.fillStyle = `rgba(${v},${v},${v},0.28)`;
+        const isOil = i % 3 !== 0;
+        const v = isOil ? 54 + Math.floor(rand() * 34) : 118 + Math.floor(rand() * 44);
+        ctx.fillStyle = `rgba(${v},${v},${v},${isOil ? 0.3 : 0.24})`;
         ctx.beginPath();
         ctx.ellipse(x, y, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Fine directional brushed streaks in roughness
-      for (let i = 0; i < 900; i++) {
-        const v = 75 + Math.floor(rand() * 45);
-        ctx.fillStyle = `rgba(${v},${v},${v},0.45)`;
+      // Fine directional brushed streaks & scratch gleam in roughness
+      for (let i = 0; i < 950; i++) {
+        const v = 58 + Math.floor(rand() * 52);
+        ctx.fillStyle = `rgba(${v},${v},${v},0.46)`;
         ctx.fillRect(rand() * s, rand() * s, 20 + rand() * 60, 1);
       }
     },
@@ -328,7 +413,137 @@ function createTacticalTextures(t: Tracker) {
     false
   );
 
-  // D. Hard-Anodized Type III Aluminum Grain (512x512)
+  // C2. Parkerized Dark Steel / Scope Tube / Muzzle Device (512x512 with carbon fouling & micro-wear)
+  const darkSteelDiffuse = createCanvasTex(
+    t,
+    S,
+    (ctx, s) => {
+      const rand = makePrng(77901);
+      ctx.fillStyle = '#23262c';
+      ctx.fillRect(0, 0, s, s);
+
+      // Fine matte parkerized phosphate micro-speckle
+      for (let i = 0; i < 6200; i++) {
+        const d = Math.floor((rand() - 0.5) * 14);
+        ctx.fillStyle = `rgb(${35 + d},${38 + d},${44 + d})`;
+        ctx.fillRect(rand() * s, rand() * s, 2, 2);
+      }
+
+      // Muzzle carbon fouling & gas-port soot plumes
+      for (let i = 0; i < 64; i++) {
+        const cx = rand() * s;
+        const cy = rand() * s;
+        const r = 14 + rand() * 46;
+        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
+        g.addColorStop(0, 'rgba(7, 8, 9, 0.42)');
+        g.addColorStop(0.55, 'rgba(15, 16, 18, 0.2)');
+        g.addColorStop(1, 'rgba(35, 38, 44, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Crisp edge-wear micro-scratches & mount clamp witness marks
+      for (let i = 0; i < 340; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 8 + rand() * 34;
+        const ang = (rand() - 0.5) * 0.35;
+        const b = 62 + Math.floor(rand() * 44);
+        ctx.strokeStyle = `rgba(${b},${b + 4},${b + 8},${0.16 + rand() * 0.18})`;
+        ctx.lineWidth = 0.75;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+    },
+    2,
+    2,
+    true
+  );
+
+  // D. Hard-Anodized Type III Aluminum Receiver (512x512 diffuse + normal + roughness)
+  const aluDiffuse = createCanvasTex(
+    t,
+    S,
+    (ctx, s) => {
+      const rand = makePrng(61900);
+      ctx.fillStyle = '#24282d';
+      ctx.fillRect(0, 0, s, s);
+
+      // Media-blasted Type III anodized micro-grain
+      for (let i = 0; i < 7500; i++) {
+        const d = Math.floor((rand() - 0.5) * 14);
+        ctx.fillStyle = `rgb(${36 + d},${40 + d},${45 + d})`;
+        ctx.fillRect(rand() * s, rand() * s, 2, 2);
+      }
+
+      // Brass-deflector carbon streaks & faint bronze/brass shell-kiss smudges
+      for (let i = 0; i < 28; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 26 + rand() * 68;
+        const ang = -0.35 + (rand() - 0.5) * 0.25;
+        const g = ctx.createLinearGradient(x, y, x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        if (i % 4 === 0) {
+          // Faint brass deflector smudge
+          g.addColorStop(0, 'rgba(136, 114, 72, 0.22)');
+          g.addColorStop(0.5, 'rgba(24, 24, 22, 0.26)');
+          g.addColorStop(1, 'rgba(36, 40, 45, 0)');
+        } else {
+          // Carbon gas streak
+          g.addColorStop(0, 'rgba(10, 11, 12, 0.34)');
+          g.addColorStop(0.55, 'rgba(16, 17, 19, 0.18)');
+          g.addColorStop(1, 'rgba(36, 40, 45, 0)');
+        }
+        ctx.strokeStyle = g;
+        ctx.lineWidth = 4 + rand() * 9;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+
+      // Fine tactical handling micro-scratches & sling-buckle rub marks
+      for (let i = 0; i < 380; i++) {
+        const x = rand() * s;
+        const y = rand() * s;
+        const len = 7 + rand() * 30;
+        const ang = (rand() - 0.5) * 0.6;
+        const b = 66 + Math.floor(rand() * 48);
+        ctx.strokeStyle = `rgba(${b},${b + 4},${b + 9},${0.14 + rand() * 0.2})`;
+        ctx.lineWidth = 0.7;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+        ctx.stroke();
+      }
+
+      // Subtle laser-etched selector & forged receiver proof markings
+      ctx.save();
+      ctx.fillStyle = 'rgba(156, 164, 174, 0.24)';
+      ctx.font = 'bold 9px monospace';
+      ctx.fillText('SAFE   SEMI   AUTO', 52, 168);
+      ctx.fillText('CAL. 5.56MM  MK18 MOD 1', 268, 344);
+      ctx.strokeStyle = 'rgba(156, 164, 174, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(38, 165, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Subtle chamfered anodized edge-wear silvering
+      ctx.fillStyle = 'rgba(130, 140, 152, 0.14)';
+      ctx.fillRect(0, 0, s, 2);
+      ctx.fillRect(0, s - 2, s, 2);
+    },
+    2,
+    2,
+    true
+  );
+
   const aluHeightCanvas = makeCanvas(S, (ctx, s) => {
     const rand = makePrng(61901);
     ctx.fillStyle = '#808080';
@@ -341,28 +556,42 @@ function createTacticalTextures(t: Tracker) {
     }
     // Fine CNC toolpath lines
     for (let y = 0; y < s; y += 3) {
-      ctx.fillStyle = y % 6 === 0 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+      ctx.fillStyle = y % 6 === 0 ? 'rgba(255,255,255,0.065)' : 'rgba(0,0,0,0.065)';
       ctx.fillRect(0, y, s, 1);
     }
+    // Subtle micro-scratches in normal map
+    for (let i = 0; i < 200; i++) {
+      const x = rand() * s;
+      const y = rand() * s;
+      const len = 8 + rand() * 26;
+      const ang = (rand() - 0.5) * 0.5;
+      ctx.strokeStyle = 'rgba(62,62,62,0.4)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+      ctx.stroke();
+    }
   });
-  const aluNormal = heightCanvasToNormalTex(t, aluHeightCanvas, 1.15, 3, 3);
+  const aluNormal = heightCanvasToNormalTex(t, aluHeightCanvas, 1.18, 3, 3);
   const aluRoughness = createCanvasTex(
     t,
     S,
     (ctx, s) => {
       const rand = makePrng(61902);
-      ctx.fillStyle = '#848484';
+      ctx.fillStyle = '#7e7e7e';
       ctx.fillRect(0, 0, s, s);
-      for (let i = 0; i < 2000; i++) {
-        const v = 110 + Math.floor(rand() * 44);
+      for (let i = 0; i < 2200; i++) {
+        const v = 104 + Math.floor(rand() * 44);
         ctx.fillStyle = `rgb(${v},${v},${v})`;
         ctx.fillRect(rand() * s, rand() * s, 3, 3);
       }
-      // Subtle handling wear streaks
-      for (let i = 0; i < 280; i++) {
-        const v = 78 + Math.floor(rand() * 30);
-        ctx.fillStyle = `rgba(${v},${v},${v},0.35)`;
-        ctx.fillRect(rand() * s, rand() * s, 18 + rand() * 45, 2);
+      // Subtle oil-rubbed low-roughness handling streaks & matte carbon fouling pockets
+      for (let i = 0; i < 300; i++) {
+        const isWear = i % 3 !== 0;
+        const v = isWear ? 68 + Math.floor(rand() * 28) : 148 + Math.floor(rand() * 38);
+        ctx.fillStyle = `rgba(${v},${v},${v},0.34)`;
+        ctx.fillRect(rand() * s, rand() * s, 18 + rand() * 48, 2);
       }
     },
     3,
@@ -370,42 +599,50 @@ function createTacticalTextures(t: Tracker) {
     false
   );
 
-  // E. Picatinny Rail Wear (512x512 anodized alu with brass/mount edge abrasion)
+  // E. Picatinny Rail Wear (512x512 anodized alu with wear-brightened rail teeth & mount abrasion)
   const railDiffuse = createCanvasTex(
     t,
     S,
     (ctx, s) => {
       const rand = makePrng(68221);
-      ctx.fillStyle = '#2d3136';
+      ctx.fillStyle = '#2b2f35';
       ctx.fillRect(0, 0, s, s);
       // Anodized micro-speckle
       for (let i = 0; i < 5500; i++) {
         const d = Math.floor((rand() - 0.5) * 16);
-        ctx.fillStyle = `rgb(${45 + d},${49 + d},${54 + d})`;
+        ctx.fillStyle = `rgb(${43 + d},${47 + d},${53 + d})`;
         ctx.fillRect(rand() * s, rand() * s, 2, 2);
       }
-      // Picatinny rail edge wear & optic mount witness scratches
-      for (let i = 0; i < 320; i++) {
+      // Picatinny rail edge wear & optic mount clamp witness scratches
+      for (let i = 0; i < 420; i++) {
         const x = rand() * s;
         const y = rand() * s;
-        const len = 8 + rand() * 32;
-        const bright = 72 + Math.floor(rand() * 46);
-        ctx.fillStyle = `rgba(${bright},${bright + 3},${bright + 7},0.34)`;
-        ctx.fillRect(x, y, len, 1.5);
+        const len = 8 + rand() * 36;
+        const bright = 82 + Math.floor(rand() * 58);
+        ctx.fillStyle = `rgba(${bright},${bright + 4},${bright + 9},0.38)`;
+        ctx.fillRect(x, y, len, 1.4);
       }
-      // Crisp edge highlight bands (Picatinny lug crowns & chamfered anodized rail edges)
+      // Wear-brightened Picatinny rail teeth crowns, chamfered anodized ridges & dark recoil-lug slots
       for (let y = 0; y < s; y += 32) {
-        ctx.fillStyle = 'rgba(175,184,196,0.24)';
-        ctx.fillRect(0, y, s, 1.5);
-        ctx.fillStyle = 'rgba(135,142,152,0.16)';
-        ctx.fillRect(0, y + 1.5, s, 1.5);
-        ctx.fillStyle = 'rgba(10,12,14,0.26)';
-        ctx.fillRect(0, y + 3.5, s, 2);
+        // Brightened bare-aluminum top edge wear on each rail lug
+        ctx.fillStyle = 'rgba(202, 212, 224, 0.34)';
+        ctx.fillRect(0, y, s, 1.8);
+        ctx.fillStyle = 'rgba(154, 164, 178, 0.22)';
+        ctx.fillRect(0, y + 1.8, s, 2.0);
+        // Subtle laser-etched T-slot index tick on rail crown
+        ctx.fillStyle = 'rgba(186, 196, 208, 0.2)';
+        ctx.fillRect(s * 0.48, y + 6, 16, 1.5);
+        // Dark carbon-trapping shadow groove inside recoil slot
+        ctx.fillStyle = 'rgba(8, 10, 12, 0.34)';
+        ctx.fillRect(0, y + 4.0, s, 2.8);
       }
-      // Subtle machined side-bevel sheen along rail edges
-      ctx.fillStyle = 'rgba(180,190,204,0.14)';
-      ctx.fillRect(0, 0, 5, s);
-      ctx.fillRect(s - 5, 0, 5, s);
+      // Crisp wear-brightened machined side-bevels along Picatinny dovetail edges
+      ctx.fillStyle = 'rgba(198, 208, 222, 0.24)';
+      ctx.fillRect(0, 0, 6, s);
+      ctx.fillRect(s - 6, 0, 6, s);
+      ctx.fillStyle = 'rgba(225, 232, 242, 0.28)';
+      ctx.fillRect(0, 0, 2, s);
+      ctx.fillRect(s - 2, 0, 2, s);
     },
     2,
     2,
@@ -645,27 +882,100 @@ function createTacticalTextures(t: Tracker) {
   });
   const webbingNormal = heightCanvasToNormalTex(t, webbingHeightCanvas, 1.4, 4, 2);
 
-  // Tactical digital watch face (256x256 crisp LCD)
+  // Tactical watch face (512x512 crisp backlit LCD + luminescent Super-LumiNova dial indices)
   const watchTex = createCanvasTex(
     t,
-    256,
+    S,
     (ctx, s) => {
-      ctx.fillStyle = '#0c1611';
+      const cx = s / 2;
+      const cy = s / 2;
+
+      // Deep matte tactical dial background with subtle radial backlight glow
+      const bg = ctx.createRadialGradient(cx, cy, 18, cx, cy, s * 0.52);
+      bg.addColorStop(0, '#102118');
+      bg.addColorStop(0.7, '#09130e');
+      bg.addColorStop(1, '#050a08');
+      ctx.fillStyle = bg;
       ctx.fillRect(0, 0, s, s);
-      ctx.strokeStyle = '#2d6b4a';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(14, 14, s - 28, s - 28);
-      ctx.fillStyle = '#3ea36d';
-      ctx.fillRect(36, 36, 54, 10);
-      ctx.fillRect(164, 36, 48, 10);
-      ctx.fillStyle = '#5ee39a';
-      ctx.font = 'bold 66px monospace';
+
+      // Subtle outer chapter ring & compass track
+      ctx.strokeStyle = 'rgba(56, 134, 92, 0.36)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.435, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 60 fine minute ticks + 12 crisp luminescent Super-LumiNova dial indices
+      for (let i = 0; i < 60; i++) {
+        const ang = (i / 60) * Math.PI * 2 - Math.PI / 2;
+        const cos = Math.cos(ang);
+        const sin = Math.sin(ang);
+        const isCardinal = i % 15 === 0;
+        const isHour = i % 5 === 0;
+
+        if (isHour) {
+          const rOuter = s * 0.445;
+          const rInner = isCardinal ? s * 0.355 : s * 0.382;
+          // Subtle luminescent green-cyan glow halo around hour baton
+          ctx.strokeStyle = isCardinal ? 'rgba(130, 255, 184, 0.35)' : 'rgba(110, 240, 170, 0.24)';
+          ctx.lineWidth = isCardinal ? 14 : 9;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(cx + cos * rInner, cy + sin * rInner);
+          ctx.lineTo(cx + cos * rOuter, cy + sin * rOuter);
+          ctx.stroke();
+
+          // Crisp luminous index core
+          ctx.strokeStyle = isCardinal ? '#b6ffcf' : '#7ef2ae';
+          ctx.lineWidth = isCardinal ? 6.5 : 4;
+          ctx.beginPath();
+          ctx.moveTo(cx + cos * rInner, cy + sin * rInner);
+          ctx.lineTo(cx + cos * rOuter, cy + sin * rOuter);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = 'rgba(92, 180, 132, 0.35)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(cx + cos * (s * 0.415), cy + sin * (s * 0.415));
+          ctx.lineTo(cx + cos * (s * 0.44), cy + sin * (s * 0.44));
+          ctx.stroke();
+        }
+      }
+
+      // 12 o'clock luminous triangle pip
+      ctx.fillStyle = '#c8ffd8';
+      ctx.beginPath();
+      ctx.moveTo(cx, s * 0.048);
+      ctx.lineTo(cx - 11, s * 0.095);
+      ctx.lineTo(cx + 11, s * 0.095);
+      ctx.closePath();
+      ctx.fill();
+
+      // Inner tactical LCD window frame
+      ctx.strokeStyle = 'rgba(64, 150, 104, 0.55)';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(s * 0.19, s * 0.27, s * 0.62, s * 0.46);
+
+      // Top status micro-bars (NV / GPS / BATT)
+      ctx.fillStyle = '#4ad18a';
+      ctx.fillRect(s * 0.22, s * 0.305, 58, 9);
+      ctx.fillStyle = 'rgba(74, 209, 138, 0.55)';
+      ctx.fillRect(s * 0.64, s * 0.305, 62, 9);
+
+      // Primary glowing tactical time readout
+      ctx.fillStyle = 'rgba(116, 255, 178, 0.28)';
+      ctx.font = 'bold 92px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('22:41', s / 2, s / 2 + 6);
-      ctx.fillStyle = '#338457';
-      ctx.font = 'bold 30px monospace';
-      ctx.fillText('HDG 318', s / 2, s - 46);
+      ctx.fillText('22:41', cx, cy + 4);
+      ctx.fillStyle = '#7dffb8';
+      ctx.font = 'bold 88px monospace';
+      ctx.fillText('22:41', cx, cy + 4);
+
+      // Heading & baro sub-readout
+      ctx.fillStyle = '#52c286';
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText('HDG 318°', cx, s * 0.665);
     },
     1,
     1,
@@ -674,8 +984,75 @@ function createTacticalTextures(t: Tracker) {
   );
 
   // -------------------------------------------------------------------------
-  // High-Res Procedural Optic Reticle Textures (512x512 razor-sharp alpha)
+  // High-Res Procedural Optic Reticle & AR Lens Roughness Textures
   // -------------------------------------------------------------------------
+
+  // Radial optic lens roughness map (256x256): crystal-clear center sight window,
+  // faint peripheral rim dust specks & subtle bezel fingerprint smudges near edge
+  const opticLensRoughness = createCanvasTex(
+    t,
+    256,
+    (ctx, s) => {
+      const rand = makePrng(90417);
+      const cx = s / 2;
+      const cy = s / 2;
+
+      // Ultra-clean optical center (roughness factor ~0.04)
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(0, 0, s, s);
+
+      // Soft radial transition to faint peripheral rim haze/oil near bezel
+      const rim = ctx.createRadialGradient(cx, cy, s * 0.31, cx, cy, s * 0.52);
+      rim.addColorStop(0, 'rgba(10, 10, 10, 0)');
+      rim.addColorStop(0.55, 'rgba(42, 42, 42, 0.28)');
+      rim.addColorStop(0.85, 'rgba(92, 92, 92, 0.58)');
+      rim.addColorStop(1, 'rgba(128, 128, 128, 0.78)');
+      ctx.fillStyle = rim;
+      ctx.fillRect(0, 0, s, s);
+
+      // Faint peripheral fingerprint / bezel-edge oil smudges (strictly outside center sightline)
+      for (let i = 0; i < 16; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = s * (0.37 + rand() * 0.13);
+        const px = cx + Math.cos(ang) * dist;
+        const py = cy + Math.sin(ang) * dist;
+        const rx = 10 + rand() * 18;
+        const ry = 6 + rand() * 12;
+        const g = ctx.createRadialGradient(px, py, 1, px, py, Math.max(rx, ry));
+        g.addColorStop(0, 'rgba(116, 116, 116, 0.42)');
+        g.addColorStop(0.65, 'rgba(72, 72, 72, 0.18)');
+        g.addColorStop(1, 'rgba(10, 10, 10, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.ellipse(px, py, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Fine peripheral rim dust specks (outside r > 0.34 * s so center reticle stays razor clear)
+      for (let i = 0; i < 190; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = s * (0.34 + rand() * 0.16);
+        const px = cx + Math.cos(ang) * dist;
+        const py = cy + Math.sin(ang) * dist;
+        const v = 90 + Math.floor(rand() * 95);
+        ctx.fillStyle = `rgba(${v},${v},${v},${0.25 + rand() * 0.4})`;
+        ctx.fillRect(px, py, 1 + rand() * 1.4, 1 + rand() * 1.4);
+      }
+
+      // Guarantee dead-center optical window stays pristine
+      const clearCenter = ctx.createRadialGradient(cx, cy, s * 0.2, cx, cy, s * 0.33);
+      clearCenter.addColorStop(0, 'rgba(8, 8, 8, 1)');
+      clearCenter.addColorStop(1, 'rgba(8, 8, 8, 0)');
+      ctx.fillStyle = clearCenter;
+      ctx.beginPath();
+      ctx.arc(cx, cy, s * 0.33, 0, Math.PI * 2);
+      ctx.fill();
+    },
+    1,
+    1,
+    false,
+    true
+  );
 
   // Crisp 2-MOA red dot reticle (RMR / Aimpoint Micro)
   const redDotReticleTex = createCanvasTex(
@@ -804,43 +1181,75 @@ function createTacticalTextures(t: Tracker) {
     true
   );
 
-  // Biological human wrist/knuckle skin PBR maps (256x256 warm dermal tone, pores, fine wrist creases, sheen roughness)
-  const SS = 256;
+  // Biological human wrist skin PBR maps (512x512 warm dermal tone, fine pores, tendons, subtle veins, wrist creases)
+  const SS = 512;
   const skinDiffuse = createCanvasTex(
     t,
     SS,
     (ctx, s) => {
       const rand = makePrng(73109);
-      ctx.fillStyle = '#d8ad8e';
+      ctx.fillStyle = '#d6a88a';
       ctx.fillRect(0, 0, s, s);
-      // Warm subsurface-like capillary blush & tonal variation
-      for (let i = 0; i < 38; i++) {
+
+      // Warm subsurface-like capillary blush & natural epidermal mottling
+      for (let i = 0; i < 64; i++) {
         const cx = rand() * s;
         const cy = rand() * s;
-        const rx = 18 + rand() * 44;
-        const ry = 14 + rand() * 34;
-        const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
-        g.addColorStop(0, i % 3 !== 0 ? 'rgba(202, 126, 108, 0.16)' : 'rgba(170, 134, 112, 0.14)');
-        g.addColorStop(1, 'rgba(216, 173, 142, 0)');
+        const rx = 28 + rand() * 78;
+        const ry = 20 + rand() * 58;
+        const g = ctx.createRadialGradient(cx, cy, 3, cx, cy, Math.max(rx, ry));
+        g.addColorStop(
+          0,
+          i % 4 === 0
+            ? 'rgba(210, 128, 108, 0.17)'
+            : i % 4 === 1
+              ? 'rgba(176, 134, 108, 0.14)'
+              : 'rgba(232, 194, 166, 0.12)'
+        );
+        g.addColorStop(1, 'rgba(214, 168, 138, 0)');
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.ellipse(cx, cy, rx, ry, rand() * Math.PI, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Subtle forearm/wrist hair & micro-pigment speckle
-      for (let i = 0; i < 2400; i++) {
-        ctx.fillStyle = rand() > 0.45 ? 'rgba(138, 88, 70, 0.085)' : 'rgba(255, 232, 214, 0.075)';
+
+      // Faint sub-dermal superficial wrist veins (subtle cool olive-blue undertone)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(92, 118, 122, 0.085)';
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 5; i++) {
+        const x = s * (0.14 + i * 0.18 + (rand() - 0.5) * 0.06);
+        ctx.lineWidth = 4.5 + rand() * 4.5;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.bezierCurveTo(
+          x + (rand() - 0.5) * 32,
+          s * 0.35,
+          x + (rand() - 0.5) * 32,
+          s * 0.7,
+          x + (rand() - 0.5) * 18,
+          s
+        );
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Fine dermal pore & micro-pigment speckle
+      for (let i = 0; i < 6800; i++) {
+        ctx.fillStyle = rand() > 0.45 ? 'rgba(136, 86, 68, 0.08)' : 'rgba(255, 232, 214, 0.07)';
         ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), 2, 2);
       }
-      ctx.strokeStyle = 'rgba(72, 54, 42, 0.13)';
-      ctx.lineWidth = 0.8;
-      for (let i = 0; i < 140; i++) {
+
+      // Fine forearm/wrist vellus hair strokes
+      ctx.strokeStyle = 'rgba(68, 50, 38, 0.14)';
+      ctx.lineWidth = 0.85;
+      for (let i = 0; i < 320; i++) {
         const x = rand() * s;
         const y = rand() * s;
-        const len = 3 + rand() * 5;
+        const len = 4 + rand() * 8;
         ctx.beginPath();
         ctx.moveTo(x, y);
-        ctx.lineTo(x + 1.5, y + len);
+        ctx.lineTo(x + 1.8, y + len);
         ctx.stroke();
       }
     },
@@ -853,42 +1262,63 @@ function createTacticalTextures(t: Tracker) {
     const rand = makePrng(73110);
     ctx.fillStyle = '#808080';
     ctx.fillRect(0, 0, s, s);
-    for (let i = 0; i < 5400; i++) {
-      const v = rand() > 0.35 ? 114 + Math.floor(rand() * 28) : 86 + Math.floor(rand() * 22);
-      ctx.fillStyle = `rgb(${v},${v},${v})`;
-      ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), 1.5, 1.5);
+
+    // Subtle longitudinal wrist flexor tendon ridges & shallow valleys
+    for (let i = 0; i < 4; i++) {
+      const tx = s * (0.16 + i * 0.22);
+      const grad = ctx.createLinearGradient(tx - 24, 0, tx + 24, 0);
+      grad.addColorStop(0, 'rgba(116, 116, 116, 0)');
+      grad.addColorStop(0.5, 'rgba(164, 164, 164, 0.24)');
+      grad.addColorStop(1, 'rgba(116, 116, 116, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(tx - 24, 0, 48, s);
     }
-    // Fine transverse wrist skin creases
-    ctx.strokeStyle = 'rgba(78, 78, 78, 0.28)';
-    ctx.lineWidth = 1.1;
-    for (let i = 0; i < 16; i++) {
+
+    // Fine multi-scale dermal pores & micro-cell polygonal grain
+    for (let i = 0; i < 16000; i++) {
+      const isPore = rand() > 0.68;
+      const v = isPore ? 76 + Math.floor(rand() * 26) : 118 + Math.floor(rand() * 28);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), isPore ? 1.5 : 2, isPore ? 1.5 : 2);
+    }
+
+    // Fine transverse wrist flexion creases
+    ctx.strokeStyle = 'rgba(70, 70, 70, 0.3)';
+    ctx.lineWidth = 1.4;
+    for (let i = 0; i < 24; i++) {
       const y = rand() * s;
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.quadraticCurveTo(s * 0.5, y + (rand() - 0.5) * 10, s, y + (rand() - 0.5) * 6);
+      ctx.quadraticCurveTo(s * 0.5, y + (rand() - 0.5) * 14, s, y + (rand() - 0.5) * 9);
       ctx.stroke();
     }
   });
-  const skinNormal = heightCanvasToNormalTex(t, skinHeightCanvas, 0.95, 2, 2);
+  const skinNormal = heightCanvasToNormalTex(t, skinHeightCanvas, 1.05, 2, 2);
 
   const skinRoughness = createCanvasTex(
     t,
     SS,
     (ctx, s) => {
       const rand = makePrng(73111);
-      ctx.fillStyle = '#a4a4a4';
+      ctx.fillStyle = '#9c9c9c';
       ctx.fillRect(0, 0, s, s);
-      for (let i = 0; i < 24; i++) {
+      // Natural dermal lipid / pore micro-roughness variation
+      for (let i = 0; i < 48; i++) {
         const cx = rand() * s;
         const cy = rand() * s;
-        const r = 14 + rand() * 34;
+        const r = 20 + rand() * 54;
         const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, r);
-        g.addColorStop(0, i % 2 === 0 ? 'rgba(126,126,126,0.34)' : 'rgba(182,182,182,0.28)');
-        g.addColorStop(1, 'rgba(164,164,164,0)');
+        g.addColorStop(0, i % 2 === 0 ? 'rgba(112,112,112,0.34)' : 'rgba(182,182,182,0.28)');
+        g.addColorStop(1, 'rgba(156,156,156,0)');
         ctx.fillStyle = g;
         ctx.beginPath();
         ctx.arc(cx, cy, r, 0, Math.PI * 2);
         ctx.fill();
+      }
+      for (let i = 0; i < 4500; i++) {
+        const v = 128 + Math.floor(rand() * 56);
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.fillRect(Math.floor(rand() * s), Math.floor(rand() * s), 2, 2);
       }
     },
     2,
@@ -952,8 +1382,11 @@ function createTacticalTextures(t: Tracker) {
     stippleRoughness,
     polymerNormal,
     polymerRoughness,
+    slideDiffuse,
     slideNormal,
     slideRoughness,
+    darkSteelDiffuse,
+    aluDiffuse,
     aluNormal,
     aluRoughness,
     railDiffuse,
@@ -971,6 +1404,7 @@ function createTacticalTextures(t: Tracker) {
     corduraNormal,
     webbingNormal,
     watchTex,
+    opticLensRoughness,
     redDotReticleTex,
     holoReticleTex,
   };
@@ -979,6 +1413,8 @@ function createTacticalTextures(t: Tracker) {
 export function createWeaponMaterials(t: Tracker): WeaponMaterials {
   const std = (color: number, roughness: number, metalness: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) =>
     t.mat(new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra }));
+  const phys = (color: number, roughness: number, metalness: number, extra?: Partial<THREE.MeshPhysicalMaterialParameters>) =>
+    t.mat(new THREE.MeshPhysicalMaterial({ color, roughness, metalness, ...extra }));
 
   const tex = createTacticalTextures(t);
 
@@ -1009,32 +1445,50 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
       normalScale: new THREE.Vector2(1.1, 1.1),
       roughnessMap: tex.stippleRoughness,
     }),
-    slide: std(0x17191c, 0.36, 0.88, {
+    slide: phys(0xffffff, 0.34, 0.88, {
+      map: tex.slideDiffuse,
       normalMap: tex.slideNormal,
-      normalScale: new THREE.Vector2(0.42, 0.42),
+      normalScale: new THREE.Vector2(0.46, 0.46),
       roughnessMap: tex.slideRoughness,
-    }), // nDLC / blued steel
-    steel: std(0x2c3036, 0.3, 0.86, {
-      normalMap: tex.slideNormal,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      roughnessMap: tex.slideRoughness,
-    }),
-    darkSteel: std(0x1f2227, 0.42, 0.78, {
+      clearcoat: 0.28,
+      clearcoatRoughness: 0.3,
+      envMapIntensity: 1.28,
+    }), // nDLC / blued steel with gun-oil clearcoat & micro-scratches
+    steel: phys(0x31363d, 0.28, 0.88, {
       normalMap: tex.slideNormal,
       normalScale: new THREE.Vector2(0.36, 0.36),
       roughnessMap: tex.slideRoughness,
-    }),
-    alu: std(0x202327, 0.52, 0.62, {
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.31,
+      envMapIntensity: 1.24,
+    }), // machined barrel / controls / hardware steel
+    darkSteel: phys(0xe8ebef, 0.4, 0.8, {
+      map: tex.darkSteelDiffuse,
+      normalMap: tex.slideNormal,
+      normalScale: new THREE.Vector2(0.4, 0.4),
+      roughnessMap: tex.slideRoughness,
+      clearcoat: 0.2,
+      clearcoatRoughness: 0.38,
+      envMapIntensity: 1.18,
+    }), // parkerized steel / scope tube / optic housings with muzzle fouling
+    alu: phys(0xf2f4f7, 0.48, 0.66, {
+      map: tex.aluDiffuse,
       normalMap: tex.aluNormal,
-      normalScale: new THREE.Vector2(0.5, 0.5),
+      normalScale: new THREE.Vector2(0.52, 0.52),
       roughnessMap: tex.aluRoughness,
-    }), // hard-anodized Type III
-    aluLight: std(0xffffff, 0.4, 0.72, {
+      clearcoat: 0.18,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 1.16,
+    }), // hard-anodized Type III upper/lower receiver & handguard
+    aluLight: phys(0xffffff, 0.38, 0.76, {
       map: tex.railDiffuse,
       normalMap: tex.aluNormal,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.58, 0.58),
       roughnessMap: tex.aluRoughness,
-    }), // Picatinny rail wear & crisp anodized edge sheen
+      clearcoat: 0.22,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 1.28,
+    }), // wear-brightened Picatinny rail teeth & crisp anodized edge sheen
     fde: std(0x5d5242, 0.64, 0.2, {
       normalMap: tex.polymerNormal,
       normalScale: new THREE.Vector2(0.4, 0.4),
@@ -1075,16 +1529,20 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
     }),
     skin: t.mat(
       new THREE.MeshPhysicalMaterial({
-        color: 0xd4a688,
-        roughness: 0.66,
+        color: 0xd8ab8e,
+        roughness: 0.62,
         metalness: 0.0,
         map: tex.skinDiffuse,
         normalMap: tex.skinNormal,
-        normalScale: new THREE.Vector2(0.45, 0.45),
+        normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: tex.skinRoughness,
-        sheen: 0.38,
-        sheenRoughness: 0.62,
-        sheenColor: new THREE.Color(0xdc8872),
+        sheen: 0.46,
+        sheenRoughness: 0.58,
+        sheenColor: new THREE.Color(0xe6967e),
+        clearcoat: 0.12,
+        clearcoatRoughness: 0.52,
+        specularIntensity: 0.45,
+        specularColor: new THREE.Color(0xffe4d6),
       })
     ),
     sleeve: t.mat(
@@ -1159,28 +1617,45 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
     opticGlass: t.mat(
       new THREE.MeshPhysicalMaterial({
         color: 0x4fb4c8,
-        roughness: 0.05,
-        metalness: 0.12,
+        roughness: 0.42,
+        roughnessMap: tex.opticLensRoughness,
+        metalness: 0.08,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.04,
+        clearcoatRoughness: 0.03,
+        iridescence: 0.85,
+        iridescenceIOR: 1.38,
+        iridescenceThicknessRange: [260, 420],
         ior: 1.52,
-        envMapIntensity: 1.35,
+        envMapIntensity: 1.45,
         transparent: true,
-        opacity: 0.14,
+        opacity: 0.13,
         reflectivity: 0.92,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     ),
-    scopeLens: std(0x26586a, 0.045, 0.9, {
-      emissive: 0x0b222c,
-      emissiveIntensity: 0.42,
-      envMapIntensity: 1.4,
-      transparent: true,
-      opacity: 0.56,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
+    scopeLens: t.mat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0x1e4c5c,
+        roughness: 0.42,
+        roughnessMap: tex.opticLensRoughness,
+        metalness: 0.18,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.03,
+        iridescence: 0.95,
+        iridescenceIOR: 1.38,
+        iridescenceThicknessRange: [280, 460],
+        ior: 1.52,
+        reflectivity: 0.95,
+        emissive: 0x091e26,
+        emissiveIntensity: 0.35,
+        envMapIntensity: 1.55,
+        transparent: true,
+        opacity: 0.54,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    ),
     redDotReticle: t.mat(
       new THREE.MeshBasicMaterial({
         map: tex.redDotReticleTex,
@@ -1795,8 +2270,13 @@ function buildArticulatedArm(g: Gfx, mats: WeaponMaterials, spec: ArmSpec): void
         g.box(0.0045, 0.006, 0.0065, mats.darkSteel, [lx, ly, rr + 0.001], wg);
       }
     }
-    // Recessed tactical green LCD watch face
+    // Recessed tactical green LCD watch face with luminescent dial indices
     g.box(0.021, 0.025, 0.0014, mats.watchFace, [0, 0, rr + 0.0086], wg);
+    // Thin anti-reflective sapphire watch crystal over the dial
+    const crystal = g.box(0.0212, 0.0252, 0.0002, mats.opticGlass, [0, 0, rr + 0.0096], wg);
+    crystal.renderOrder = 2;
+    // Subtle luminous 12 o'clock bezel index pip
+    g.box(0.0022, 0.0014, 0.0005, mats.tritium, [0, 0.0145, rr + 0.0091], wg);
     // Side tactical pusher buttons
     g.box(0.004, 0.006, 0.005, mats.steel, [0.017, 0.007, rr + 0.0025], wg);
     g.box(0.004, 0.006, 0.005, mats.steel, [0.017, -0.007, rr + 0.0025], wg);
@@ -2053,10 +2533,13 @@ export function buildPistol(
   g.inst(0.0008, 0.019, 0.0017, mats.black, serr, slide);
   // Ejection port (right) + machined steel chamber/barrel hood highlight
   const pistolMachinedSteel = t.mat(
-    new THREE.MeshStandardMaterial({
-      color: 0x86909d,
-      roughness: 0.21,
+    new THREE.MeshPhysicalMaterial({
+      color: 0x8a94a2,
+      roughness: 0.2,
       metalness: 0.94,
+      clearcoat: 0.26,
+      clearcoatRoughness: 0.28,
+      envMapIntensity: 1.32,
     })
   );
   g.box(0.0008, 0.0125, 0.038, mats.black, [0.0134, 0.0262, -0.02], slide);
@@ -2321,10 +2804,13 @@ export function buildCarbine(
   g.rbox(0.0355, 0.042, 0.06, 0.004, mats.alu, [0, -0.04, -0.044]);
   // Rail base + picatinny teeth + crisp machined rail edge sheen
   const carbineMachinedSteel = t.mat(
-    new THREE.MeshStandardMaterial({
-      color: 0x86909d,
-      roughness: 0.21,
+    new THREE.MeshPhysicalMaterial({
+      color: 0x8a94a2,
+      roughness: 0.2,
       metalness: 0.94,
+      clearcoat: 0.26,
+      clearcoatRoughness: 0.28,
+      envMapIntensity: 1.32,
     })
   );
   g.rbox(0.016, 0.0045, 0.465, 0.001, mats.alu, [0, 0.0385, -0.1675]);

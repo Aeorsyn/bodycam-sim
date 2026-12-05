@@ -434,13 +434,18 @@ function buildConcreteFloor(
     rCtx.stroke();
   }
 
-  // Grime, tire rubber & oil stains
+  // Grime, tire rubber & oil/grease seepage halos
   for (let i = 0; i < 18; i++) {
     const x = rng() * TEX_SIZE;
     const y = rng() * TEX_SIZE;
     const rx = 50 + rng() * 150;
     const ry = 42 + rng() * 130;
     const isOil = i < 5;
+    if (isOil) {
+      // Outer capillary oil-seepage halo (warm brownish-slate diffusion ring)
+      drawWrappedBlob(aCtx, x, y, rx * 1.28, ry * 1.28, 'rgba(42, 37, 30, 0.24)', 'rgba(42, 37, 30, 0)');
+      drawWrappedBlob(rCtx, x, y, rx * 1.12, ry * 1.12, 'rgba(104, 104, 104, 0.42)', 'rgba(104, 104, 104, 0)');
+    }
     drawWrappedBlob(
       aCtx,
       x,
@@ -453,6 +458,16 @@ function buildConcreteFloor(
     if (isOil) {
       drawWrappedBlob(rCtx, x, y, rx * 0.85, ry * 0.85, 'rgba(72, 72, 72, 0.72)', 'rgba(72, 72, 72, 0)');
     }
+  }
+
+  // Subtle calcium efflorescence & mineral mottling patches
+  for (let i = 0; i < 14; i++) {
+    const x = rng() * TEX_SIZE;
+    const y = rng() * TEX_SIZE;
+    const rx = 28 + rng() * 88;
+    const ry = 22 + rng() * 74;
+    drawWrappedBlob(aCtx, x, y, rx, ry, 'rgba(176, 178, 170, 0.12)', 'rgba(176, 178, 170, 0)');
+    drawWrappedBlob(rCtx, x, y, rx * 0.85, ry * 0.85, 'rgba(240, 240, 240, 0.28)', 'rgba(240, 240, 240, 0)');
   }
 
   // Subtle wet / damp puddle patches (darkens albedo slightly, drops roughness sharply for flashlight specular)
@@ -482,6 +497,16 @@ function buildConcreteFloor(
     aCtx.lineTo(j + 5, TEX_SIZE);
     aCtx.moveTo(0, j + 5);
     aCtx.lineTo(TEX_SIZE, j + 5);
+    aCtx.stroke();
+
+    // Hairline mineral efflorescence bloom flanking joint seams
+    aCtx.strokeStyle = 'rgba(178, 180, 174, 0.11)';
+    aCtx.lineWidth = 14;
+    aCtx.beginPath();
+    aCtx.moveTo(j, 0);
+    aCtx.lineTo(j, TEX_SIZE);
+    aCtx.moveTo(0, j);
+    aCtx.lineTo(TEX_SIZE, j);
     aCtx.stroke();
 
     // Dark recessed groove
@@ -523,16 +548,21 @@ function buildConcreteFloor(
     rCtx.lineTo(TEX_SIZE, j);
     rCtx.stroke();
 
-    // Small chipped concrete spalls along the joint rim
-    for (let s = 0; s < 22; s++) {
+    // Small chipped concrete spalls & exposed aggregate along both vertical & horizontal joint rims
+    for (let s = 0; s < 30; s++) {
       const pos = rng() * TEX_SIZE;
       const side = rng() > 0.5 ? 5 : -5;
-      const cw = 3 + rng() * 9;
+      const cw = 3 + rng() * 10;
       const ch = 2 + rng() * 5;
-      aCtx.fillStyle = 'rgba(130, 132, 128, 0.35)';
-      aCtx.fillRect(j + side - cw * 0.5, pos, cw, ch);
-      hCtx.fillStyle = '#424242';
-      hCtx.fillRect(j + side - cw * 0.5, pos, cw, ch);
+      const horiz = s >= 18;
+      const sx = horiz ? pos : j + side - cw * 0.5;
+      const sy = horiz ? j + side - ch * 0.5 : pos;
+      aCtx.fillStyle = 'rgba(134, 136, 130, 0.36)';
+      aCtx.fillRect(sx, sy, horiz ? ch : cw, horiz ? cw : ch);
+      hCtx.fillStyle = '#3e3e3e';
+      hCtx.fillRect(sx, sy, horiz ? ch : cw, horiz ? cw : ch);
+      rCtx.fillStyle = '#efefef';
+      rCtx.fillRect(sx, sy, horiz ? ch : cw, horiz ? cw : ch);
     }
   }
 
@@ -795,12 +825,22 @@ function buildConcreteWall(
     hCtx.stroke();
   }
 
-  // Subtle grime gradient near baseboard (bottom edge)
+  // Subtle grime gradient & capillary damp mottling near baseboard (bottom edge)
   const baseGrad = aCtx.createLinearGradient(0, TEX_SIZE * 0.72, 0, TEX_SIZE);
   baseGrad.addColorStop(0, 'rgba(20, 21, 19, 0)');
   baseGrad.addColorStop(1, 'rgba(20, 21, 19, 0.40)');
   aCtx.fillStyle = baseGrad;
   aCtx.fillRect(0, TEX_SIZE * 0.72, TEX_SIZE, TEX_SIZE * 0.28);
+
+  // Chalky hairline efflorescence & mineral salt mottling along formwork seams & damp base
+  for (let i = 0; i < 16; i++) {
+    const sx = rng() * TEX_SIZE;
+    const sy = i < 8 ? Math.floor(rng() * 3) * panelH + 4 + rng() * 14 : TEX_SIZE * (0.64 + rng() * 0.30);
+    const rx = 24 + rng() * 72;
+    const ry = 10 + rng() * 28;
+    drawWrappedBlob(aCtx, sx, sy, rx, ry, 'rgba(186, 188, 180, 0.14)', 'rgba(186, 188, 180, 0)');
+    drawWrappedBlob(rCtx, sx, sy, rx * 0.8, ry * 0.8, 'rgba(242, 242, 242, 0.30)', 'rgba(242, 242, 242, 0)');
+  }
 
   addSpeckleGrit(aCtx, rng, 8000, 0.24, 0.14, 2.0);
   addSpeckleGrit(hCtx, rng, 7000, 0.34, 0.22, 2.0);
@@ -873,8 +913,8 @@ function buildBrickOrBlockWall(
       hCtx.fillStyle = `rgb(${bVal}, ${bVal}, ${bVal})`;
       hCtx.fillRect(bx + 4, by + 4, bw - 8, bh - 8);
 
-      // Occasional chipped brick/block corner or edge spall
-      if (rng() > 0.58) {
+      // Occasional chipped brick/block corner or spalled mortar edge
+      if (rng() > 0.48) {
         const cornerX = rng() > 0.5 ? bx : bx + bw - 14;
         const cornerY = rng() > 0.5 ? by : by + bh - 12;
         const cw = 8 + rng() * 14;
@@ -883,6 +923,17 @@ function buildBrickOrBlockWall(
         aCtx.fillRect(cornerX, cornerY, cw, ch);
         hCtx.fillStyle = '#484848';
         hCtx.fillRect(cornerX, cornerY, cw, ch);
+      }
+
+      // Crumbly spalled mortar lip erosion along top/bottom block rims
+      if (rng() > 0.55) {
+        const ex = bx + 12 + rng() * Math.max(10, bw - 48);
+        const ey = rng() > 0.5 ? by - 2 : by + bh - 3;
+        const ew = 10 + rng() * 24;
+        aCtx.fillStyle = 'rgba(42, 43, 40, 0.65)';
+        aCtx.fillRect(ex, ey, ew, 5);
+        hCtx.fillStyle = '#181818';
+        hCtx.fillRect(ex, ey, ew, 5);
       }
 
       // Roughness per block
@@ -907,8 +958,23 @@ function buildBrickOrBlockWall(
   hCtx.drawImage(microNoise, 0, 0, TEX_SIZE, TEX_SIZE);
   hCtx.globalAlpha = 1.0;
 
+  // Hairline efflorescence mineral seepage creeping out from mortar joints
+  for (let r = 0; r < rows; r++) {
+    if (rng() > 0.45) continue;
+    const my = r * blockH;
+    const mx = rng() * TEX_SIZE;
+    const mw = 48 + rng() * 130;
+    const mh = 12 + rng() * 26;
+    const eGrad = aCtx.createLinearGradient(mx, my, mx, my + mh);
+    eGrad.addColorStop(0, 'rgba(196, 196, 188, 0.22)');
+    eGrad.addColorStop(0.6, 'rgba(186, 186, 178, 0.10)');
+    eGrad.addColorStop(1, 'rgba(186, 186, 178, 0)');
+    aCtx.fillStyle = eGrad;
+    aCtx.fillRect(mx, my, mw, mh);
+  }
+
   // Efflorescence / dusty mineral blotches & grime
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     const x = rng() * TEX_SIZE;
     const y = rng() * TEX_SIZE;
     const rad = 50 + rng() * 110;
@@ -1009,6 +1075,23 @@ function buildRustedMetal(
       aCtx.fillStyle = dGrad;
       aCtx.fillRect(rx - 4, ry, 8, dLen);
 
+      // Oil/grease seepage halo around rivet fastener
+      const gHalo = aCtx.createRadialGradient(rx, ry, 4, rx, ry, 17);
+      gHalo.addColorStop(0, 'rgba(20, 18, 16, 0.42)');
+      gHalo.addColorStop(1, 'rgba(20, 18, 16, 0)');
+      aCtx.fillStyle = gHalo;
+      aCtx.beginPath();
+      aCtx.arc(rx, ry, 17, 0, Math.PI * 2);
+      aCtx.fill();
+
+      const rgHalo = rCtx.createRadialGradient(rx, ry, 4, rx, ry, 16);
+      rgHalo.addColorStop(0, 'rgba(54, 54, 54, 0.55)');
+      rgHalo.addColorStop(1, 'rgba(54, 54, 54, 0)');
+      rCtx.fillStyle = rgHalo;
+      rCtx.beginPath();
+      rCtx.arc(rx, ry, 16, 0, Math.PI * 2);
+      rCtx.fill();
+
       // Rivet head
       aCtx.fillStyle = '#5c646a';
       aCtx.beginPath();
@@ -1030,18 +1113,21 @@ function buildRustedMetal(
     }
   }
 
-  // Layered pitted rust blotches & vertical oxidation streaks
+  // Layered pitted rust blotches, ochre oxide blister rims & vertical oxidation streaks
   for (let i = 0; i < 34; i++) {
     const x = rng() * TEX_SIZE;
     const y = rng() * TEX_SIZE;
     const rx = 24 + rng() * 84;
     const ry = 40 + rng() * 165;
+    // Outer lighter orange-ochre rust creep halo
+    drawWrappedBlob(aCtx, x, y, rx * 1.18, ry * 1.12, 'rgba(146, 76, 34, 0.34)', 'rgba(146, 76, 34, 0)');
     const rustCol = rng() > 0.4 ? 'rgba(118, 56, 28, 0.72)' : 'rgba(84, 38, 22, 0.78)';
     drawWrappedBlob(aCtx, x, y, rx, ry, rustCol, 'rgba(84, 38, 22, 0)');
     // Rust is matte dielectric (high roughness, low metalness)
     drawWrappedBlob(rCtx, x, y, rx, ry, 'rgba(238, 238, 238, 0.94)', 'rgba(238, 238, 238, 0)');
     drawWrappedBlob(mCtx, x, y, rx, ry, 'rgba(22, 22, 22, 0.94)', 'rgba(22, 22, 22, 0)');
-    // Pitted rust relief
+    // Raised blister rim transitioning to pitted rust core in heightfield
+    drawWrappedBlob(hCtx, x, y, rx * 0.95, ry * 0.95, 'rgba(156, 156, 156, 0.24)', 'rgba(156, 156, 156, 0)');
     drawWrappedBlob(hCtx, x, y, rx * 0.7, ry * 0.7, 'rgba(92, 92, 92, 0.45)', 'rgba(92, 92, 92, 0)');
   }
 
@@ -1267,7 +1353,49 @@ function buildWoodCrate(
   aCtx.strokeRect(112, 232, 470, 202);
   aCtx.restore();
 
-  // Weathering grunge & micro wood grain
+  // Weathering grunge, micro wood grain & fine open-pore vessels
+  for (let i = 0; i < 2400; i++) {
+    const px = rng() * TEX_SIZE;
+    const py = rng() * TEX_SIZE;
+    const plen = 8 + rng() * 24;
+    aCtx.fillStyle = 'rgba(38, 25, 14, 0.22)';
+    aCtx.fillRect(px, py, plen, 1.1);
+    hCtx.fillStyle = 'rgba(62, 62, 62, 0.26)';
+    hCtx.fillRect(px, py, plen, 1.1);
+  }
+
+  // Subtle horizontal drying checks / weathered splinter hairlines
+  for (let i = 0; i < 16; i++) {
+    let sx = rng() * TEX_SIZE;
+    let sy = rng() * TEX_SIZE;
+    aCtx.strokeStyle = 'rgba(28, 18, 10, 0.52)';
+    aCtx.lineWidth = 1.2;
+    hCtx.strokeStyle = '#242424';
+    hCtx.lineWidth = 1.8;
+    aCtx.beginPath();
+    hCtx.beginPath();
+    aCtx.moveTo(sx, sy);
+    hCtx.moveTo(sx, sy);
+    for (let s = 0; s < 6; s++) {
+      sx += 14 + rng() * 22;
+      sy += (rng() - 0.5) * 4.5;
+      aCtx.lineTo(sx, sy);
+      hCtx.lineTo(sx, sy);
+    }
+    aCtx.stroke();
+    hCtx.stroke();
+  }
+
+  // Subtle handling grease / damp warehouse floor stain blotches
+  for (let i = 0; i < 8; i++) {
+    const x = rng() * TEX_SIZE;
+    const y = rng() * TEX_SIZE;
+    const rx = 40 + rng() * 95;
+    const ry = 28 + rng() * 70;
+    drawWrappedBlob(aCtx, x, y, rx, ry, 'rgba(32, 24, 16, 0.22)', 'rgba(32, 24, 16, 0)');
+    drawWrappedBlob(rCtx, x, y, rx * 0.85, ry * 0.85, 'rgba(136, 136, 136, 0.42)', 'rgba(136, 136, 136, 0)');
+  }
+
   aCtx.globalAlpha = 0.20;
   aCtx.drawImage(fineNoise, 0, 0, TEX_SIZE, TEX_SIZE);
   aCtx.globalAlpha = 0.14;
@@ -1570,6 +1698,15 @@ function buildSteelTarget(
       aCtx.stroke();
     }
 
+    // Subtle carbon/powder scorch halo flanking bullet impact
+    const scorch = aCtx.createRadialGradient(sx, sy, sr * 0.45, sx, sy, sr * 1.65);
+    scorch.addColorStop(0, 'rgba(18, 18, 20, 0.42)');
+    scorch.addColorStop(1, 'rgba(18, 18, 20, 0)');
+    aCtx.fillStyle = scorch;
+    aCtx.beginPath();
+    aCtx.arc(sx, sy, sr * 1.65, 0, Math.PI * 2);
+    aCtx.fill();
+
     // Bright silvery splatter halo
     const grad = aCtx.createRadialGradient(sx, sy, 2, sx, sy, sr);
     grad.addColorStop(0, 'rgba(222, 226, 232, 0.94)');
@@ -1599,6 +1736,21 @@ function buildSteelTarget(
     hCtx.fillStyle = hGrad;
     hCtx.beginPath();
     hCtx.arc(sx, sy, sr * 0.6, 0, Math.PI * 2);
+    hCtx.fill();
+  }
+
+  // Fine lead-fragment micro-pitting & rolled mill-scale flecks across plate face
+  for (let i = 0; i < 180; i++) {
+    const px = 80 + rng() * (TEX_SIZE - 160);
+    const py = 80 + rng() * (TEX_SIZE - 160);
+    const pr = 1.0 + rng() * 2.4;
+    aCtx.fillStyle = rng() > 0.45 ? 'rgba(176, 182, 188, 0.44)' : 'rgba(26, 28, 32, 0.42)';
+    aCtx.beginPath();
+    aCtx.arc(px, py, pr, 0, Math.PI * 2);
+    aCtx.fill();
+    hCtx.fillStyle = '#4a4a4a';
+    hCtx.beginPath();
+    hCtx.arc(px, py, pr, 0, Math.PI * 2);
     hCtx.fill();
   }
 

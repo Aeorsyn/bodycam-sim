@@ -286,7 +286,7 @@ void evaluateWetLensDroplets(
   wetLensBeadLayer(lensUv, 22.0, 0.78, time * 0.0018, 9.3, r2, m2, rim2, n2);
 
   float fineGate = smoothstep(0.70, 1.06, periphR);
-  dropOffset = (r1 * 0.0095 + r2 * 0.0045 * fineGate) / vec2(aspect, 1.0);
+  dropOffset = (r1 * 0.0095 + r2 * 0.0045 * fineGate) / vec2(max(aspect, 1e-3), 1.0);
   dropMask = clamp(m1 + m2 * 0.75 * fineGate, 0.0, 1.0);
   dropRim = clamp(rim1 + rim2 * 0.70 * fineGate, 0.0, 1.0);
   dropNormal = n1 + n2 * 0.65 * fineGate;
@@ -567,6 +567,7 @@ void main() {
   bool isSky = depthRaw >= 0.99995;
   float zC = linearizeDepth(depthRaw);
   float depthEdge = 0.0;
+  float microCrevice = 0.0;
   if (!isSky && uQuality > 0.1) {
     float zN = sampleLinDepth(uvG + vec2(0.0,  texel.y));
     float zS = sampleLinDepth(uvG + vec2(0.0, -texel.y));
@@ -574,6 +575,21 @@ void main() {
     float zW = sampleLinDepth(uvG + vec2(-texel.x, 0.0));
     float zMaxDiff = max(max(abs(zN - zC), abs(zS - zC)), max(abs(zE - zC), abs(zW - zC)));
     depthEdge = clamp(zMaxDiff / max(zC * 0.06, 0.02), 0.0, 1.0);
+
+    // Zero-extra-tap 1px tight contact crease (boots/crates/duckboards/wall seams) with strict halo cutoff
+    float cRange = 0.24 + zC * 0.018;
+    float cBias = 0.008 + zC * 0.0018;
+    float cFull = 0.075 + zC * 0.008;
+    float dN = zC - zN;
+    float dS = zC - zS;
+    float dE = zC - zE;
+    float dW = zC - zW;
+    microCrevice = (
+      smoothstep(cBias, cFull, dN) * (1.0 - smoothstep(cRange * 0.35, cRange, abs(dN))) +
+      smoothstep(cBias, cFull, dS) * (1.0 - smoothstep(cRange * 0.35, cRange, abs(dS))) +
+      smoothstep(cBias, cFull, dE) * (1.0 - smoothstep(cRange * 0.35, cRange, abs(dE))) +
+      smoothstep(cBias, cFull, dW) * (1.0 - smoothstep(cRange * 0.35, cRange, abs(dW)))
+    ) * 0.25;
   }
 
   float focusDist = 12.0;
@@ -628,45 +644,92 @@ void main() {
     sceneCol = mix(sceneCol, softEdge, edgeSoftW);
   }
 
-  // 4b. Filmic local micro-contrast & wet specular depth (zero extra texture taps, reuses 3x3 neighborhood)
+  // 4b. Tactile 4K micro-contrast & wet specular highlight separation (zero extra texture taps, reuses 3x3 neighborhood)
   {
     float lC = hdrPerceptualLuma(aaCol);
-    float lBlur = (hdrPerceptualLuma(cN) + hdrPerceptualLuma(cS) + hdrPerceptualLuma(cE) + hdrPerceptualLuma(cW)
-                 + lNW + lNE + lSW + lSE + lC) * (1.0 / 9.0);
+    float lN = hdrPerceptualLuma(cN);
+    float lS = hdrPerceptualLuma(cS);
+    float lE = hdrPerceptualLuma(cE);
+    float lW = hdrPerceptualLuma(cW);
+    // Gaussian-weighted 3x3 local average prevents box-filter ringing on diagonal edges
+    float lBlur = (lC * 4.0 + (lN + lS + lE + lW) * 2.0 + (lNW + lNE + lSW + lSE)) * (1.0 / 16.0);
     float localDiff = lC - lBlur;
-    float midW = 1.0 - abs(lC * 2.0 - 1.0);
-    float maskClean = (1.0 - depthEdge * 0.6)
-                    * (1.0 - smoothstep(0.18, 0.65, absCoc) * 0.75)
-                    * (1.0 - uAdsBlend * 0.38);
-    float clarity = clamp(localDiff * 1.24 * (0.28 + 0.72 * midW), -0.13, 0.14) * maskClean;
-    // Wet specular & brass micro-highlight pop (uQuality gated, positive-only so shadows stay clean)
+    // Soft-knee compression prevents artificial overshoot/ringing on steep contrast edges
+    float softDiff = localDiff / (1.0 + abs(localDiff) * 5.5);
+    float ringGuard = 1.0 - smoothstep(0.16, 0.52, lumaRange) * 0.65;
+    float shadowFloor = smoothstep(0.02, 0.11, lC);
+    float midW = (1.0 - abs(lC * 2.0 - 1.0)) * shadowFloor;
+    float maskClean = (1.0 - depthEdge * 0.65)
+                    * (1.0 - smoothstep(0.18, 0.65, absCoc) * 0.78)
+                    * (1.0 - uAdsBlend * 0.35);
+    float negDamp = (softDiff < 0.0) ? ringGuard : mix(0.65, 1.0, ringGuard);
+    float clarity = clamp(softDiff * 1.65 * (0.26 + 0.74 * midW) * negDamp, -0.11, 0.15) * maskClean;
+    // Wet specular & metallic micro-highlight separation (uQuality gated, positive-only so shadows stay clean)
     float specPop = 0.0;
     if (uQuality > 0.25) {
-      float hiGate = smoothstep(0.42, 0.86, lC);
-      specPop = clamp(max(localDiff, 0.0) * 1.15 * hiGate, 0.0, 0.12) * maskClean;
+      float hiGate = smoothstep(0.38, 0.84, lC) * (1.0 - smoothstep(0.90, 0.99, lC) * 0.55);
+      float posDiff = max(localDiff, 0.0);
+      float softSpec = posDiff / (1.0 + posDiff * 4.0);
+      specPop = clamp(softSpec * 1.45 * hiGate, 0.0, 0.13) * maskClean;
     }
-    sceneCol *= 1.0 + clarity + specPop;
+    sceneCol *= max(1.0 + clarity + specPop, 0.65);
   }
 
-  // Contact shadow (SSAO-lite)
+  // Dual-scale depth-aware contact shadows & SSAO-lite (tight halo-free near-radius contact + medium cavity AO)
   float pixelIgn = ign(floor(gl_FragCoord.xy));
   if (!isSky && uQuality > 0.5) {
-    float ao = 0.0;
-    float rad = clamp(18.0 / max(zC, 0.5), 3.0, 22.0) * (uResolution.y / 1080.0 + 0.35);
+    float resScale = clamp(uResolution.y / 1080.0, 0.55, 2.0);
     float ang0 = pixelIgn * 6.2831853;
-    for (int i = 0; i < 8; i++) {
+
+    // Ring 1: Tight near-radius contact occlusion for boots, crates, trench duckboards & wall seams
+    float contactRad = clamp(5.2 / max(zC, 0.45), 1.4, 5.8) * resScale;
+    float contactRange = clamp(0.28 + zC * 0.022, 0.28, 0.68);
+    float contactSum = 0.0;
+    for (int i = 0; i < 4; i++) {
       float fi = float(i);
-      float a = ang0 + fi * 2.399963;
-      float rr = rad * sqrt(max((fi + 0.5) / 8.0, 0.0));
+      float a = ang0 + fi * 1.5707963 + 0.3926991;
+      float rr = contactRad * sqrt(max((fi + 0.5) / 4.0, 0.0));
       vec2 off = vec2(cos(a), sin(a)) * rr * texel;
       float zS = sampleLinDepth(uvG + off);
-      float dz = zC - zS; // positive when the neighbor is closer to camera
-      float range = 1.0 - smoothstep(0.0, 1.4, abs(dz));
-      ao += smoothstep(0.03 + zC * 0.004, 0.25 + zC * 0.02, dz) * range;
+      float dz = zC - zS;
+      float range = 1.0 - smoothstep(contactRange * 0.30, contactRange, abs(dz));
+      contactSum += smoothstep(0.012 + zC * 0.0022, 0.11 + zC * 0.011, dz) * range;
     }
-    ao = clamp(ao * 0.125, 0.0, 1.0);
-    float aoFade = 1.0 - smoothstep(18.0, 60.0, zC);
-    sceneCol *= 1.0 - ao * 0.42 * aoFade * (1.0 - uScopeBlend * 0.5);
+    float contactAo = clamp(contactSum * 0.25 * 0.80 + microCrevice * 0.38, 0.0, 1.0);
+
+    // Ring 2: Medium-radius cavity & corner AO with distance-adaptive halo rejection
+    float cavityRad = clamp(16.0 / max(zC, 0.5), 2.8, 19.5) * (uResolution.y / 1080.0 + 0.35);
+    float cavityRange = clamp(0.48 + zC * 0.045, 0.48, 1.28);
+    float cavitySum = 0.0;
+    for (int i = 0; i < 6; i++) {
+      float fi = float(i);
+      float a = ang0 + fi * 2.39996323 + 0.7853982;
+      float rr = cavityRad * sqrt(max((fi + 0.5) / 6.0, 0.0));
+      vec2 off = vec2(cos(a), sin(a)) * rr * texel;
+      float zS = sampleLinDepth(uvG + off);
+      float dz = zC - zS;
+      float range = 1.0 - smoothstep(cavityRange * 0.35, cavityRange, abs(dz));
+      cavitySum += smoothstep(0.032 + zC * 0.0045, 0.24 + zC * 0.020, dz) * range;
+    }
+    float cavityAo = clamp(cavitySum / 6.0, 0.0, 1.0);
+
+    // Guard held foreground weapon (<0.7m) and direct emissive/specular highlights from artificial darkening
+    float nearWeaponGuard = smoothstep(0.32, 0.72, zC);
+    float aoFade = (1.0 - smoothstep(18.0, 56.0, zC)) * nearWeaponGuard;
+    float contactFade = (1.0 - smoothstep(12.0, 32.0, zC)) * nearWeaponGuard;
+    float aoLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    float aoLumaGuard = 1.0 - smoothstep(0.75, 2.1, aoLuma) * 0.62;
+    float scopeAoScale = 1.0 - uScopeBlend * 0.5;
+    float occ = (1.0 - contactAo * 0.34 * contactFade * scopeAoScale * aoLumaGuard)
+              * (1.0 - cavityAo * 0.30 * aoFade * scopeAoScale * aoLumaGuard);
+    sceneCol *= clamp(occ, 0.46, 1.0);
+  } else if (!isSky && uQuality > 0.25) {
+    // Cheap mobile/low-DPR path: zero-extra-tap 1px contact grounding
+    float nearWeaponGuard = smoothstep(0.32, 0.72, zC);
+    float contactFade = (1.0 - smoothstep(10.0, 26.0, zC)) * nearWeaponGuard;
+    float aoLuma = max(dot(sceneCol, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    float aoLumaGuard = 1.0 - smoothstep(0.75, 2.1, aoLuma) * 0.62;
+    sceneCol *= 1.0 - microCrevice * 0.24 * contactFade * (1.0 - uScopeBlend * 0.5) * aoLumaGuard;
   }
 
   // 4c. Physically-Motivated Optical Depth of Field (Vogel-spiral bokeh with depth-bleed rejection)
@@ -825,13 +888,53 @@ void main() {
     flareEnergy += dot(ghosts, vec3(0.333)) * 0.5;
   }
 
-  // Subtle dirty-glass smudge & micro-dust illuminated only by bright sources
+  // Subtle polycarbonate lens cover smudge, outer-ring micro-scratches & dust illuminated by bright sources
   float smudge = valueNoise(vUv * vec2(7.0 * aspect, 7.0) + vec2(1.3, 4.7)) * 0.65
                + valueNoise(vUv * vec2(21.0 * aspect, 21.0) + vec2(8.1, 2.4)) * 0.35;
+  float outerRingMask = smoothstep(0.36, 0.94, wetPeriphR);
+  float adsLensDamp = (1.0 - smoothstep(0.0, 0.85, uAdsBlend) * 0.82)
+                    * (1.0 - smoothstep(0.0, 0.60, uScopeBlend) * 0.88);
+  float lightScatterEnergy = clamp(bloomLuma * 0.88 + halLuma * 0.40 + uMuzzleFlash * 0.48 + flareEnergy * 0.52, 0.0, 1.45);
+  // Source-colored scatter tint so flashlights, neon signs, flares & muzzle flashes tint the polycarbonate cover authentically
+  vec3 sourceCol = bloom + halSample * 0.45;
+  float sourceMax = max(max(sourceCol.r, max(sourceCol.g, sourceCol.b)), 1e-4);
+  vec3 sourceNorm = clamp(sourceCol / sourceMax, vec3(0.35), vec3(1.15));
+  vec3 dirtyTint = mix(
+    mix(vec3(0.95, 0.97, 1.02), vec3(1.06, 0.91, 0.82), clamp(halationEnergy * 0.8, 0.0, 0.55)),
+    sourceNorm,
+    clamp(lightScatterEnergy * 0.48, 0.0, 0.55)
+  );
+
   float dustSpecks = smoothstep(0.965, 0.995, hash12(floor(vUv * uResolution * 0.25)));
-  float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.09 + dustSpecks * 0.06) * clamp(bloomLuma * 0.85 + uMuzzleFlash * 0.4 + flareEnergy * 0.5, 0.0, 1.4);
-  vec3 dirtyTint = mix(vec3(0.95, 0.97, 1.02), vec3(1.06, 0.91, 0.82), clamp(halationEnergy * 0.8, 0.0, 0.55));
-  sceneCol += dirtyTint * dirtyLens * mix(1.0, 0.45, uScopeBlend);
+  float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.085 + dustSpecks * 0.05) * lightScatterEnergy;
+
+  if (uQuality > 0.35 && lightScatterEnergy > 0.02 && outerRingMask > 0.005) {
+    vec2 lensPos = (vUv - 0.5) * vec2(aspect, 1.0);
+    // Fine hair-thin polycarbonate wipe micro-scratches along two diagonal axes (zero pow, NaN-proof)
+    vec2 scUvA = vec2(dot(lensPos, vec2(0.883, 0.469)) * 34.0, dot(lensPos, vec2(-0.469, 0.883)) * 4.2) + vec2(3.1, 7.4);
+    vec2 scUvB = vec2(dot(lensPos, vec2(0.616, -0.788)) * 28.0, dot(lensPos, vec2(0.788, 0.616)) * 3.6) + vec2(11.7, 2.9);
+    float ridgeA = clamp(1.0 - abs(valueNoise(scUvA) * 2.0 - 1.0), 0.0, 1.0);
+    float ridgeB = clamp(1.0 - abs(valueNoise(scUvB) * 2.0 - 1.0), 0.0, 1.0);
+    float rA2 = ridgeA * ridgeA;
+    float rB2 = ridgeB * ridgeB;
+    float microScratches = (rA2 * rA2 * rA2 * 0.65 + rB2 * rB2 * rB2 * 0.50) * smoothstep(0.32, 0.82, smudge);
+
+    // Resolution-independent outer-ring polycarbonate micro-dust motes (soft circular bokeh flecks)
+    vec2 dustGrid = lensPos * 195.0 + vec2(4.3, 1.9);
+    vec2 dustCell = floor(dustGrid);
+    vec2 dustLocal = fract(dustGrid) - 0.5;
+    vec3 dh = hash32(dustCell + 17.3);
+    float dustActive = step(0.925, dh.z);
+    vec2 dustOff = (dh.xy - 0.5) * 0.52;
+    float dustDist = length(dustLocal - dustOff);
+    float polyDust = (1.0 - smoothstep(0.08, 0.24, dustDist)) * dustActive;
+
+    // Subtle outer-ring polycarbonate scatter veil when bright flashlight/neon/flare hits the cover
+    float polyVeil = smoothstep(0.50, 0.92, smudge) * 0.038;
+    dirtyLens += (microScratches * 0.11 + polyDust * 0.09 + polyVeil) * outerRingMask * lightScatterEnergy;
+  }
+
+  sceneCol += dirtyTint * dirtyLens * adsLensDamp;
 
   // 5c. Outer-periphery wet-lens micro-droplet refracted highlight glints & subtle edge condensation
   if (uQuality > 0.45 && wetLensWeight > 0.001) {
@@ -848,9 +951,16 @@ void main() {
 
   // Filmic highlight rolloff & sensor clipping knee on extreme brights (real small-sensor behavior)
   float hdrLuma = max(dot(hdrCol, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-  float clipMix = smoothstep(2.15, 5.1, hdrLuma);
+  // Smooth chroma-preserving upper-shoulder compression so wet puddles & flashlight beams retain crisp tonal gradations
+  if (hdrLuma > 1.25) {
+    float over = hdrLuma - 1.25;
+    float rolledLuma = 1.25 + over / (1.0 + over * 0.22);
+    hdrCol *= rolledLuma / max(hdrLuma, 1e-5);
+    hdrLuma = rolledLuma;
+  }
+  float clipMix = smoothstep(2.05, 4.9, hdrLuma);
   // Preserve subtle warm brass/halogen core before desaturating toward sensor white
-  vec3 warmPeak = vec3(hdrLuma) * mix(vec3(1.04, 1.0, 0.95), vec3(1.0), smoothstep(3.2, 6.0, hdrLuma));
+  vec3 warmPeak = vec3(hdrLuma) * mix(vec3(1.04, 1.0, 0.95), vec3(1.0), smoothstep(3.1, 5.8, hdrLuma));
   hdrCol = mix(hdrCol, warmPeak, clipMix * 0.62);
 
   // Tone map to display range
@@ -871,8 +981,11 @@ void main() {
   // Wet specular shoulder depth & filmic micro-contrast S-curve
   col = clamp(col, 0.0, 1.0);
   if (uQuality > 0.25) {
-    float wetHi = smoothstep(0.46, 0.92, mappedLuma) * (1.0 - smoothstep(0.92, 1.0, mappedLuma));
-    col = clamp(col + col * (wetHi * 0.045), 0.0, 1.0);
+    // Crisp specular separation on wet puddles & metallic glints with smooth rolloff before clip
+    float wetHi = smoothstep(0.44, 0.86, mappedLuma) * (1.0 - smoothstep(0.88, 0.985, mappedLuma));
+    float localSat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+    float specBoost = wetHi * (0.052 - localSat * 0.015);
+    col = clamp(col + col * max(specBoost, 0.0), 0.0, 1.0);
   }
   col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
 

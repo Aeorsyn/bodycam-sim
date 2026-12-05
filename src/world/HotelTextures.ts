@@ -426,13 +426,17 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
     rCtx.drawImage(fineNoise, 0, 0, S, S);
     rCtx.globalAlpha = 1.0;
 
-    // Coarse aggregate pebbles
-    for (let i = 0; i < 14000; i++) {
+    // Coarse aggregate pebbles + fine crushed granite/silica grit
+    for (let i = 0; i < 16500; i++) {
       const x = rng() * S;
       const y = rng() * S;
-      const sz = 1.0 + rng() * 2.6;
+      const sz = 0.9 + rng() * 2.5;
       const tone = rng();
-      if (tone > 0.65) {
+      if (tone > 0.88) {
+        // Pale quartz/silica micro-fleck for crisp flashlight aggregate sparkle
+        aCtx.fillStyle = `rgba(154, 156, 160, ${(0.12 + rng() * 0.20).toFixed(3)})`;
+        hCtx.fillStyle = `rgba(210, 210, 210, ${(0.24 + rng() * 0.24).toFixed(3)})`;
+      } else if (tone > 0.62) {
         aCtx.fillStyle = `rgba(115, 118, 122, ${(0.12 + rng() * 0.22).toFixed(3)})`;
         hCtx.fillStyle = `rgba(195, 195, 195, ${(0.22 + rng() * 0.25).toFixed(3)})`;
       } else {
@@ -454,45 +458,69 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       drawWrappedBlob(hCtx, S, x, y, rx * 0.85, ry * 0.85, 'rgba(128, 128, 128, 0.68)', 'rgba(128, 128, 128, 0)');
     }
 
-    // Subtle tire wear tracks
+    // Worn tire-track sheen bands (darkened rubber wear + lower roughness specular lane)
     for (const tx of [S * 0.26, S * 0.74]) {
-      const g = aCtx.createLinearGradient(tx - 65, 0, tx + 65, 0);
-      g.addColorStop(0, 'rgba(18, 19, 22, 0)');
-      g.addColorStop(0.5, 'rgba(18, 19, 22, 0.24)');
-      g.addColorStop(1, 'rgba(18, 19, 22, 0)');
+      const g = aCtx.createLinearGradient(tx - 72, 0, tx + 72, 0);
+      g.addColorStop(0, 'rgba(16, 17, 20, 0)');
+      g.addColorStop(0.5, 'rgba(16, 17, 20, 0.28)');
+      g.addColorStop(1, 'rgba(16, 17, 20, 0)');
       aCtx.fillStyle = g;
-      aCtx.fillRect(tx - 65, 0, 130, S);
+      aCtx.fillRect(tx - 72, 0, 144, S);
+
+      const rg = rCtx.createLinearGradient(tx - 64, 0, tx + 64, 0);
+      rg.addColorStop(0, 'rgba(64, 64, 64, 0)');
+      rg.addColorStop(0.5, 'rgba(64, 64, 64, 0.56)');
+      rg.addColorStop(1, 'rgba(64, 64, 64, 0)');
+      rCtx.fillStyle = rg;
+      rCtx.fillRect(tx - 64, 0, 128, S);
+
+      // Slightly compacted/smoothed height along wheel path
+      const hg = hCtx.createLinearGradient(tx - 54, 0, tx + 54, 0);
+      hg.addColorStop(0, 'rgba(128, 128, 128, 0)');
+      hg.addColorStop(0.5, 'rgba(128, 128, 128, 0.30)');
+      hg.addColorStop(1, 'rgba(128, 128, 128, 0)');
+      hCtx.fillStyle = hg;
+      hCtx.fillRect(tx - 54, 0, 108, S);
     }
 
-    // Tar-sealed meandering asphalt cracks
+    // Tar-sealed meandering asphalt cracks with damp moisture seepage halos
     for (let c = 0; c < 6; c++) {
       let cx = rng() * S;
       let cy = rng() * S;
       let ang = rng() * Math.PI * 2;
-      aCtx.strokeStyle = 'rgba(12, 13, 15, 0.76)';
-      aCtx.lineWidth = 3.2;
-      hCtx.strokeStyle = '#222222';
-      hCtx.lineWidth = 4.2;
-      rCtx.strokeStyle = 'rgba(55, 55, 55, 0.75)';
-      rCtx.lineWidth = 5.0;
-      aCtx.beginPath();
-      hCtx.beginPath();
-      rCtx.beginPath();
-      aCtx.moveTo(cx, cy);
-      hCtx.moveTo(cx, cy);
-      rCtx.moveTo(cx, cy);
+      const pts: Array<[number, number]> = [[cx, cy]];
       for (let s = 0; s < 16; s++) {
         ang += (rng() - 0.5) * 0.8;
         const step = 14 + rng() * 26;
         cx += Math.cos(ang) * step;
         cy += Math.sin(ang) * step;
-        aCtx.lineTo(cx, cy);
-        hCtx.lineTo(cx, cy);
-        rCtx.lineTo(cx, cy);
+        pts.push([cx, cy]);
       }
-      aCtx.stroke();
-      hCtx.stroke();
-      rCtx.stroke();
+      const traceCrack = (ctx: CanvasRenderingContext2D): void => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.stroke();
+      };
+
+      // Outer damp seepage halo around crack
+      aCtx.strokeStyle = 'rgba(10, 12, 16, 0.28)';
+      aCtx.lineWidth = 18;
+      traceCrack(aCtx);
+      rCtx.strokeStyle = 'rgba(40, 40, 40, 0.48)';
+      rCtx.lineWidth = 22;
+      traceCrack(rCtx);
+
+      // Core tar-sealed crack
+      aCtx.strokeStyle = 'rgba(12, 13, 15, 0.78)';
+      aCtx.lineWidth = 3.2;
+      traceCrack(aCtx);
+      hCtx.strokeStyle = '#222222';
+      hCtx.lineWidth = 4.2;
+      traceCrack(hCtx);
+      rCtx.strokeStyle = 'rgba(55, 55, 55, 0.78)';
+      rCtx.lineWidth = 5.0;
+      traceCrack(rCtx);
     }
 
     // Subtle faded weathered road-paint edge stripe (very worn, non-distracting)
@@ -681,14 +709,35 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       hCtx.fillRect(vx, y, 4, rowH);
     }
 
-    // Rainwater runoff streaks from cornices
+    // Fine plasterer's trowel-sweep arcs in albedo and heightfield
+    for (let i = 0; i < 42; i++) {
+      const cx = rng() * S;
+      const cy = rng() * S;
+      const rad = 42 + rng() * 115;
+      const a0 = rng() * Math.PI * 2;
+      const a1 = a0 + 0.45 + rng() * 1.1;
+      const bright = rng() > 0.5;
+      aCtx.strokeStyle = bright ? 'rgba(210, 202, 188, 0.055)' : 'rgba(42, 38, 34, 0.06)';
+      aCtx.lineWidth = 3 + rng() * 7;
+      aCtx.beginPath();
+      aCtx.arc(cx, cy, rad, a0, a1);
+      aCtx.stroke();
+
+      hCtx.strokeStyle = bright ? 'rgba(154, 154, 154, 0.14)' : 'rgba(104, 104, 104, 0.14)';
+      hCtx.lineWidth = 2.5 + rng() * 5.5;
+      hCtx.beginPath();
+      hCtx.arc(cx, cy, rad, a0, a1);
+      hCtx.stroke();
+    }
+
+    // Rainwater runoff streaks from cornices & concentrated drips beneath reveal grooves
     for (let i = 0; i < 44; i++) {
       const sx = rng() * S;
       const sw = 4 + rng() * 20;
       const sh = 140 + rng() * 440;
-      const sy = rng() * (S * 0.45);
+      const sy = i < 20 ? Math.floor(rng() * rows) * rowH + 3 : rng() * (S * 0.45);
       const grad = aCtx.createLinearGradient(sx, sy, sx, sy + sh);
-      grad.addColorStop(0, 'rgba(32, 30, 28, 0.30)');
+      grad.addColorStop(0, 'rgba(32, 30, 28, 0.32)');
       grad.addColorStop(1, 'rgba(32, 30, 28, 0)');
       aCtx.fillStyle = grad;
       aCtx.fillRect(sx, sy, sw, sh);
@@ -698,6 +747,41 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       rg.addColorStop(1, 'rgba(135, 135, 135, 0)');
       rCtx.fillStyle = rg;
       rCtx.fillRect(sx, sy, sw, sh);
+    }
+
+    // Subtle hairline branching plaster shrinkage cracks
+    for (let c = 0; c < 6; c++) {
+      let cx = rng() * S;
+      let cy = rng() * S;
+      let ang = rng() * Math.PI * 2;
+      aCtx.strokeStyle = 'rgba(36, 33, 29, 0.44)';
+      aCtx.lineWidth = 1.1;
+      hCtx.strokeStyle = '#363636';
+      hCtx.lineWidth = 1.7;
+      aCtx.beginPath();
+      hCtx.beginPath();
+      aCtx.moveTo(cx, cy);
+      hCtx.moveTo(cx, cy);
+      for (let s = 0; s < 10; s++) {
+        ang += (rng() - 0.5) * 0.78;
+        const step = 10 + rng() * 20;
+        cx += Math.cos(ang) * step;
+        cy += Math.sin(ang) * step;
+        aCtx.lineTo(cx, cy);
+        hCtx.lineTo(cx, cy);
+        if (rng() > 0.72) {
+          const fx = cx + Math.cos(ang + (rng() - 0.5) * 1.4) * (8 + rng() * 16);
+          const fy = cy + Math.sin(ang + (rng() - 0.5) * 1.4) * (8 + rng() * 16);
+          aCtx.moveTo(cx, cy);
+          aCtx.lineTo(fx, fy);
+          aCtx.moveTo(cx, cy);
+          hCtx.moveTo(cx, cy);
+          hCtx.lineTo(fx, fy);
+          hCtx.moveTo(cx, cy);
+        }
+      }
+      aCtx.stroke();
+      hCtx.stroke();
     }
 
     // Subtle stucco pebble grit
@@ -765,15 +849,15 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       }
     }
 
-    // Organic marble veining (pale ivory & warm muted gold)
+    // Organic marble veining (pale ivory & warm muted gold) + fine branching calcite filaments
     for (let v = 0; v < 26; v++) {
       let vx = rng() * S;
       let vy = rng() * S;
       let ang = -0.5 + rng() * 1.0;
-      const isGold = v % 4 === 0;
+      const isGold = v % 3 === 0;
       aCtx.strokeStyle = isGold
-        ? `rgba(176, 152, 112, ${(0.12 + rng() * 0.14).toFixed(3)})`
-        : `rgba(186, 190, 196, ${(0.1 + rng() * 0.16).toFixed(3)})`;
+        ? `rgba(182, 156, 112, ${(0.12 + rng() * 0.14).toFixed(3)})`
+        : `rgba(186, 190, 196, ${(0.10 + rng() * 0.16).toFixed(3)})`;
       aCtx.lineWidth = 1.0 + rng() * 2.8;
       aCtx.beginPath();
       aCtx.moveTo(vx, vy);
@@ -784,6 +868,55 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
         aCtx.lineTo(vx, vy);
       }
       aCtx.stroke();
+    }
+
+    // Secondary hairline calcite & gold mineral micro-veins
+    for (let v = 0; v < 36; v++) {
+      let vx = rng() * S;
+      let vy = rng() * S;
+      let ang = -0.6 + rng() * 1.2;
+      const isGold = v % 3 === 0;
+      aCtx.strokeStyle = isGold
+        ? `rgba(196, 168, 116, ${(0.09 + rng() * 0.11).toFixed(3)})`
+        : `rgba(214, 218, 222, ${(0.07 + rng() * 0.10).toFixed(3)})`;
+      aCtx.lineWidth = 0.6 + rng() * 0.9;
+      aCtx.beginPath();
+      aCtx.moveTo(vx, vy);
+      for (let step = 0; step < 14; step++) {
+        ang += (rng() - 0.5) * 0.72;
+        vx += Math.cos(ang) * (10 + rng() * 16);
+        vy += Math.sin(ang) * (10 + rng() * 16);
+        aCtx.lineTo(vx, vy);
+        if (rng() > 0.78) {
+          const bx = vx + Math.cos(ang + (rng() - 0.5) * 1.3) * (8 + rng() * 14);
+          const by = vy + Math.sin(ang + (rng() - 0.5) * 1.3) * (8 + rng() * 14);
+          aCtx.moveTo(vx, vy);
+          aCtx.lineTo(bx, by);
+          aCtx.moveTo(vx, vy);
+        }
+      }
+      aCtx.stroke();
+    }
+
+    // Subtle foot-traffic wear haze & directional micro-scuff roughness variation
+    for (let i = 0; i < 10; i++) {
+      const sx = rng() * S;
+      const sy = rng() * S;
+      const rx = 55 + rng() * 120;
+      const ry = 40 + rng() * 95;
+      drawWrappedBlob(rCtx, S, sx, sy, rx, ry, 'rgba(112, 112, 112, 0.34)', 'rgba(112, 112, 112, 0)');
+    }
+    for (let i = 0; i < 95; i++) {
+      const sx = rng() * S;
+      const sy = rng() * S;
+      const ang = rng() * Math.PI * 2;
+      const len = 10 + rng() * 34;
+      rCtx.strokeStyle = `rgba(148, 148, 148, ${(0.12 + rng() * 0.18).toFixed(3)})`;
+      rCtx.lineWidth = 0.8 + rng() * 1.4;
+      rCtx.beginPath();
+      rCtx.moveTo(sx, sy);
+      rCtx.lineTo(sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
+      rCtx.stroke();
     }
 
     // Subtle inlaid brass/dark grout lines between slabs
@@ -906,7 +1039,7 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       }
     }
 
-    // Foot traffic wear darkening down center
+    // Foot traffic wear darkening & crushed-pile flattening down center
     const wearGrad = aCtx.createLinearGradient(0, 0, S, 0);
     wearGrad.addColorStop(0, 'rgba(12, 10, 10, 0.0)');
     wearGrad.addColorStop(0.5, 'rgba(12, 10, 10, 0.22)');
@@ -914,12 +1047,41 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
     aCtx.fillStyle = wearGrad;
     aCtx.fillRect(0, 0, S, S);
 
-    // High matte roughness (~0.92)
+    // Subtle multi-tone woven yarn tuft flecking for close-up textile realism
+    for (let i = 0; i < 4200; i++) {
+      const fx = rng() * S;
+      const fy = rng() * S;
+      const tone = rng();
+      aCtx.fillStyle =
+        tone > 0.72
+          ? 'rgba(148, 118, 82, 0.10)'
+          : tone > 0.36
+            ? 'rgba(78, 38, 42, 0.14)'
+            : 'rgba(18, 12, 14, 0.16)';
+      aCtx.fillRect(fx, fy, 2, 1.5);
+    }
+
+    // Crushed carpet pile slightly flattens heightfield & lowers sheen resistance along center lane
+    const crushGrad = hCtx.createLinearGradient(0, 0, S, 0);
+    crushGrad.addColorStop(0, 'rgba(128, 128, 128, 0)');
+    crushGrad.addColorStop(0.5, 'rgba(128, 128, 128, 0.34)');
+    crushGrad.addColorStop(1, 'rgba(128, 128, 128, 0)');
+    hCtx.fillStyle = crushGrad;
+    hCtx.fillRect(0, 0, S, S);
+
+    // High matte roughness (~0.92) with slightly matted foot-traffic sheen variation
     rCtx.fillStyle = '#ebebeb';
     rCtx.fillRect(0, 0, S, S);
     rCtx.globalAlpha = 0.14;
     rCtx.drawImage(fineNoise, 0, 0, S, S);
     rCtx.globalAlpha = 1.0;
+
+    const rWear = rCtx.createLinearGradient(0, 0, S, 0);
+    rWear.addColorStop(0, 'rgba(205, 205, 205, 0)');
+    rWear.addColorStop(0.5, 'rgba(205, 205, 205, 0.32)');
+    rWear.addColorStop(1, 'rgba(205, 205, 205, 0)');
+    rCtx.fillStyle = rWear;
+    rCtx.fillRect(0, 0, S, S);
 
     return registerMat(
       new THREE.MeshStandardMaterial({
@@ -1077,28 +1239,80 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
       rCtx.fillRect(x, 0, w, S);
     }
 
-    // Subtle vertical panel tongue-and-groove seams (4 planks)
+    // Subtle vertical panel tongue-and-groove seams (4 planks) with edge-polish varnish wear
     const planks = 4;
     const pw = S / planks;
     for (let i = 0; i < planks; i++) {
       const x = Math.round(i * pw);
+      // Warm hand-rubbed satin edge-polish highlight flanking tongue-and-groove bevel
+      const edgeL = aCtx.createLinearGradient(x - 10, 0, x, 0);
+      edgeL.addColorStop(0, 'rgba(138, 92, 54, 0)');
+      edgeL.addColorStop(1, 'rgba(138, 92, 54, 0.16)');
+      aCtx.fillStyle = edgeL;
+      aCtx.fillRect(x - 10, 0, 10, S);
+
+      const edgeR = aCtx.createLinearGradient(x + 4, 0, x + 14, 0);
+      edgeR.addColorStop(0, 'rgba(138, 92, 54, 0.16)');
+      edgeR.addColorStop(1, 'rgba(138, 92, 54, 0)');
+      aCtx.fillStyle = edgeR;
+      aCtx.fillRect(x + 4, 0, 10, S);
+
+      // Slightly glossier rubbed varnish along bevel shoulders
+      rCtx.fillStyle = 'rgba(72, 72, 72, 0.36)';
+      rCtx.fillRect(x - 7, 0, 7, S);
+      rCtx.fillRect(x + 5, 0, 7, S);
+
       aCtx.fillStyle = 'rgba(16, 9, 6, 0.72)';
       aCtx.fillRect(x, 0, 4, S);
       hCtx.fillStyle = '#242424';
       hCtx.fillRect(x, 0, 5, S);
       rCtx.fillStyle = '#dcdcdc';
       rCtx.fillRect(x, 0, 5, S);
+
+      // Subtle curved cathedral grain figure inside each plank
+      for (let g = 0; g < 18; g++) {
+        const gx = x + 16 + rng() * (pw - 32);
+        const c1 = (rng() - 0.5) * 28;
+        const c2 = (rng() - 0.5) * 28;
+        aCtx.strokeStyle = g % 2 === 0 ? 'rgba(24, 12, 7, 0.18)' : 'rgba(124, 78, 46, 0.11)';
+        aCtx.lineWidth = 1.2 + rng() * 2.2;
+        aCtx.beginPath();
+        aCtx.moveTo(gx, 0);
+        aCtx.bezierCurveTo(gx + c1, S * 0.33, gx + c2, S * 0.66, gx, S);
+        aCtx.stroke();
+
+        hCtx.strokeStyle = g % 2 === 0 ? 'rgba(84, 84, 84, 0.22)' : 'rgba(154, 154, 154, 0.18)';
+        hCtx.lineWidth = 1.2;
+        hCtx.beginPath();
+        hCtx.moveTo(gx, 0);
+        hCtx.bezierCurveTo(gx + c1, S * 0.33, gx + c2, S * 0.66, gx, S);
+        hCtx.stroke();
+      }
     }
 
-    // Fine wood pore streaks
-    for (let i = 0; i < 3200; i++) {
+    // Deeper open-pore mahogany/walnut vessel streaks
+    for (let i = 0; i < 4600; i++) {
       const x = rng() * S;
       const y = rng() * S;
-      const len = 8 + rng() * 24;
-      aCtx.fillStyle = 'rgba(18, 10, 6, 0.24)';
+      const len = 8 + rng() * 26;
+      const deep = rng() > 0.35;
+      aCtx.fillStyle = deep ? 'rgba(16, 8, 5, 0.30)' : 'rgba(92, 56, 32, 0.14)';
       aCtx.fillRect(x, y, 1.2, len);
-      hCtx.fillStyle = 'rgba(65, 65, 65, 0.26)';
+      hCtx.fillStyle = deep ? 'rgba(54, 54, 54, 0.34)' : 'rgba(148, 148, 148, 0.18)';
       hCtx.fillRect(x, y, 1.2, len);
+      if (deep) {
+        rCtx.fillStyle = 'rgba(176, 176, 176, 0.26)';
+        rCtx.fillRect(x, y, 1.2, len);
+      }
+    }
+
+    // Subtle varnish polish variation (hand-rubbed satin sheen patches)
+    for (let i = 0; i < 8; i++) {
+      const sx = rng() * S;
+      const sy = rng() * S;
+      const rx = 50 + rng() * 110;
+      const ry = 80 + rng() * 170;
+      drawWrappedBlob(rCtx, S, sx, sy, rx, ry, 'rgba(82, 82, 82, 0.32)', 'rgba(82, 82, 82, 0)');
     }
 
     return registerMat(
@@ -1281,12 +1495,15 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
     const [hC, hCtx] = makeCanvas(S);
     const [rC, rCtx] = makeCanvas(S);
 
-    // Grout background
-    aCtx.fillStyle = '#4f5354';
+    // Grout background with subtle granular mortar texture
+    aCtx.fillStyle = '#474b4c';
     aCtx.fillRect(0, 0, S, S);
-    hCtx.fillStyle = '#242424';
+    aCtx.globalAlpha = 0.14;
+    aCtx.drawImage(microNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+    hCtx.fillStyle = '#1c1c1c';
     hCtx.fillRect(0, 0, S, S);
-    rCtx.fillStyle = '#e6e6e6';
+    rCtx.fillStyle = '#ececec';
     rCtx.fillRect(0, 0, S, S);
 
     const rows = 12;
@@ -1308,24 +1525,46 @@ export function createHotelMaterialLibrary(): HotelMaterialLibrary {
         aCtx.fillStyle = `rgb(${shade}, ${tint}, ${tint - 4})`;
         aCtx.fillRect(x, y, w, h);
 
-        // Raised glazed ceramic tile face
-        hCtx.fillStyle = '#b8b8b8';
-        hCtx.fillRect(x, y, w, h);
-        hCtx.fillStyle = '#d0d0d0';
-        hCtx.fillRect(x + 3, y + 3, w - 6, h - 6);
+        // Crisp ceramic bevel highlight (top/left) & grout recess shadow (bottom/right)
+        aCtx.fillStyle = 'rgba(242, 245, 244, 0.24)';
+        aCtx.fillRect(x, y, w, 2.5);
+        aCtx.fillRect(x, y, 2.5, h);
+        aCtx.fillStyle = 'rgba(34, 38, 40, 0.30)';
+        aCtx.fillRect(x, y + h - 3, w, 3);
+        aCtx.fillRect(x + w - 3, y, 3, h);
 
-        // Glossy ceramic roughness (~0.22)
-        rCtx.fillStyle = '#383838';
+        // Subtle recessed grout lip darkening immediately bordering each tile
+        aCtx.strokeStyle = 'rgba(22, 24, 25, 0.42)';
+        aCtx.lineWidth = 1.5;
+        aCtx.strokeRect(x - 0.75, y - 0.75, w + 1.5, h + 1.5);
+
+        // Raised chamfered glazed ceramic tile face in heightfield
+        hCtx.fillStyle = '#7c7c7c';
+        hCtx.fillRect(x, y, w, h);
+        hCtx.fillStyle = '#c0c0c0';
+        hCtx.fillRect(x + 2, y + 2, w - 4, h - 4);
+        hCtx.fillStyle = '#d8d8d8';
+        hCtx.fillRect(x + 4, y + 4, w - 8, h - 8);
+
+        // Glossy ceramic roughness (~0.20–0.26) with slight per-tile glaze variance
+        const rVal = 52 + Math.round((rng() - 0.5) * 14);
+        rCtx.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
         rCtx.fillRect(x, y, w, h);
       }
     }
 
-    // Subtle mildew / damp grime near lower tile courses
+    // Subtle mildew, damp grime & hard-water soap-film roughness haze near lower tile courses
     const grime = aCtx.createLinearGradient(0, S * 0.72, 0, S);
     grime.addColorStop(0, 'rgba(38, 42, 36, 0)');
-    grime.addColorStop(1, 'rgba(38, 42, 36, 0.25)');
+    grime.addColorStop(1, 'rgba(38, 42, 36, 0.26)');
     aCtx.fillStyle = grime;
     aCtx.fillRect(0, S * 0.72, S, S * 0.28);
+
+    const soapFilm = rCtx.createLinearGradient(0, S * 0.68, 0, S);
+    soapFilm.addColorStop(0, 'rgba(130, 130, 130, 0)');
+    soapFilm.addColorStop(1, 'rgba(130, 130, 130, 0.34)');
+    rCtx.fillStyle = soapFilm;
+    rCtx.fillRect(0, S * 0.68, S, S * 0.32);
 
     return registerMat(
       new THREE.MeshStandardMaterial({
