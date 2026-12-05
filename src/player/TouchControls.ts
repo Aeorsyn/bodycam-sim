@@ -20,6 +20,7 @@ export interface TouchSnapshot {
   flashPressed: boolean;
   c4PlantPressed: boolean;
   c4DetonatePressed: boolean;
+  interactPressed: boolean;
 }
 
 const STYLE_ID = 'bc-touch-controls-style';
@@ -250,6 +251,18 @@ const TOUCH_CSS = `
   font-size: 10px;
 }
 
+.bc-touch-act-btn {
+  background: rgba(24, 152, 112, 0.32);
+  border-color: rgba(112, 240, 192, 0.62);
+  color: #e6fff5;
+}
+
+.bc-touch-act-btn.bc-pressed {
+  background: rgba(54, 210, 152, 0.52);
+  border-color: rgba(164, 255, 220, 0.96);
+  box-shadow: 0 0 14px rgba(72, 232, 168, 0.45);
+}
+
 .bc-touch-combat-row {
   display: flex;
   align-items: flex-end;
@@ -404,6 +417,7 @@ export class TouchControls {
   private flashPressed = false;
   private c4PlantPressed = false;
   private c4DetonatePressed = false;
+  private interactPressed = false;
 
   private buttons: HTMLButtonElement[] = [];
   private cleanups: Array<() => void> = [];
@@ -469,6 +483,7 @@ export class TouchControls {
       flashPressed: visible ? this.flashPressed : false,
       c4PlantPressed: visible ? this.c4PlantPressed : false,
       c4DetonatePressed: visible ? this.c4DetonatePressed : false,
+      interactPressed: visible ? this.interactPressed : false,
     };
 
     // Consume accumulated look deltas and rising-edge button presses
@@ -485,6 +500,7 @@ export class TouchControls {
     this.flashPressed = false;
     this.c4PlantPressed = false;
     this.c4DetonatePressed = false;
+    this.interactPressed = false;
 
     return snap;
   }
@@ -562,11 +578,12 @@ export class TouchControls {
 
     const utilRow = document.createElement('div');
     utilRow.className = 'bc-touch-utility-row';
+    const btnAct = this.makeBtn('ACT', 'bc-touch-btn bc-touch-util-btn bc-touch-act-btn');
     const btnLgt = this.makeBtn('LGT', 'bc-touch-btn bc-touch-util-btn');
     const btnWpn = this.makeBtn('WPN', 'bc-touch-btn bc-touch-util-btn');
     const btnCrch = this.makeBtn('CRCH', 'bc-touch-btn bc-touch-util-btn');
     const btnRld = this.makeBtn('RLD', 'bc-touch-btn bc-touch-util-btn');
-    utilRow.append(btnLgt, btnWpn, btnCrch, btnRld);
+    utilRow.append(btnAct, btnLgt, btnWpn, btnCrch, btnRld);
 
     const combatRow = document.createElement('div');
     combatRow.className = 'bc-touch-combat-row';
@@ -623,6 +640,7 @@ export class TouchControls {
     this.bindTapBtn(btnCrch, () => { this.crouchTogglePressed = true; });
     this.bindTapBtn(btnWpn, () => { this.weaponTogglePressed = true; });
     this.bindTapBtn(btnLgt, () => { this.flashlightPressed = true; });
+    this.bindTapBtn(btnAct, () => { this.interactPressed = true; });
     this.bindTapBtn(btnMenu, () => { this.menuPressed = true; });
     this.bindTapBtn(btnFrag, () => { this.fragPressed = true; });
     this.bindTapBtn(btnFlash, () => { this.flashPressed = true; });
@@ -975,6 +993,7 @@ export class TouchControls {
     this.flashPressed = false;
     this.c4PlantPressed = false;
     this.c4DetonatePressed = false;
+    this.interactPressed = false;
     for (const btn of this.buttons) {
       btn.classList.remove('bc-pressed');
     }

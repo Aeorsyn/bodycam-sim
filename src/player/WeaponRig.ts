@@ -39,6 +39,7 @@ export interface WeaponUpdateResult {
 
 interface ShellCasing {
   mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
   age: number;
@@ -56,6 +57,11 @@ interface SmokePuff {
   startScale: number;
   endScale: number;
   maxOpacity: number;
+  spinRate: number;
+  curlPhase: number;
+  curlFreq: number;
+  curlAmp: number;
+  warmFlash: number;
   active: boolean;
 }
 
@@ -112,12 +118,17 @@ export class WeaponRig {
   private readonly muzzleFlashGroup = new THREE.Group();
   private muzzleFlashTimer = 0;
 
-  // World-space FX pools (brass casings + gunsmoke)
+  // World-space FX pools (brass casings + volumetric gunsmoke wisps)
   private readonly fxGroup = new THREE.Group();
   private readonly casings: ShellCasing[] = [];
   private readonly smokePuffs: SmokePuff[] = [];
+  private casing9mmGeo!: THREE.BufferGeometry;
+  private casing556Geo!: THREE.BufferGeometry;
   private casingCursor = 0;
   private smokeCursor = 0;
+  private barrelHeatTimer = 0;
+  private smokeWispAccum = 0;
+  private smokePortToggle = false;
 
   // Weapon state
   private weaponType: 'pistol' | 'carbine' = 'pistol';
@@ -213,6 +224,7 @@ export class WeaponRig {
   private readonly tempQuat = new THREE.Quaternion();
   private readonly tempUp = new THREE.Vector3(0, 1, 0);
   private readonly tempAltUp = new THREE.Vector3(1, 0, 0);
+  private readonly tempScratch = new THREE.Vector3();
   private readonly tempNormalMat = new THREE.Matrix3();
 
   constructor(camera: THREE.PerspectiveCamera, scene: THREE.Scene) {
@@ -482,6 +494,17 @@ export class WeaponRig {
     this.recoilRoll = 0;
     this.recoilRollVel = 0;
     this.slideKick = 0;
+
+    this.barrelHeatTimer = 0;
+    this.smokeWispAccum = 0;
+    for (let i = 0; i < this.casings.length; i++) {
+      this.casings[i].active = false;
+      this.casings[i].mesh.visible = false;
+    }
+    for (let i = 0; i < this.smokePuffs.length; i++) {
+      this.smokePuffs[i].active = false;
+      this.smokePuffs[i].sprite.visible = false;
+    }
 
     this.plateCarrierGroup.visible = true;
     this.applyActiveWeaponVisibility();
@@ -1271,14 +1294,18 @@ export class WeaponRig {
     const flashScale = this.weaponType === 'carbine' ? 1.18 : 0.85;
     this.muzzleFlashGroup.scale.setScalar(flashScale * (0.85 + Math.random() * 0.35));
 
-    // Spawn spinning 3D brass shell casing in world space
+    // Spawn spinning 3D brass shell casing in world space (9mm or 5.56mm bottlenecked)
     this.spawnBrassCasing();
 
-    // Emit 2-3 drifting translucent gunsmoke puffs from muzzle
-    const puffCount = this.weaponType === 'carbine' ? 3 : 2;
-    for (let i = 0; i < puffCount; i++) {
-      this.spawnSmokePuff(i);
+    // Prime barrel & chamber heat so volumetric gunsmoke wisps curl upward for ~1.85s after firing
+    this.barrelHeatTimer = 1.85;
+
+    // Immediate propellant burst from muzzle + subtle hot wisp from ejection port
+    const muzzlePuffs = this.weaponType === 'carbine' ? 2 : 1;
+    for (let i = 0; i < muzzlePuffs; i++) {
+      this.spawnSmokePuff('muzzle', false, i);
     }
+    this.spawnSmokePuff('ejection', false, 0);
   }
 
   private updateMuzzleFlash(dt: number): void {
@@ -1294,27 +1321,71 @@ export class WeaponRig {
     this.muzzleFlashIntensity = Math.max(0, this.muzzleFlashIntensity - dt * 16);
   }
 
-  private initBrassCasingPool(): void {
-    const casingGeo = this.trackGeo(new THREE.CylinderGeometry(0.0046, 0.0048, 0.022, 8));
-    casingGeo.rotateZ(Math.PI / 2);
-    const casingMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xd8aa42,
-        roughness: 0.25,
-        metalness: 0.92,
-      })
-    );
+  private buildBrassCasingGeometries(): void {
+    // 9x19mm Parabellum straight-walled brass casing with recessed extractor groove & rim (~19mm long)
+    const pts9mm: THREE.Vector2[] = [
+      new THREE.Vector2(0.0004, -0.0096),
+      new THREE.Vector2(0.0049, -0.0096), // base rim
+      new THREE.Vector2(0.0049, -0.0084),
+      new THREE.Vector2(0.0041, -0.0080), // extractor groove
+      new THREE.Vector2(0.0041, -0.0068),
+      new THREE.Vector2(0.0049, -0.0062), // case body
+      new THREE.Vector2(0.0047, 0.0094),  // case mouth
+      new THREE.Vector2(0.0040, 0.0094),
+      new THREE.Vector2(0.0040, 0.0065),
+    ];
+    const geo9mm = new THREE.LatheGeometry(pts9mm, 10);
+    geo9mm.rotateZ(Math.PI / 2);
+    geo9mm.computeVertexNormals();
+    this.casing9mmGeo = this.trackGeo(geo9mm);
 
-    for (let i = 0; i < 24; i++) {
-      const mesh = new THREE.Mesh(casingGeo, casingMat);
+    // 5.56x45mm NATO bottlenecked brass casing (rim, tapered body, shoulder, neck, ~45mm scaled for crisp visibility)
+    const pts556: THREE.Vector2[] = [
+      new THREE.Vector2(0.0004, -0.0175),
+      new THREE.Vector2(0.0048, -0.0175), // base rim
+      new THREE.Vector2(0.0048, -0.0160),
+      new THREE.Vector2(0.0039, -0.0155), // extractor groove
+      new THREE.Vector2(0.0039, -0.0140),
+      new THREE.Vector2(0.0048, -0.0132), // main body base
+      new THREE.Vector2(0.0045, 0.0075),  // shoulder start
+      new THREE.Vector2(0.0031, 0.0118),  // bottleneck shoulder end
+      new THREE.Vector2(0.0031, 0.0175),  // case neck / mouth
+      new THREE.Vector2(0.0025, 0.0175),
+      new THREE.Vector2(0.0025, 0.0140),
+    ];
+    const geo556 = new THREE.LatheGeometry(pts556, 10);
+    geo556.rotateZ(Math.PI / 2);
+    geo556.computeVertexNormals();
+    this.casing556Geo = this.trackGeo(geo556);
+  }
+
+  private initBrassCasingPool(): void {
+    this.buildBrassCasingGeometries();
+
+    const poolSize = 18;
+    for (let i = 0; i < poolSize; i++) {
+      const material = this.trackMat(
+        new THREE.MeshStandardMaterial({
+          color: 0xe4b84a,
+          roughness: 0.22,
+          metalness: 0.94,
+          emissive: 0x4a2e08,
+          emissiveIntensity: 0.18,
+          transparent: true,
+          opacity: 1,
+        })
+      );
+      const mesh = new THREE.Mesh(this.casing9mmGeo, material);
       mesh.visible = false;
+      mesh.frustumCulled = false;
       this.fxGroup.add(mesh);
       this.casings.push({
         mesh,
+        material,
         vel: new THREE.Vector3(),
         angVel: new THREE.Vector3(),
         age: 0,
-        lifetime: 3.5,
+        lifetime: 0.85,
         active: false,
         bounced: false,
       });
@@ -1325,30 +1396,41 @@ export class WeaponRig {
     const c = this.casings[this.casingCursor];
     this.casingCursor = (this.casingCursor + 1) % this.casings.length;
 
+    const isCarbine = this.weaponType === 'carbine';
+    const targetGeo = isCarbine ? this.casing556Geo : this.casing9mmGeo;
+    if (c.mesh.geometry !== targetGeo) {
+      c.mesh.geometry = targetGeo;
+    }
+
     const anchors = this.getActiveAnchors();
     anchors.ejection.getWorldPosition(c.mesh.position);
     this.weaponPivot.getWorldQuaternion(this.tempQuat);
     c.mesh.quaternion.copy(this.tempQuat);
 
-    // Eject to the right, slightly up and slightly rearward
-    const ejectLocal = new THREE.Vector3(
-      1.9 + Math.random() * 0.9,
-      1.1 + Math.random() * 0.65,
-      0.35 + Math.random() * 0.45
+    // Realistic upward-right ejection arc velocity (zero-allocation using scratch vector)
+    // Carbine brass bounces crisply off the shell deflector slightly forward/right; pistol arcs up-right-rear
+    this.tempScratch.set(
+      (isCarbine ? 2.15 : 1.75) + Math.random() * 0.85,
+      (isCarbine ? 1.35 : 1.55) + Math.random() * 0.6,
+      (isCarbine ? -0.18 : 0.42) + (Math.random() - 0.5) * 0.45
     );
-    ejectLocal.applyQuaternion(this.tempQuat);
+    this.tempScratch.applyQuaternion(this.tempQuat);
 
-    c.vel.copy(ejectLocal);
+    c.vel.copy(this.tempScratch);
+    // Rapid multi-axis tumble spin
+    const spinSign = Math.random() > 0.5 ? 1 : -1;
     c.angVel.set(
-      (Math.random() - 0.5) * 34,
-      (Math.random() - 0.5) * 34,
-      (Math.random() - 0.5) * 34
+      (18 + Math.random() * 24) * spinSign,
+      (16 + Math.random() * 22) * -spinSign,
+      (24 + Math.random() * 28) * spinSign
     );
     c.age = 0;
-    c.lifetime = 3.2;
+    c.lifetime = 0.78 + Math.random() * 0.16; // ~0.85s automatic fade & recycle
     c.active = true;
     c.bounced = false;
-    c.mesh.scale.setScalar(this.weaponType === 'carbine' ? 1.25 : 0.95);
+    c.material.opacity = 1;
+    c.material.emissiveIntensity = 0.24;
+    c.mesh.scale.setScalar(isCarbine ? 1.05 : 1.0);
     c.mesh.visible = true;
   }
 
@@ -1377,22 +1459,29 @@ export class WeaponRig {
           c.vel.y = Math.abs(c.vel.y) * 0.34;
           c.vel.x *= 0.45;
           c.vel.z *= 0.45;
-          c.angVel.multiplyScalar(0.4);
+          c.angVel.multiplyScalar(0.45);
         } else {
           c.vel.set(0, 0, 0);
           c.angVel.multiplyScalar(0.85);
         }
       }
+
+      const t = c.age / c.lifetime;
+      // Subtle hot-brass glint cools rapidly after leaving chamber
+      c.material.emissiveIntensity = Math.max(0.04, 0.24 * (1 - Math.min(1, t * 2.2)));
+      // Smooth fade-out in final 28% of lifetime before recycling
+      c.material.opacity = t > 0.72 ? Math.max(0, (1 - t) / 0.28) : 1;
     }
   }
 
   private initSmokePool(): void {
     const smokeTex = this.createSmokeTexture();
-    for (let i = 0; i < 24; i++) {
+    const poolSize = 18;
+    for (let i = 0; i < poolSize; i++) {
       const material = this.trackMat(
         new THREE.SpriteMaterial({
           map: smokeTex,
-          color: 0xc8cfd6,
+          color: 0xcbd2da,
           transparent: true,
           opacity: 0,
           depthWrite: false,
@@ -1400,6 +1489,7 @@ export class WeaponRig {
       );
       const sprite = new THREE.Sprite(material);
       sprite.visible = false;
+      sprite.renderOrder = 2;
       this.fxGroup.add(sprite);
       this.smokePuffs.push({
         sprite,
@@ -1407,48 +1497,109 @@ export class WeaponRig {
         vel: new THREE.Vector3(),
         age: 0,
         lifetime: 1.0,
-        startScale: 0.08,
-        endScale: 0.42,
-        maxOpacity: 0.24,
+        startScale: 0.05,
+        endScale: 0.28,
+        maxOpacity: 0.2,
+        spinRate: 0.4,
+        curlPhase: 0,
+        curlFreq: 3.0,
+        curlAmp: 0.08,
+        warmFlash: 0,
         active: false,
       });
     }
   }
 
-  private spawnSmokePuff(index: number): void {
+  private spawnSmokePuff(
+    source: 'muzzle' | 'ejection',
+    isLingeringWisp: boolean,
+    index: number
+  ): void {
     const p = this.smokePuffs[this.smokeCursor];
     this.smokeCursor = (this.smokeCursor + 1) % this.smokePuffs.length;
 
     const anchors = this.getActiveAnchors();
-    anchors.muzzle.getWorldPosition(p.sprite.position);
+    const anchor = source === 'muzzle' ? anchors.muzzle : anchors.ejection;
+    anchor.getWorldPosition(p.sprite.position);
     this.weaponPivot.getWorldQuaternion(this.tempQuat);
     this.tempDir.set(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
 
-    p.sprite.position.addScaledVector(this.tempDir, 0.04 + index * 0.04);
-    p.vel
-      .copy(this.tempDir)
-      .multiplyScalar(0.45 + Math.random() * 0.55)
-      .add(
-        new THREE.Vector3(
-          (Math.random() - 0.5) * 0.22,
-          0.22 + Math.random() * 0.25,
-          (Math.random() - 0.5) * 0.22
-        )
+    if (source === 'muzzle') {
+      p.sprite.position.addScaledVector(
+        this.tempDir,
+        isLingeringWisp ? 0.015 + Math.random() * 0.02 : 0.035 + index * 0.038
       );
+    } else {
+      // Slight upward/right offset from open ejection port
+      this.tempScratch.set(0.012, 0.01, 0).applyQuaternion(this.tempQuat);
+      p.sprite.position.add(this.tempScratch);
+    }
+
+    const forwardSpeed = isLingeringWisp
+      ? source === 'muzzle'
+        ? 0.05 + Math.random() * 0.06
+        : 0.01
+      : source === 'muzzle'
+        ? 0.36 + Math.random() * 0.42
+        : 0.06 + Math.random() * 0.08;
+
+    p.vel.copy(this.tempDir).multiplyScalar(forwardSpeed);
+    p.vel.x += (Math.random() - 0.5) * (isLingeringWisp ? 0.07 : 0.16);
+    p.vel.y += isLingeringWisp ? 0.14 + Math.random() * 0.1 : 0.18 + Math.random() * 0.18;
+    p.vel.z += (Math.random() - 0.5) * (isLingeringWisp ? 0.07 : 0.16);
 
     p.age = 0;
-    p.lifetime = 0.75 + Math.random() * 0.45;
-    p.startScale = 0.07 + Math.random() * 0.04;
-    p.endScale = 0.36 + Math.random() * 0.22;
-    p.maxOpacity = 0.16 + Math.random() * 0.1;
+    p.lifetime = isLingeringWisp ? 0.95 + Math.random() * 0.55 : 0.68 + Math.random() * 0.42;
+    p.startScale = isLingeringWisp
+      ? 0.032 + Math.random() * 0.018
+      : source === 'ejection'
+        ? 0.042 + Math.random() * 0.02
+        : 0.058 + Math.random() * 0.032;
+    p.endScale = isLingeringWisp
+      ? 0.17 + Math.random() * 0.1
+      : source === 'ejection'
+        ? 0.2 + Math.random() * 0.1
+        : 0.34 + Math.random() * 0.18;
+
+    const heatStrength = isLingeringWisp
+      ? THREE.MathUtils.clamp(this.barrelHeatTimer / 1.85, 0.2, 1.0)
+      : 1.0;
+    p.maxOpacity = (isLingeringWisp ? 0.11 + Math.random() * 0.06 : 0.16 + Math.random() * 0.09) * heatStrength;
+    p.spinRate = (Math.random() - 0.5) * (isLingeringWisp ? 0.85 : 1.35);
+    p.curlPhase = Math.random() * Math.PI * 2;
+    p.curlFreq = 2.6 + Math.random() * 2.2;
+    p.curlAmp = isLingeringWisp ? 0.065 + Math.random() * 0.045 : 0.045 + Math.random() * 0.035;
+    p.warmFlash = isLingeringWisp ? 0 : 1;
+
     p.material.rotation = Math.random() * Math.PI * 2;
-    p.material.opacity = p.maxOpacity;
+    p.material.opacity = 0;
     p.sprite.scale.setScalar(p.startScale);
     p.sprite.visible = true;
     p.active = true;
   }
 
   private updateSmokePuffs(dt: number): void {
+    // Emit lingering barrel & ejection-port gunsmoke wisps for ~1.8s after firing
+    if (this.barrelHeatTimer > 0) {
+      this.barrelHeatTimer = Math.max(0, this.barrelHeatTimer - dt);
+      if (!this.isHolstering && !this.isScopeMeshHidden()) {
+        const heatNorm = THREE.MathUtils.clamp(this.barrelHeatTimer / 1.85, 0, 1);
+        const emitInterval = THREE.MathUtils.lerp(0.24, 0.095, heatNorm);
+        this.smokeWispAccum += dt;
+        if (this.smokeWispAccum >= emitInterval) {
+          this.smokeWispAccum -= emitInterval;
+          this.smokePortToggle = !this.smokePortToggle;
+          this.spawnSmokePuff(this.smokePortToggle ? 'muzzle' : 'ejection', true, 0);
+        }
+      }
+    } else {
+      this.smokeWispAccum = 0;
+    }
+
+    // Smoke tint responds subtly to tactical flashlight beam & muzzle flash glow
+    const lightBoost = this.flashlightOn ? 0.18 : 0.0;
+    const flashBoost = this.muzzleFlashIntensity;
+
     for (let i = 0; i < this.smokePuffs.length; i++) {
       const p = this.smokePuffs[i];
       if (!p.active) continue;
@@ -1461,13 +1612,33 @@ export class WeaponRig {
       }
 
       const t = p.age / p.lifetime;
-      p.vel.multiplyScalar(Math.exp(-2.4 * dt));
-      p.vel.y += 0.18 * dt;
-      p.sprite.position.addScaledVector(p.vel, dt);
+      // Air drag + gentle upward thermal buoyancy + organic horizontal curl
+      p.vel.multiplyScalar(Math.exp(-2.6 * dt));
+      p.vel.y += 0.19 * dt;
+      const curlAngle = p.curlPhase + p.age * p.curlFreq;
+      p.sprite.position.x += (p.vel.x + Math.cos(curlAngle) * p.curlAmp) * dt;
+      p.sprite.position.y += p.vel.y * dt;
+      p.sprite.position.z += (p.vel.z + Math.sin(curlAngle * 0.85) * p.curlAmp) * dt;
 
+      p.material.rotation += p.spinRate * dt;
       const scale = THREE.MathUtils.lerp(p.startScale, p.endScale, Math.sqrt(t));
       p.sprite.scale.setScalar(scale);
-      p.material.opacity = p.maxOpacity * (1 - t) * (1 - t);
+
+      // Soft fade-in over first 12%, silky quadratic dissipate over remaining lifetime
+      const fadeIn = Math.min(1, t / 0.12);
+      const fadeOut = (1 - t) * (1 - t);
+      p.material.opacity = p.maxOpacity * fadeIn * fadeOut;
+
+      // Catch ambient / flashlight scatter + brief warm muzzle-flash illumination
+      const warm = p.warmFlash * Math.max(0, 1 - t * 4.5) * (0.35 + flashBoost * 0.65);
+      const baseR = 0.72 + lightBoost * 0.85 + warm * 0.28;
+      const baseG = 0.75 + lightBoost * 0.92 + warm * 0.14;
+      const baseB = 0.80 + lightBoost * 1.0 - warm * 0.16;
+      p.material.color.setRGB(
+        Math.min(1, baseR),
+        Math.min(1, baseG),
+        Math.min(1, baseB)
+      );
     }
   }
 
@@ -1542,16 +1713,31 @@ export class WeaponRig {
 
   private createSmokeTexture(): THREE.Texture {
     const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
+    canvas.width = 128;
+    canvas.height = 128;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
-      grad.addColorStop(0, 'rgba(230,235,240,0.85)');
-      grad.addColorStop(0.45, 'rgba(180,188,196,0.42)');
-      grad.addColorStop(1, 'rgba(140,148,156,0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 64, 64);
+      ctx.clearRect(0, 0, 128, 128);
+      // Soft multi-lobe procedural billowing propellant smoke wisp (deterministic)
+      const lobes: ReadonlyArray<[number, number, number, number]> = [
+        [64, 64, 42, 0.44],
+        [50, 56, 32, 0.34],
+        [78, 58, 30, 0.32],
+        [60, 78, 30, 0.30],
+        [74, 74, 26, 0.26],
+        [56, 44, 24, 0.22],
+        [74, 46, 22, 0.20],
+      ];
+      for (const [lx, ly, r, alpha] of lobes) {
+        const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, r);
+        grad.addColorStop(0, `rgba(240,244,248,${alpha})`);
+        grad.addColorStop(0.5, `rgba(205,212,220,${alpha * 0.45})`);
+        grad.addColorStop(1, 'rgba(170,178,188,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(lx, ly, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     return this.trackTex(new THREE.CanvasTexture(canvas));
   }

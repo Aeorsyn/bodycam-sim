@@ -7,6 +7,7 @@ import type {
   LevelContext,
 } from '../types/bodycam';
 import type { NetBotState } from '../types/multiplayer';
+import type { RpFaction, RpModeId } from '../types/rp';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -125,7 +126,12 @@ interface Palette {
   headgear: 'helmet' | 'beanie' | 'cap';
   lens: number;
   stowedNvg: boolean;
+  patch?: number;
+  lensEmissiveIntensity?: number;
 }
+
+const DEFAULT_PATCH_COLOR = 0x46483e;
+const DEFAULT_LENS_EMISSIVE_INTENSITY = 0.08;
 
 const PALETTES: Palette[] = [
   // Ranger Green / OD tactical operator (rifleman)
@@ -166,6 +172,242 @@ const MARKSMAN_PALETTE: Palette = {
   stowedNvg: true,
 };
 
+interface RpFactionPaletteSet {
+  riflemen: Palette[];
+  breacher: Palette;
+  marksman: Palette;
+}
+
+const RP_ARMED_ROBBERS_THEME: RpFactionPaletteSet = {
+  // Charcoal/dark hoodie jackets, red-accented black ski masks, tan/olive heist duffel-vests
+  riflemen: [
+    { uniform: 0x23252a, pants: 0x1b1d22, vest: 0x7c6e4e, plate: 0x524834, helmet: 0x18191d, mask: 0x111215, glove: 0x151518, headgear: 'beanie', lens: 0x7a1c20, stowedNvg: false, patch: 0xc9262a, lensEmissiveIntensity: 0.2 },
+    { uniform: 0x2c2e33, pants: 0x22252b, vest: 0x5a6042, plate: 0x3e422e, helmet: 0x1b1c20, mask: 0x101114, glove: 0x161619, headgear: 'beanie', lens: 0x821e22, stowedNvg: false, patch: 0xb82226, lensEmissiveIntensity: 0.2 },
+    { uniform: 0x1e2024, pants: 0x272a32, vest: 0x726447, plate: 0x4a412e, helmet: 0x16171b, mask: 0x121316, glove: 0x141417, headgear: 'beanie', lens: 0x73191d, stowedNvg: false, patch: 0xd42c30, lensEmissiveIntensity: 0.22 },
+  ],
+  breacher: {
+    uniform: 0x1d1f24,
+    pants: 0x17181d,
+    vest: 0x6b5d42,
+    plate: 0x3b3428,
+    helmet: 0x16171b,
+    mask: 0x0e0f12,
+    glove: 0x121316,
+    headgear: 'helmet',
+    lens: 0x8c1e24,
+    stowedNvg: false,
+    patch: 0xd6282e,
+    lensEmissiveIntensity: 0.24,
+  },
+  marksman: {
+    uniform: 0x26282d,
+    pants: 0x1e2026,
+    vest: 0x5e6346,
+    plate: 0x424532,
+    helmet: 0x1a1c20,
+    mask: 0x111215,
+    glove: 0x161619,
+    headgear: 'beanie',
+    lens: 0x7a1d22,
+    stowedNvg: false,
+    patch: 0xc22529,
+    lensEmissiveIntensity: 0.18,
+  },
+};
+
+const RP_METRO_SWAT_THEME: RpFactionPaletteSet = {
+  // Deep tactical navy uniforms, heavy navy-black ballistic plate carriers, bright LE blue patches & visor trim
+  riflemen: [
+    { uniform: 0x19253b, pants: 0x131c2e, vest: 0x101622, plate: 0x0c101a, helmet: 0x141e30, mask: 0x0d1118, glove: 0x10131a, headgear: 'helmet', lens: 0x2980ff, stowedNvg: true, patch: 0x2b84ff, lensEmissiveIntensity: 0.26 },
+    { uniform: 0x1e2c45, pants: 0x152033, vest: 0x111826, plate: 0x0d121d, helmet: 0x162136, mask: 0x0e121a, glove: 0x11141c, headgear: 'helmet', lens: 0x2478f5, stowedNvg: false, patch: 0x348cff, lensEmissiveIntensity: 0.24 },
+  ],
+  breacher: {
+    uniform: 0x162033,
+    pants: 0x101826,
+    vest: 0x0d121d,
+    plate: 0x090d16,
+    helmet: 0x111a2b,
+    mask: 0x0b0e14,
+    glove: 0x0e1118,
+    headgear: 'helmet',
+    lens: 0x2e88ff,
+    stowedNvg: false,
+    patch: 0x3892ff,
+    lensEmissiveIntensity: 0.3,
+  },
+  marksman: {
+    uniform: 0x1c2940,
+    pants: 0x141e30,
+    vest: 0x111724,
+    plate: 0x0c111b,
+    helmet: 0x152033,
+    mask: 0x0d1118,
+    glove: 0x10131a,
+    headgear: 'helmet',
+    lens: 0x267cf0,
+    stowedNvg: true,
+    patch: 0x2b84ff,
+    lensEmissiveIntensity: 0.24,
+  },
+};
+
+const RP_OPFOR_BREACHERS_THEME: RpFactionPaletteSet = {
+  // Crimson-accented charcoal OpFor Breachers (swat_vs_swat vs player blue)
+  riflemen: [
+    { uniform: 0x26282e, pants: 0x1c1e24, vest: 0x17191f, plate: 0x121419, helmet: 0x1b1d23, mask: 0x0f1014, glove: 0x121317, headgear: 'helmet', lens: 0x8f1d24, stowedNvg: true, patch: 0xc9262e, lensEmissiveIntensity: 0.22 },
+    { uniform: 0x2d2f36, pants: 0x212329, vest: 0x1a1c22, plate: 0x13151b, helmet: 0x1f2128, mask: 0x101116, glove: 0x131418, headgear: 'helmet', lens: 0x821a20, stowedNvg: false, patch: 0xbd2229, lensEmissiveIntensity: 0.2 },
+  ],
+  breacher: {
+    uniform: 0x212329,
+    pants: 0x181a1f,
+    vest: 0x13151a,
+    plate: 0x0e1014,
+    helmet: 0x17191f,
+    mask: 0x0c0d10,
+    glove: 0x101115,
+    headgear: 'helmet',
+    lens: 0x9e2028,
+    stowedNvg: false,
+    patch: 0xd92b34,
+    lensEmissiveIntensity: 0.26,
+  },
+  marksman: {
+    uniform: 0x2a2c33,
+    pants: 0x1f2127,
+    vest: 0x181a20,
+    plate: 0x12141a,
+    helmet: 0x1d1f26,
+    mask: 0x101115,
+    glove: 0x131418,
+    headgear: 'helmet',
+    lens: 0x851b22,
+    stowedNvg: true,
+    patch: 0xc4252d,
+    lensEmissiveIntensity: 0.2,
+  },
+};
+
+const RP_SWAT_ALPHA_THEME: RpFactionPaletteSet = {
+  // Slate-blue SWAT Alpha (swat_vs_swat vs player red)
+  riflemen: [
+    { uniform: 0x2c3c52, pants: 0x212d3e, vest: 0x1a2330, plate: 0x131a24, helmet: 0x222f42, mask: 0x121720, glove: 0x151921, headgear: 'helmet', lens: 0x2d74c8, stowedNvg: true, patch: 0x3e8be0, lensEmissiveIntensity: 0.18 },
+    { uniform: 0x32455e, pants: 0x253347, vest: 0x1d2838, plate: 0x151d29, helmet: 0x27364c, mask: 0x141922, glove: 0x171b24, headgear: 'helmet', lens: 0x286ab8, stowedNvg: false, patch: 0x4894eb, lensEmissiveIntensity: 0.18 },
+  ],
+  breacher: {
+    uniform: 0x253447,
+    pants: 0x1b2636,
+    vest: 0x151d29,
+    plate: 0x0f151f,
+    helmet: 0x1d293b,
+    mask: 0x10141c,
+    glove: 0x13171f,
+    headgear: 'helmet',
+    lens: 0x3482db,
+    stowedNvg: false,
+    patch: 0x4a96ed,
+    lensEmissiveIntensity: 0.22,
+  },
+  marksman: {
+    uniform: 0x304157,
+    pants: 0x233042,
+    vest: 0x1b2533,
+    plate: 0x141b26,
+    helmet: 0x253347,
+    mask: 0x131821,
+    glove: 0x161a22,
+    headgear: 'helmet',
+    lens: 0x2c70bf,
+    stowedNvg: true,
+    patch: 0x3e8be0,
+    lensEmissiveIntensity: 0.18,
+  },
+};
+
+const RP_OPFOR_MILITIA_THEME: RpFactionPaletteSet = {
+  // Dark urban/tan OpFor Militia (soldier_vs_soldier vs player blue)
+  riflemen: [
+    { uniform: 0x6e5f49, pants: 0x38342f, vest: 0x453e33, plate: 0x302b24, helmet: 0x403b32, mask: 0x24211c, glove: 0x1f1c18, headgear: 'helmet', lens: 0x5c4222, stowedNvg: false, patch: 0xa66e32, lensEmissiveIntensity: 0.12 },
+    { uniform: 0x4b453c, pants: 0x2f2d29, vest: 0x5c503e, plate: 0x3d362b, helmet: 0x36322c, mask: 0x211e1a, glove: 0x1d1a16, headgear: 'helmet', lens: 0x523b1e, stowedNvg: false, patch: 0x99622b, lensEmissiveIntensity: 0.12 },
+    { uniform: 0x786851, pants: 0x474036, vest: 0x4a4236, plate: 0x332e26, helmet: 0x4d4539, mask: 0x29251f, glove: 0x211e19, headgear: 'helmet', lens: 0x614624, stowedNvg: true, patch: 0xb07535, lensEmissiveIntensity: 0.12 },
+  ],
+  breacher: {
+    uniform: 0x423d35,
+    pants: 0x2d2a25,
+    vest: 0x3b352c,
+    plate: 0x28241e,
+    helmet: 0x332f29,
+    mask: 0x1d1b17,
+    glove: 0x1a1814,
+    headgear: 'helmet',
+    lens: 0x694a24,
+    stowedNvg: false,
+    patch: 0xb37432,
+    lensEmissiveIntensity: 0.14,
+  },
+  marksman: {
+    uniform: 0x73654f,
+    pants: 0x4d463a,
+    vest: 0x52493b,
+    plate: 0x383228,
+    helmet: 0x595041,
+    mask: 0x2b2721,
+    glove: 0x221f1a,
+    headgear: 'helmet',
+    lens: 0x573f20,
+    stowedNvg: true,
+    patch: 0xa36c30,
+    lensEmissiveIntensity: 0.12,
+  },
+};
+
+const RP_RANGER_SQUAD_THEME: RpFactionPaletteSet = {
+  // Olive/woodland Ranger Squad (soldier_vs_soldier vs player red)
+  riflemen: [
+    { uniform: 0x475438, pants: 0x36402c, vest: 0x2f3827, plate: 0x232a1d, helmet: 0x3c4731, mask: 0x1c2118, glove: 0x1a1e16, headgear: 'helmet', lens: 0x29422c, stowedNvg: true, patch: 0x758c4a, lensEmissiveIntensity: 0.12 },
+    { uniform: 0x505e3f, pants: 0x3d4731, vest: 0x36402c, plate: 0x283021, helmet: 0x434f36, mask: 0x1f241a, glove: 0x1c2017, headgear: 'helmet', lens: 0x2e4a32, stowedNvg: false, patch: 0x6c8243, lensEmissiveIntensity: 0.12 },
+  ],
+  breacher: {
+    uniform: 0x3d4831,
+    pants: 0x2e3725,
+    vest: 0x273020,
+    plate: 0x1d2418,
+    helmet: 0x333d29,
+    mask: 0x181c14,
+    glove: 0x171b13,
+    headgear: 'helmet',
+    lens: 0x2b472f,
+    stowedNvg: false,
+    patch: 0x7c944f,
+    lensEmissiveIntensity: 0.14,
+  },
+  marksman: {
+    uniform: 0x4e5b3e,
+    pants: 0x3b4530,
+    vest: 0x343d2b,
+    plate: 0x262d1f,
+    helmet: 0x424d35,
+    mask: 0x1e2419,
+    glove: 0x1c2017,
+    headgear: 'helmet',
+    lens: 0x2d4a31,
+    stowedNvg: true,
+    patch: 0x728a48,
+    lensEmissiveIntensity: 0.12,
+  },
+};
+
+interface ThemeMaterials {
+  uniform: THREE.MeshStandardMaterial;
+  pants: THREE.MeshStandardMaterial;
+  vest: THREE.MeshStandardMaterial;
+  plate: THREE.MeshStandardMaterial;
+  helmet: THREE.MeshStandardMaterial;
+  mask: THREE.MeshStandardMaterial;
+  glove: THREE.MeshStandardMaterial;
+  patch: THREE.MeshStandardMaterial;
+  lens: THREE.MeshStandardMaterial;
+}
+
 interface Joint {
   obj: THREE.Object3D;
   ang: THREE.Vector3;
@@ -188,6 +430,7 @@ interface Enemy {
   index: number;
   archetype: BotArchetype;
   palette: Palette;
+  themeMats: ThemeMaterials;
   root: THREE.Group;
   pelvis: THREE.Group;
   chest: THREE.Group;
@@ -1076,6 +1319,8 @@ export class EnemyManager {
   private spawnsReady = false;
   private maxBots = DEFAULT_MAX_BOTS;
   private isAuthoritative = true;
+  private rpMode: RpModeId = 'tactical_clear';
+  private rpPlayerFaction: RpFaction = 'blue';
 
   // particles (sparks)
   private static readonly PCOUNT = 96;
@@ -1797,18 +2042,77 @@ export class EnemyManager {
     this.totalCount = 0;
   }
 
+  /**
+   * Dynamically updates all active and pooled bot uniform/vest/helmet/mask/accent
+   * material colors so enemy squads visually match the opposing faction of the
+   * active RP mode. Newly spawned reinforcement bots automatically inherit this theme.
+   */
+  public setRpVisualTheme(mode: RpModeId, playerFaction: RpFaction): void {
+    this.rpMode = mode;
+    this.rpPlayerFaction = playerFaction;
+
+    for (const e of this.enemyPool) {
+      const pal = this.resolvePalette(e.index, e.archetype);
+      e.palette = pal;
+      this.applyPaletteToEnemy(e, pal);
+    }
+  }
+
+  private resolvePalette(index: number, archetype: BotArchetype): Palette {
+    let themeSet: RpFactionPaletteSet | null = null;
+    if (this.rpMode === 'cops_robbers') {
+      themeSet =
+        this.rpPlayerFaction === 'blue'
+          ? RP_ARMED_ROBBERS_THEME
+          : RP_METRO_SWAT_THEME;
+    } else if (this.rpMode === 'swat_vs_swat') {
+      themeSet =
+        this.rpPlayerFaction === 'blue'
+          ? RP_OPFOR_BREACHERS_THEME
+          : RP_SWAT_ALPHA_THEME;
+    } else if (this.rpMode === 'soldier_vs_soldier') {
+      themeSet =
+        this.rpPlayerFaction === 'blue'
+          ? RP_OPFOR_MILITIA_THEME
+          : RP_RANGER_SQUAD_THEME;
+    }
+
+    if (themeSet) {
+      if (archetype === 'breacher') return themeSet.breacher;
+      if (archetype === 'marksman') return themeSet.marksman;
+      return themeSet.riflemen[index % themeSet.riflemen.length];
+    }
+
+    return archetype === 'breacher'
+      ? BREACHER_PALETTE
+      : archetype === 'marksman'
+        ? MARKSMAN_PALETTE
+        : PALETTES[index % PALETTES.length];
+  }
+
+  private applyPaletteToEnemy(e: Enemy, pal: Palette): void {
+    const tm = e.themeMats;
+    tm.uniform.color.setHex(pal.uniform);
+    tm.pants.color.setHex(pal.pants);
+    tm.vest.color.setHex(pal.vest);
+    tm.plate.color.setHex(pal.plate);
+    tm.helmet.color.setHex(pal.helmet);
+    tm.mask.color.setHex(pal.mask);
+    tm.glove.color.setHex(pal.glove);
+    tm.patch.color.setHex(pal.patch ?? DEFAULT_PATCH_COLOR);
+    tm.lens.color.setHex(pal.lens);
+    tm.lens.emissive.setHex(pal.lens);
+    tm.lens.emissiveIntensity =
+      pal.lensEmissiveIntensity ?? DEFAULT_LENS_EMISSIVE_INTENSITY;
+  }
+
   // -------------------------------------------------------------------------
   // Building the humanoid
   // -------------------------------------------------------------------------
   private buildEnemy(index: number): Enemy {
     const archetype = ARCHETYPE_CYCLE[index % ARCHETYPE_CYCLE.length];
     const spec = ARCHETYPE_SPECS[archetype];
-    const pal =
-      archetype === 'breacher'
-        ? BREACHER_PALETTE
-        : archetype === 'marksman'
-          ? MARKSMAN_PALETTE
-          : PALETTES[index % PALETTES.length];
+    const pal = this.resolvePalette(index, archetype);
     const tex = this.textures;
     const mats: THREE.Material[] = [];
     const mk = (
@@ -1916,7 +2220,7 @@ export class EnemyManager {
       normalScale: 0.55,
       roughnessMap: tex.gearRough,
     });
-    const mPatch = mk(0x46483e, 0.9, 0.0, {
+    const mPatch = mk(pal.patch ?? DEFAULT_PATCH_COLOR, 0.9, 0.0, {
       normalMap: tex.corduraNormal,
       normalScale: 0.7,
     });
@@ -1925,7 +2229,8 @@ export class EnemyManager {
       roughness: 0.1,
       metalness: 0.52,
       emissive: pal.lens,
-      emissiveIntensity: 0.08,
+      emissiveIntensity:
+        pal.lensEmissiveIntensity ?? DEFAULT_LENS_EMISSIVE_INTENSITY,
       transparent: true,
       opacity: 0.44,
       depthWrite: false,
@@ -2461,6 +2766,17 @@ export class EnemyManager {
       index,
       archetype,
       palette: pal,
+      themeMats: {
+        uniform: mUniform,
+        pants: mPants,
+        vest: mVest,
+        plate: mPlate,
+        helmet: mHelmet,
+        mask: mMask,
+        glove: mGlove,
+        patch: mPatch,
+        lens: mLens,
+      },
       root,
       pelvis,
       chest,

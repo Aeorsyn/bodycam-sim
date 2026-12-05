@@ -8,6 +8,7 @@ import {
   type PlayerCombatState,
 } from './types/bodycam';
 import type { NetBotState } from './types/multiplayer';
+import type { RpFaction, RpModeId } from './types/rp';
 import { BodycamPostProcess, type TraumaRenderState } from './optics/BodycamPostProcess';
 import { BodycamOSD } from './ui/BodycamOSD';
 import { BodycamController } from './player/BodycamController';
@@ -19,6 +20,7 @@ import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
 import { OrdnanceSystem } from './combat/OrdnanceSystem';
+import { RpModeManager } from './combat/RpModeManager';
 import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
 import { TouchControls } from './player/TouchControls';
 import { MultiplayerManager } from './net/MultiplayerManager';
@@ -171,7 +173,11 @@ function bootstrap(): void {
     flashWhiteout: 0,
     concussAmount: 0,
     lowHpAmount: 0,
+    sirenPulse: 0,
   };
+  let activeRpMode: RpModeId = 'tactical_clear';
+  let activeRpFaction: RpFaction = 'blue';
+  let rpMode: RpModeManager | null = null;
   const _ordOrigin = new THREE.Vector3();
   const _ordDir = new THREE.Vector3();
   const _ordRight = new THREE.Vector3();
@@ -197,12 +203,53 @@ function bootstrap(): void {
       level.resetTargets();
       enemies.reset();
       osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+      if (rpMode) {
+        rpMode.reset();
+        osd.updateRpState(rpMode.getHudState());
+      }
     }
   );
   osd.setActiveMap(activeMapId);
   osd.setMatchConfig(enemies.getMaxBots(), lobbyFriendlyFire);
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+
+  // Tactical Roleplay Mode Engine (Tactical Clear, Cops & Robbers, SWAT vs SWAT, Soldier vs Soldier)
+  rpMode = new RpModeManager(scene, {
+    onRadioLine: (line) => {
+      audio.playRadioChirp();
+      osd.pushRadioLine(line);
+    },
+    onLootGrab: () => {
+      audio.playLootGrab();
+    },
+    onExtractSuccess: () => {
+      audio.playExtractSuccess();
+    },
+    onAlarmTrigger: () => {
+      audio.playAlarmPulse();
+    },
+  });
+
+  const applyRpSelection = (mode: RpModeId, faction: RpFaction): void => {
+    activeRpMode = mode;
+    activeRpFaction = faction;
+    rpMode!.configure(activeRpMode, activeRpFaction, activeMapId);
+    enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+    if (!mp || mp.getStatus().role !== 'client') {
+      enemies.reset();
+    }
+    osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+    osd.updateRpState(rpMode!.getHudState());
+  };
+
+  osd.setRpCallbacks({
+    onModeChange: (mode) => applyRpSelection(mode, activeRpFaction),
+    onFactionChange: (faction) => applyRpSelection(activeRpMode, faction),
+  });
+  rpMode.configure(activeRpMode, activeRpFaction, activeMapId);
+  enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+  osd.updateRpState(rpMode.getHudState());
   osd.setAdsCallbacks({
     onToggleFocusAds: () => {
       if (playerCombat.dead) return;
@@ -256,6 +303,7 @@ function bootstrap(): void {
           localKills += blast.kills;
           audio.playBodyFall();
           for (let k = 0; k < blast.kills; k++) {
+            rpMode?.recordBotKill();
             const msg = `HOSTILE DOWN — M67 FRAG ${Math.round(dist)} m`;
             osd.pushKillFeed(msg);
             if (mpStatusNow?.role === 'host') {
@@ -329,6 +377,7 @@ function bootstrap(): void {
           localKills += blast.kills;
           audio.playBodyFall();
           for (let k = 0; k < blast.kills; k++) {
+            rpMode?.recordBotKill();
             const msg = `HOSTILE DOWN — C4 CHARGE ${Math.round(dist)} m`;
             osd.pushKillFeed(msg);
             if (mpStatusNow?.role === 'host') {
@@ -446,6 +495,8 @@ function bootstrap(): void {
     weaponRig.reset();
     ordnance.reset();
     enemies.setLevel(level);
+    enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+    rpMode?.configure(activeRpMode, activeRpFaction, mapId);
     level.resetTargets();
 
     osd.showDeathScreen(false, respawnPlayer);
@@ -453,6 +504,9 @@ function bootstrap(): void {
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     osd.updateOrdnance(ordnance.getHudState());
     osd.setActiveMap(mapId);
+    if (rpMode) {
+      osd.updateRpState(rpMode.getHudState());
+    }
     audio.setPlayerHealth(1);
     audio.setLowHpMuffle(0);
 
@@ -498,6 +552,14 @@ function bootstrap(): void {
     if (!touchControls.isVisible()) {
       controller.requestPointerLock();
     }
+  });
+
+  // Open Pause/Briefing overlay when clicking the top-left MAP / MODE [ESC] HUD pill
+  window.addEventListener('bc-open-briefing', () => {
+    if (playerCombat.dead) return;
+    osd.toggleSettingsDrawer(false);
+    setFeedActive(false);
+    document.exitPointerLock?.();
   });
 
   // Pointer lock state synchronization (when browser grants/exits native pointer lock)
@@ -611,6 +673,12 @@ function bootstrap(): void {
       case 'KeyZ':
         if (!e.repeat) triggerC4Detonate();
         break;
+      case 'Space':
+        if (!e.repeat) {
+          e.preventDefault();
+          rpMode?.tryInteract(camera.position);
+        }
+        break;
       case 'Digit1':
         weaponRig.switchWeapon('pistol');
         break;
@@ -692,6 +760,7 @@ function bootstrap(): void {
 
     if (playerCombat.health <= 0) {
       playerCombat.dead = true;
+      rpMode?.recordPlayerDeath();
       rmbHeld = false;
       prevTouchFire = false;
       weaponRig.setTriggerDown(false);
@@ -756,6 +825,7 @@ function bootstrap(): void {
     onRemoteBotHit: (botId, damage, hitZone, attackerId) => {
       const killed = enemies.applyRemoteBotDamage(botId, damage, hitZone);
       if (killed) {
+        rpMode?.recordBotKill();
         const attacker = mp?.getRemotePlayers().find((p) => p.id === attackerId);
         const tag = attacker?.callsign ?? 'SQUAD';
         const msg = `${tag} DOWNED HOSTILE (${hitZone.toUpperCase()})`;
@@ -905,6 +975,7 @@ function bootstrap(): void {
           if (gp.flashPressed) triggerFlash();
           if (gp.c4PlantPressed) triggerC4Plant();
           if (gp.c4DetonatePressed) triggerC4Detonate();
+          if (gp.confirmPressed) rpMode?.tryInteract(camera.position);
           if (gp.switchWeaponPressed) {
             const nextWeapon =
               weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
@@ -937,6 +1008,7 @@ function bootstrap(): void {
       if (touch.flashPressed) triggerFlash();
       if (touch.c4PlantPressed) triggerC4Plant();
       if (touch.c4DetonatePressed) triggerC4Detonate();
+      if (touch.interactPressed) rpMode?.tryInteract(camera.position);
       if (touch.weaponTogglePressed) {
         const nextWeapon =
           weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
@@ -1178,6 +1250,7 @@ function bootstrap(): void {
               osd.showHitMarker(isHead, res.killed);
               if (res.killed) {
                 localKills += 1;
+                rpMode?.recordBotKill();
                 audio.playBodyFall();
                 const label = isHead ? 'HEADSHOT' : fleshZone.toUpperCase();
                 const msg = `HOSTILE DOWN — ${label} ${Math.round(hit.distance)} m`;
@@ -1242,6 +1315,10 @@ function bootstrap(): void {
     camera.getWorldDirection(_camForward);
     ordnance.update(dt, elapsed, camera.position, _camForward, level.colliders);
 
+    // 6c. Step Roleplay Mode Engine (loot proximity, extraction, rotating siren strobes, radio comms)
+    rpMode?.update(dt, elapsed, camera.position);
+    const rpHud = rpMode?.getHudState();
+
     // 7. Update environment (flickering fluorescents, dust motes, target hinges, impact decals)
     level.update(dt, elapsed);
 
@@ -1254,6 +1331,7 @@ function bootstrap(): void {
     traumaState.flashWhiteout = flashWhiteout;
     traumaState.concussAmount = concussAmount;
     traumaState.lowHpAmount = lowHpAmount;
+    traumaState.sirenPulse = rpHud ? rpHud.sirenPulse : 0;
 
     audio.setPlayerHealth(playerCombat.health / 100);
     audio.setLowHpMuffle(lowHpAmount);
@@ -1278,6 +1356,9 @@ function bootstrap(): void {
     osd.setPlayerHealth(playerCombat.health);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     osd.updateOrdnance(ordnance.getHudState());
+    if (rpHud) {
+      osd.updateRpState(rpHud);
+    }
     osd.showCrosshairBloom(weaponRig.getBloomRadians());
     osd.update(
       elapsed,

@@ -12,6 +12,14 @@ import {
 } from '../types/bodycam';
 import type { NetStatusSnapshot } from '../types/multiplayer';
 import type { OrdnanceHudState } from '../types/ordnance';
+import {
+  RP_MODE_LABELS,
+  RP_MODE_ORDER,
+  type RpFaction,
+  type RpHudState,
+  type RpModeId,
+  type RpRadioLine,
+} from '../types/rp';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -558,6 +566,13 @@ const LIGHTING_PRESETS: Array<{ id: BodycamSettings['lightingPreset']; label: st
   { id: 'harsh_sun', label: 'HARSH SUN' },
 ];
 
+const RP_FACTION_LABELS: Record<RpModeId, { blue: string; red: string }> = {
+  tactical_clear: { blue: 'TASK FORCE', red: 'OPFOR' },
+  cops_robbers: { blue: 'SWAT / POLICE', red: 'ROBBER CREW' },
+  swat_vs_swat: { blue: 'SWAT ALPHA', red: 'OPFOR' },
+  soldier_vs_soldier: { blue: 'RANGERS', red: 'OPFOR' },
+};
+
 export class BodycamOSD {
   private readonly container: HTMLElement;
   private readonly onSettingsChange: (updated: BodycamSettings) => void;
@@ -605,13 +620,31 @@ export class BodycamOSD {
   private lastOrdnanceKey = '';
 
   // Overlay & drawer elements
+  private readonly topLeftBarEl: HTMLDivElement;
   private readonly topLeftBtn: HTMLButtonElement;
+  private readonly mapModePillBtn: HTMLButtonElement;
   private readonly pauseOverlayEl: HTMLDivElement;
   private readonly drawerEl: HTMLDivElement;
   private lightingPresetButtons: Array<{
     preset: BodycamSettings['lightingPreset'];
     btn: HTMLButtonElement;
   }> = [];
+
+  // Top-Center RP Objective & Radio Comms Strip
+  private readonly rpStripEl: HTMLDivElement;
+  private readonly rpModeBadgeEl: HTMLSpanElement;
+  private readonly rpObjectiveEl: HTMLSpanElement;
+  private readonly rpScoreEl: HTMLSpanElement;
+  private readonly rpAlarmBadgeEl: HTMLSpanElement;
+  private readonly rpInteractEl: HTMLDivElement;
+  private readonly rpRadioFeedEl: HTMLDivElement;
+  private activeRpMode: RpModeId = 'tactical_clear';
+  private activeRpFaction: RpFaction = 'blue';
+  private rpModeButtons: Array<{ mode: RpModeId; btn: HTMLButtonElement }> = [];
+  private rpFactionButtons: Array<{ faction: RpFaction; btn: HTMLButtonElement }> = [];
+  private onRpModeChangeCb: ((mode: RpModeId) => void) | null = null;
+  private onRpFactionChangeCb: ((faction: RpFaction) => void) | null = null;
+  private lastRpHudKey = '';
 
   private pointerLocked = false;
   private drawerOpen = false;
@@ -844,15 +877,69 @@ export class BodycamOSD {
     this.deathEl.append(dTitle, this.deathSubEl, dBtn);
     window.addEventListener('keydown', this.onKeyDown, true);
 
-    // 3. Discreet Top-Left Settings Button
+    // 3. Top-Left Quick-Access Bar (OPTICS [TAB] + MAP / MODE [ESC] pill)
+    this.topLeftBarEl = document.createElement('div');
+    this.topLeftBarEl.className = 'bc-top-left-bar';
+
     this.topLeftBtn = document.createElement('button');
     this.topLeftBtn.type = 'button';
     this.topLeftBtn.className = 'bc-top-left-btn';
-    this.topLeftBtn.textContent = 'OPTICS CALIBRATION [TAB]';
+    this.topLeftBtn.textContent = 'OPTICS [TAB]';
     this.topLeftBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleSettingsDrawer();
     });
+
+    this.mapModePillBtn = document.createElement('button');
+    this.mapModePillBtn.type = 'button';
+    this.mapModePillBtn.className = 'bc-top-left-btn bc-map-mode-pill';
+    this.mapModePillBtn.textContent = `MAP / MODE [ESC] • ${MAP_LABELS[this.activeMap]} • ${RP_MODE_LABELS[this.activeRpMode]}`;
+    this.mapModePillBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      window.dispatchEvent(new CustomEvent('bc-open-briefing'));
+    });
+
+    this.topLeftBarEl.append(this.topLeftBtn, this.mapModePillBtn);
+
+    // 3a. Top-Center RP Objective & Tactical Radio Comms Strip
+    this.rpStripEl = document.createElement('div');
+    this.rpStripEl.className = 'bc-rp-strip';
+
+    const rpHeaderBar = document.createElement('div');
+    rpHeaderBar.className = 'bc-rp-header-bar';
+
+    this.rpModeBadgeEl = document.createElement('span');
+    this.rpModeBadgeEl.className = 'bc-rp-badge bc-rp-blue';
+    this.rpModeBadgeEl.textContent = RP_FACTION_LABELS[this.activeRpMode].blue;
+
+    this.rpObjectiveEl = document.createElement('span');
+    this.rpObjectiveEl.className = 'bc-rp-objective';
+    this.rpObjectiveEl.textContent = 'CLEAR ALL HOSTILES';
+
+    this.rpScoreEl = document.createElement('span');
+    this.rpScoreEl.className = 'bc-rp-score';
+    this.rpScoreEl.textContent = 'TASK FORCE 0 — OPFOR 0';
+
+    this.rpAlarmBadgeEl = document.createElement('span');
+    this.rpAlarmBadgeEl.className = 'bc-rp-alarm';
+    this.rpAlarmBadgeEl.textContent = '10-90 ALARM';
+
+    rpHeaderBar.append(
+      this.rpModeBadgeEl,
+      this.makeSep(),
+      this.rpObjectiveEl,
+      this.makeSep(),
+      this.rpScoreEl,
+      this.rpAlarmBadgeEl,
+    );
+
+    this.rpInteractEl = document.createElement('div');
+    this.rpInteractEl.className = 'bc-rp-interact';
+
+    this.rpRadioFeedEl = document.createElement('div');
+    this.rpRadioFeedEl.className = 'bc-rp-radio-feed';
+
+    this.rpStripEl.append(rpHeaderBar, this.rpInteractEl, this.rpRadioFeedEl);
 
     // 3b. Bottom-Right Axon-styled ADS Focus & Optic Quick-Access Pill
     this.adsPillEl = document.createElement('div');
@@ -967,12 +1054,13 @@ export class BodycamOSD {
     this.rootEl.append(
       this.vignetteEl,
       this.axonEl,
+      this.rpStripEl,
       this.killFeedEl,
       tacStrip,
       this.bloomEl,
       this.hitEl,
       this.dmgWrap,
-      this.topLeftBtn,
+      this.topLeftBarEl,
       this.pauseOverlayEl,
       this.drawerEl,
       this.ordnanceStripEl,
@@ -1038,6 +1126,91 @@ export class BodycamOSD {
     this.mapBadgeEl.textContent = `SECTOR // ${MAP_LABELS[mapId]}`;
     for (const entry of this.mapButtons) {
       entry.btn.classList.toggle('bc-active', entry.mapId === mapId);
+    }
+    this.syncMapModePill();
+  }
+
+  public setRpCallbacks(callbacks: {
+    onModeChange?: (mode: RpModeId) => void;
+    onFactionChange?: (faction: RpFaction) => void;
+  }): void {
+    this.onRpModeChangeCb = callbacks.onModeChange ?? null;
+    this.onRpFactionChangeCb = callbacks.onFactionChange ?? null;
+  }
+
+  public updateRpState(state: RpHudState): void {
+    if (this.disposed) return;
+
+    const modeOrFactionChanged =
+      state.mode !== this.activeRpMode || state.faction !== this.activeRpFaction;
+    this.activeRpMode = state.mode;
+    this.activeRpFaction = state.faction;
+
+    if (modeOrFactionChanged) {
+      this.syncRpSelectorButtons();
+      this.syncMapModePill();
+    }
+
+    const scoreText =
+      state.mode === 'cops_robbers'
+        ? `$${state.cashSecured.toLocaleString()}${state.carryingLoot > 0 ? ` • BAG ×${state.carryingLoot}` : ''}`
+        : state.faction === 'blue'
+          ? `${state.factionLabel} ${state.blueScore} — ${state.enemyFactionLabel} ${state.redScore}`
+          : `${state.enemyFactionLabel} ${state.blueScore} — ${state.factionLabel} ${state.redScore}`;
+
+    const key = [
+      state.mode,
+      state.faction,
+      state.factionLabel,
+      state.objectiveText,
+      scoreText,
+      state.interactPrompt ?? '',
+      state.alarmActive ? '1' : '0',
+    ].join('|');
+
+    if (key === this.lastRpHudKey) return;
+    this.lastRpHudKey = key;
+
+    this.rpModeBadgeEl.textContent = state.factionLabel;
+    this.rpModeBadgeEl.classList.toggle('bc-rp-blue', state.faction === 'blue');
+    this.rpModeBadgeEl.classList.toggle('bc-rp-red', state.faction === 'red');
+    this.rpObjectiveEl.textContent = state.objectiveText;
+    this.rpScoreEl.textContent = scoreText;
+    this.rpScoreEl.classList.toggle('bc-rp-cash', state.mode === 'cops_robbers');
+    this.rpAlarmBadgeEl.classList.toggle('bc-show', state.alarmActive);
+
+    const hasPrompt = Boolean(state.interactPrompt);
+    this.rpInteractEl.classList.toggle('bc-show', hasPrompt);
+    if (hasPrompt && state.interactPrompt) {
+      this.rpInteractEl.textContent = state.interactPrompt;
+    }
+  }
+
+  public pushRadioLine(line: RpRadioLine): void {
+    if (this.disposed) return;
+    const el = document.createElement('div');
+    el.className = `bc-rp-radio-line bc-radio-${line.tone}`;
+    el.textContent = `${line.sender} // ${line.text}`;
+    this.rpRadioFeedEl.appendChild(el);
+    while (this.rpRadioFeedEl.children.length > 3) {
+      this.rpRadioFeedEl.firstElementChild?.remove();
+    }
+    window.setTimeout(() => el.classList.add('bc-fade'), 5500);
+    window.setTimeout(() => el.remove(), 6200);
+  }
+
+  private syncMapModePill(): void {
+    this.mapModePillBtn.textContent = `MAP / MODE [ESC] • ${MAP_LABELS[this.activeMap]} • ${RP_MODE_LABELS[this.activeRpMode]}`;
+  }
+
+  private syncRpSelectorButtons(): void {
+    const labels = RP_FACTION_LABELS[this.activeRpMode];
+    for (const entry of this.rpModeButtons) {
+      entry.btn.classList.toggle('bc-active', entry.mode === this.activeRpMode);
+    }
+    for (const entry of this.rpFactionButtons) {
+      entry.btn.classList.toggle('bc-active', entry.faction === this.activeRpFaction);
+      entry.btn.textContent = entry.faction === 'blue' ? labels.blue : labels.red;
     }
   }
 
@@ -1356,6 +1529,7 @@ export class BodycamOSD {
     const showPause = !this.pointerLocked && !this.drawerOpen;
     this.pauseOverlayEl.classList.toggle('bc-hidden', !showPause);
     this.topLeftBtn.classList.toggle('bc-hidden', this.pointerLocked || this.drawerOpen);
+    this.mapModePillBtn.classList.toggle('bc-hidden', this.drawerOpen);
   }
 
   private requestFeedLock(): void {
@@ -1521,6 +1695,81 @@ export class BodycamOSD {
     return wrap;
   }
 
+  private createRpModeSelector(showLabel: boolean): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-briefing-selector-block';
+
+    if (showLabel) {
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-briefing-selector-label';
+      lbl.textContent = 'RP MODE';
+      wrap.appendChild(lbl);
+    }
+
+    const group = document.createElement('div');
+    group.className = 'bc-rp-mode-group';
+
+    for (const mode of RP_MODE_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.activeRpMode === mode ? ' bc-active' : ''}`;
+      btn.textContent = RP_MODE_LABELS[mode];
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.activeRpMode === mode) return;
+        this.activeRpMode = mode;
+        this.syncRpSelectorButtons();
+        this.syncMapModePill();
+        this.onRpModeChangeCb?.(mode);
+      });
+      this.rpModeButtons.push({ mode, btn });
+      group.appendChild(btn);
+    }
+
+    wrap.appendChild(group);
+    return wrap;
+  }
+
+  private createRpFactionSelector(showLabel: boolean): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-briefing-selector-block';
+
+    if (showLabel) {
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-briefing-selector-label';
+      lbl.textContent = 'FACTION';
+      wrap.appendChild(lbl);
+    }
+
+    const group = document.createElement('div');
+    group.className = 'bc-rp-faction-group';
+    const labels = RP_FACTION_LABELS[this.activeRpMode];
+
+    const factions: Array<{ id: RpFaction; label: string; cls: string }> = [
+      { id: 'blue', label: labels.blue, cls: 'bc-faction-blue' },
+      { id: 'red', label: labels.red, cls: 'bc-faction-red' },
+    ];
+
+    for (const f of factions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn ${f.cls}${this.activeRpFaction === f.id ? ' bc-active' : ''}`;
+      btn.textContent = f.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.activeRpFaction === f.id) return;
+        this.activeRpFaction = f.id;
+        this.syncRpSelectorButtons();
+        this.onRpFactionChangeCb?.(f.id);
+      });
+      this.rpFactionButtons.push({ faction: f.id, btn });
+      group.appendChild(btn);
+    }
+
+    wrap.appendChild(group);
+    return wrap;
+  }
+
   private renderKeybinds(): void {
     if (!this.keybindsEl) return;
     this.keybindsEl.innerHTML = '';
@@ -1545,6 +1794,7 @@ export class BodycamOSD {
             ['L2 + D-DOWN', 'Plant C4'],
             ['L2 + D-RIGHT', 'Detonate C4'],
             ['OPTIONS', 'Optics Menu'],
+            ['✕ (CROSS)', 'Interact (Grab Loot / Secure / Extract)', true],
             ['SHARE', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],
           ]
         : [
@@ -1566,6 +1816,7 @@ export class BodycamOSD {
             ['Z', 'Detonate C4'],
             ['TAB', 'Optics Settings'],
             ['ESC', 'Pause Feed'],
+            ['SPACE', 'Interact (Grab Loot / Secure / Extract)', true],
             ['T', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],
           ];
 
@@ -1776,6 +2027,8 @@ export class BodycamOSD {
 
     const mapSelector = this.createMapSelector(true);
     const lightingSelector = this.createLightingSelector(true);
+    const rpModeSelector = this.createRpModeSelector(true);
+    const rpFactionSelector = this.createRpFactionSelector(true);
     const inputSelector = this.createInputModeSelector();
     const mpPanel = this.createMultiplayerPanel();
 
@@ -1785,7 +2038,7 @@ export class BodycamOSD {
     this.renderKeybinds();
 
     const actions = document.createElement('div');
-    actions.className = 'bc-briefing-actions';
+    actions.className = 'bc-briefing-actions bc-briefing-actions-top';
 
     const deployBtn = document.createElement('button');
     deployBtn.type = 'button';
@@ -1811,10 +2064,12 @@ export class BodycamOSD {
       title,
       mapSelector,
       lightingSelector,
+      rpModeSelector,
+      rpFactionSelector,
+      actions,
       inputSelector,
       mpPanel,
       keybinds,
-      actions,
     );
     overlay.appendChild(card);
 
@@ -1853,7 +2108,13 @@ export class BodycamOSD {
     body.appendChild(this.makeSectionLabel('LIGHTING MODE // DAY / NIGHT'));
     body.appendChild(this.createLightingSelector(false));
 
-    // Section 0c: Input Device (Keyboard & Mouse vs PS5 Controller)
+    // Section 0c: RP Mode & Faction
+    body.appendChild(this.makeSectionLabel('RP MODE'));
+    body.appendChild(this.createRpModeSelector(false));
+    body.appendChild(this.makeSectionLabel('FACTION'));
+    body.appendChild(this.createRpFactionSelector(false));
+
+    // Section 0d: Input Device (Keyboard & Mouse vs PS5 Controller)
     body.appendChild(this.makeSectionLabel('INPUT DEVICE'));
     body.appendChild(this.createInputModeSelector());
 

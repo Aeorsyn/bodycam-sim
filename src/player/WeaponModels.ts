@@ -393,13 +393,19 @@ function createTacticalTextures(t: Tracker) {
         ctx.fillStyle = `rgba(${bright},${bright + 3},${bright + 7},0.34)`;
         ctx.fillRect(x, y, len, 1.5);
       }
-      // Subtle edge highlight bands (Picatinny lug crowns)
+      // Crisp edge highlight bands (Picatinny lug crowns & chamfered anodized rail edges)
       for (let y = 0; y < s; y += 32) {
+        ctx.fillStyle = 'rgba(175,184,196,0.24)';
+        ctx.fillRect(0, y, s, 1.5);
         ctx.fillStyle = 'rgba(135,142,152,0.16)';
-        ctx.fillRect(0, y, s, 2);
-        ctx.fillStyle = 'rgba(10,12,14,0.22)';
-        ctx.fillRect(0, y + 3, s, 2);
+        ctx.fillRect(0, y + 1.5, s, 1.5);
+        ctx.fillStyle = 'rgba(10,12,14,0.26)';
+        ctx.fillRect(0, y + 3.5, s, 2);
       }
+      // Subtle machined side-bevel sheen along rail edges
+      ctx.fillStyle = 'rgba(180,190,204,0.14)';
+      ctx.fillRect(0, 0, 5, s);
+      ctx.fillRect(s - 5, 0, 5, s);
     },
     2,
     2,
@@ -1023,12 +1029,12 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
       normalScale: new THREE.Vector2(0.5, 0.5),
       roughnessMap: tex.aluRoughness,
     }), // hard-anodized Type III
-    aluLight: std(0xffffff, 0.48, 0.64, {
+    aluLight: std(0xffffff, 0.4, 0.72, {
       map: tex.railDiffuse,
       normalMap: tex.aluNormal,
       normalScale: new THREE.Vector2(0.55, 0.55),
       roughnessMap: tex.aluRoughness,
-    }), // Picatinny rail wear
+    }), // Picatinny rail wear & crisp anodized edge sheen
     fde: std(0x5d5242, 0.64, 0.2, {
       normalMap: tex.polymerNormal,
       normalScale: new THREE.Vector2(0.4, 0.4),
@@ -1104,21 +1110,26 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
     ),
     opticGlass: t.mat(
       new THREE.MeshPhysicalMaterial({
-        color: 0x4aa4b8,
-        roughness: 0.08,
-        metalness: 0.1,
+        color: 0x4fb4c8,
+        roughness: 0.05,
+        metalness: 0.12,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.04,
+        ior: 1.52,
+        envMapIntensity: 1.35,
         transparent: true,
         opacity: 0.14,
-        reflectivity: 0.85,
+        reflectivity: 0.92,
         depthWrite: false,
         side: THREE.DoubleSide,
       })
     ),
-    scopeLens: std(0x224c5e, 0.06, 0.85, {
-      emissive: 0x0a1c24,
-      emissiveIntensity: 0.45,
+    scopeLens: std(0x26586a, 0.045, 0.9, {
+      emissive: 0x0b222c,
+      emissiveIntensity: 0.42,
+      envMapIntensity: 1.4,
       transparent: true,
-      opacity: 0.58,
+      opacity: 0.56,
       depthWrite: false,
       side: THREE.DoubleSide,
     }),
@@ -1919,9 +1930,24 @@ export function buildPistol(
     serr.push([0.0134, 0.0218, -0.116 + i * 0.0045]);
   }
   g.inst(0.0008, 0.019, 0.0017, mats.black, serr, slide);
-  // Ejection port (right) + visible chamber/barrel hood
+  // Ejection port (right) + machined steel chamber/barrel hood highlight
+  const pistolMachinedSteel = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x86909d,
+      roughness: 0.21,
+      metalness: 0.94,
+    })
+  );
   g.box(0.0008, 0.0125, 0.038, mats.black, [0.0134, 0.0262, -0.02], slide);
   g.box(0.0008, 0.003, 0.014, mats.steel, [0.0138, 0.0215, -0.012], slide); // extractor
+  // Subtle machined chamfer sheen along ejection port upper/lower lips
+  g.box(0.0006, 0.001, 0.038, pistolMachinedSteel, [0.0135, 0.0327, -0.02], slide);
+  g.box(0.0006, 0.0009, 0.038, pistolMachinedSteel, [0.0135, 0.0198, -0.02], slide);
+  // Stationary machined steel barrel hood & chamber block (gleams inside port as slide cycles)
+  g.rbox(0.0145, 0.0092, 0.032, 0.0012, pistolMachinedSteel, [0.0066, 0.0282, -0.023]);
+  // Crisp slide top-edge bevel sheen strips
+  g.box(0.0009, 0.0011, 0.166, pistolMachinedSteel, [-0.0112, 0.0372, -0.043], slide);
+  g.box(0.0009, 0.0011, 0.166, pistolMachinedSteel, [0.0112, 0.0372, -0.043], slide);
   // Front slide beveling
   g.rbox(0.0235, 0.026, 0.006, 0.003, mats.slide, [0, 0.0205, -0.1295], slide);
   root.add(slide);
@@ -2172,19 +2198,34 @@ export function buildCarbine(
   g.rbox(0.036, 0.04, 0.215, 0.004, mats.alu, [0, 0.016, -0.04]);
   g.rbox(0.034, 0.03, 0.16, 0.004, mats.alu, [0, -0.019, -0.0075]);
   g.rbox(0.0355, 0.042, 0.06, 0.004, mats.alu, [0, -0.04, -0.044]);
-  // Rail base + picatinny teeth
+  // Rail base + picatinny teeth + crisp machined rail edge sheen
+  const carbineMachinedSteel = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x86909d,
+      roughness: 0.21,
+      metalness: 0.94,
+    })
+  );
   g.rbox(0.016, 0.0045, 0.465, 0.001, mats.alu, [0, 0.0385, -0.1675]);
   const teeth: V3[] = [];
   for (let z = 0.06; z > -0.4; z -= 0.01) teeth.push([0, 0.041, z]);
   g.inst(0.0215, 0.003, 0.0045, mats.aluLight, teeth);
+  // Crisp chamfered side sheen along the monolithic top Picatinny rail
+  g.box(0.0008, 0.0011, 0.46, carbineMachinedSteel, [-0.0108, 0.0418, -0.1675]);
+  g.box(0.0008, 0.0011, 0.46, carbineMachinedSteel, [0.0108, 0.0418, -0.1675]);
 
-  // Ejection port, dust cover seam, brass deflector, forward assist
+  // Ejection port, machined port rim, open dust cover, brass deflector, forward assist
   g.box(0.0006, 0.016, 0.045, mats.black, [0.0183, 0.017, -0.045]);
+  g.box(0.0006, 0.0011, 0.046, carbineMachinedSteel, [0.0184, 0.0252, -0.045]); // upper port bevel
+  g.box(0.0006, 0.001, 0.046, carbineMachinedSteel, [0.0184, 0.0088, -0.045]); // lower port bevel
   g.rbox(0.007, 0.011, 0.012, 0.002, mats.alu, [0.0195, 0.019, -0.0125]);
+  // Subtle brass-kissed forward face on the shell deflector
+  g.box(0.0048, 0.0078, 0.0008, mats.fde, [0.0204, 0.019, -0.0187]);
   g.cylZ(0.0055, 0.0055, 0.022, mats.darkSteel, [0.0225, 0.0, -0.001], 10);
-  // Bolt carrier visible in port (reciprocates)
+  // Bolt carrier visible in port (reciprocates) with machined steel carrier facet & gas vents
   const boltTravel = 0.03;
-  g.box(0.0008, 0.0085, 0.02, mats.steel, [0.0188, 0.017, -0.057], bolt);
+  g.box(0.0008, 0.0115, 0.036, carbineMachinedSteel, [0.0187, 0.017, -0.049], bolt);
+  g.box(0.0008, 0.0085, 0.02, mats.steel, [0.0189, 0.017, -0.057], bolt);
   g.box(0.0008, 0.0035, 0.008, mats.fde, [0.0191, 0.0145, -0.062], bolt);
   root.add(bolt);
 

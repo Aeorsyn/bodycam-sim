@@ -5,6 +5,7 @@ export interface TraumaRenderState {
   flashWhiteout: number;
   concussAmount: number;
   lowHpAmount: number;
+  sirenPulse?: number;
 }
 
 const FULLSCREEN_VERT = /* glsl */ `
@@ -134,6 +135,7 @@ uniform vec2 uMotion;       // camera-induced screen-space motion (uv per frame)
 uniform float uFlashWhiteout;
 uniform float uConcuss;
 uniform float uLowHp;
+uniform float uSirenPulse;
 
 varying vec2 vUv;
 
@@ -626,17 +628,24 @@ void main() {
     sceneCol = mix(sceneCol, softEdge, edgeSoftW);
   }
 
-  // 4b. Local contrast (clarity): midtone-weighted detail boost using the existing 3x3 neighborhood
+  // 4b. Filmic local micro-contrast & wet specular depth (zero extra texture taps, reuses 3x3 neighborhood)
   {
     float lC = hdrPerceptualLuma(aaCol);
     float lBlur = (hdrPerceptualLuma(cN) + hdrPerceptualLuma(cS) + hdrPerceptualLuma(cE) + hdrPerceptualLuma(cW)
                  + lNW + lNE + lSW + lSE + lC) * (1.0 / 9.0);
+    float localDiff = lC - lBlur;
     float midW = 1.0 - abs(lC * 2.0 - 1.0);
-    float clarity = clamp((lC - lBlur) * 1.1 * midW, -0.12, 0.12)
-                  * (1.0 - depthEdge * 0.6)
-                  * (1.0 - smoothstep(0.18, 0.65, absCoc) * 0.75)
-                  * (1.0 - uAdsBlend * 0.4);
-    sceneCol *= 1.0 + clarity;
+    float maskClean = (1.0 - depthEdge * 0.6)
+                    * (1.0 - smoothstep(0.18, 0.65, absCoc) * 0.75)
+                    * (1.0 - uAdsBlend * 0.38);
+    float clarity = clamp(localDiff * 1.24 * (0.28 + 0.72 * midW), -0.13, 0.14) * maskClean;
+    // Wet specular & brass micro-highlight pop (uQuality gated, positive-only so shadows stay clean)
+    float specPop = 0.0;
+    if (uQuality > 0.25) {
+      float hiGate = smoothstep(0.42, 0.86, lC);
+      specPop = clamp(max(localDiff, 0.0) * 1.15 * hiGate, 0.0, 0.12) * maskClean;
+    }
+    sceneCol *= 1.0 + clarity + specPop;
   }
 
   // Contact shadow (SSAO-lite)
@@ -837,29 +846,35 @@ void main() {
   float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42 + clamp(uFlashWhiteout, 0.0, 1.0) * 2.4);
   vec3 hdrCol = sceneCol * effectiveExposure;
 
-  // Hard sensor clipping knee on extreme brights (real small-sensor behavior)
-  float hdrLuma = dot(hdrCol, vec3(0.2126, 0.7152, 0.0722));
-  float clipMix = smoothstep(2.4, 5.2, hdrLuma);
-  hdrCol = mix(hdrCol, vec3(hdrLuma), clipMix * 0.65);
+  // Filmic highlight rolloff & sensor clipping knee on extreme brights (real small-sensor behavior)
+  float hdrLuma = max(dot(hdrCol, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+  float clipMix = smoothstep(2.15, 5.1, hdrLuma);
+  // Preserve subtle warm brass/halogen core before desaturating toward sensor white
+  vec3 warmPeak = vec3(hdrLuma) * mix(vec3(1.04, 1.0, 0.95), vec3(1.0), smoothstep(3.2, 6.0, hdrLuma));
+  hdrCol = mix(hdrCol, warmPeak, clipMix * 0.62);
 
   // Tone map to display range
   vec3 col = bodycamToneMap(hdrCol);
 
   // Dark-scene & flashlight dynamic range: crisp wet highlights, deep shadow rolloff, subtle blue-slate floor
-  float mappedLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  // Preserve saturation on flashlight-lit surfaces & wet speculars while keeping shadows gritty
-  float satKeep = mix(0.86, 0.94, smoothstep(0.16, 0.70, mappedLuma));
+  float mappedLuma = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+  // Preserve saturation on flashlight-lit surfaces, brass flashes & wet speculars while keeping shadows gritty
+  float satKeep = mix(0.86, 0.96, smoothstep(0.14, 0.72, mappedLuma));
   col = mix(vec3(mappedLuma), col, satKeep);
 
   float shadowWeight = 1.0 - smoothstep(0.015, 0.36, mappedLuma);
   // Deepen muddy lower-midtoe slightly so pitch-dark forests stay atmospheric without grey washout
-  col = mix(col, pow(max(col, vec3(1e-6)), vec3(1.09)), shadowWeight * 0.44);
+  col = mix(col, pow(max(col, vec3(1e-6)), vec3(1.085)), shadowWeight * 0.44);
   // Subtle cool blue-slate shadow color science (anchored so pure black stays deep charcoal-slate)
   col *= mix(vec3(1.0), vec3(0.93, 0.98, 1.07), shadowWeight * 0.65);
   col += vec3(0.0004, 0.0010, 0.0021) * shadowWeight;
-  // Filmic micro-contrast S-curve
+  // Wet specular shoulder depth & filmic micro-contrast S-curve
   col = clamp(col, 0.0, 1.0);
-  col = mix(col, col * col * (3.0 - 2.0 * col), 0.16);
+  if (uQuality > 0.25) {
+    float wetHi = smoothstep(0.46, 0.92, mappedLuma) * (1.0 - smoothstep(0.92, 1.0, mappedLuma));
+    col = clamp(col + col * (wetHi * 0.045), 0.0, 1.0);
+  }
+  col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
 
   // Linear -> sRGB encoding (NaN-safe pow base)
   col = pow(max(col, vec3(1e-7)), vec3(1.0 / 2.2));
@@ -924,6 +939,36 @@ void main() {
     float edgeR = length((vUv - 0.5) * 2.0);
     float focusVig = 1.0 - smoothstep(0.72, 1.32, edgeR) * 0.38 * uFocusVignetteBlend;
     col *= focusVig;
+  }
+
+  // 8b2. RP Police Siren Wash: alternating cruiser LED red/blue peripheral strobe bounce on outer edges
+  if (uSirenPulse > 0.01) {
+    float sPulse = clamp(uSirenPulse, 0.0, 1.0);
+    float sCycle = fract(uTime * 1.42);
+    // Crisp dual-flash LED lightbar cadence: red double-strobe on left periphery, blue double-strobe on right
+    float rA = (sCycle - 0.10) * 19.0;
+    float rB = (sCycle - 0.25) * 19.0;
+    float redStrobe = clamp(exp(-(rA * rA)) + exp(-(rB * rB)) * 0.85, 0.0, 1.0);
+
+    float bA = (sCycle - 0.60) * 19.0;
+    float bB = (sCycle - 0.75) * 19.0;
+    float blueStrobe = clamp(exp(-(bA * bA)) + exp(-(bB * bB)) * 0.85, 0.0, 1.0);
+
+    vec2 edgeCoord = (vUv - 0.5) * vec2(1.78, 1.96);
+    float periphMask = smoothstep(0.44, 1.18, length(edgeCoord));
+    float upperBias = mix(0.68, 1.15, smoothstep(-0.5, 0.5, vUv.y - 0.5));
+    float leftSide = smoothstep(0.28, -0.58, vUv.x - 0.5);
+    float rightSide = smoothstep(-0.28, 0.58, vUv.x - 0.5);
+
+    float srgbLumaSiren = dot(col, vec3(0.299, 0.587, 0.114));
+    float surfaceCatch = mix(0.95, 0.42, smoothstep(0.12, 0.82, srgbLumaSiren));
+    float scopeDamp = 1.0 - uScopeBlend * 0.78;
+    float sirenGain = sPulse * periphMask * upperBias * surfaceCatch * scopeDamp;
+
+    vec3 redBounce = vec3(1.0, 0.12, 0.10) * (redStrobe * (0.25 + 0.75 * leftSide));
+    vec3 blueBounce = vec3(0.10, 0.36, 1.0) * (blueStrobe * (0.25 + 0.75 * rightSide));
+    vec3 sirenWash = (redBounce + blueBounce) * (sirenGain * 0.19);
+    col = clamp(col + sirenWash * (vec3(1.0) - col * 0.42), 0.0, 1.0);
   }
 
   // 8c. Magnified Optical Scope overlay (circular aperture, eye-relief shadow, glass tint, BDC reticle)
@@ -1141,6 +1186,7 @@ export class BodycamPostProcess {
         uFlashWhiteout: { value: 0 },
         uConcuss: { value: 0 },
         uLowHp: { value: 0 },
+        uSirenPulse: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -1263,9 +1309,11 @@ export class BodycamPostProcess {
     const rawFlash = traumaState?.flashWhiteout ?? 0;
     const rawConcuss = traumaState?.concussAmount ?? 0;
     const rawLowHp = traumaState?.lowHpAmount ?? 0;
+    const rawSiren = traumaState?.sirenPulse ?? 0;
     u.uFlashWhiteout.value = Number.isFinite(rawFlash) ? THREE.MathUtils.clamp(rawFlash, 0, 1) : 0;
     u.uConcuss.value = Number.isFinite(rawConcuss) ? THREE.MathUtils.clamp(rawConcuss, 0, 1) : 0;
     u.uLowHp.value = Number.isFinite(rawLowHp) ? THREE.MathUtils.clamp(rawLowHp, 0, 1) : 0;
+    u.uSirenPulse.value = Number.isFinite(rawSiren) ? THREE.MathUtils.clamp(rawSiren, 0, 1) : 0;
 
     // Camera params for depth linearization (guarded against non-finite or degenerate planes)
     const persp = camera as THREE.PerspectiveCamera;

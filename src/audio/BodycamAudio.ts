@@ -2528,6 +2528,256 @@ export class BodycamAudio {
     this.triggerMicPump(ctx, t, Math.max(0.14, 0.48 - proximity * 0.34), 0.95 + proximity * 0.75);
   }
 
+  /**
+   * Authentic short Motorola / police trunked radio squelch chirp:
+   * brief dual-tone talk-permit beep followed by a crisp 45ms bandpass static tail.
+   */
+  public playRadioChirp(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.985 + Math.random() * 0.03;
+
+    // Shoulder-mic narrowband radio EQ wrapper (700Hz - 3.2kHz)
+    const radioBP = ctx.createBiquadFilter();
+    radioBP.type = 'bandpass';
+    radioBP.frequency.value = 1750;
+    radioBP.Q.value = 1.15;
+
+    const radioOut = ctx.createGain();
+    radioOut.gain.value = 0.32;
+    radioBP.connect(radioOut);
+    radioOut.connect(this.sfxBus);
+
+    // Dual-tone trunked radio chirp (two tight contiguous tones)
+    const tone1 = ctx.createOscillator();
+    tone1.type = 'sine';
+    tone1.frequency.setValueAtTime(1480 * jitter, now);
+    const env1 = ctx.createGain();
+    env1.gain.setValueAtTime(0.001, now);
+    env1.gain.linearRampToValueAtTime(0.68, now + 0.003);
+    env1.gain.setValueAtTime(0.65, now + 0.026);
+    env1.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    tone1.connect(env1);
+    env1.connect(radioBP);
+    tone1.start(now);
+    tone1.stop(now + 0.036);
+
+    const t2 = now + 0.032;
+    const tone2 = ctx.createOscillator();
+    tone2.type = 'sine';
+    tone2.frequency.setValueAtTime(1975 * jitter, t2);
+    const env2 = ctx.createGain();
+    env2.gain.setValueAtTime(0.001, t2);
+    env2.gain.linearRampToValueAtTime(0.74, t2 + 0.003);
+    env2.gain.setValueAtTime(0.7, t2 + 0.028);
+    env2.gain.exponentialRampToValueAtTime(0.001, t2 + 0.036);
+    tone2.connect(env2);
+    env2.connect(radioBP);
+    tone2.start(t2);
+    tone2.stop(t2 + 0.04);
+
+    // 45ms bandpass radio squelch static tail
+    const staticStart = t2 + 0.032;
+    const staticDur = 0.045;
+    const noiseSrc = ctx.createBufferSource();
+    noiseSrc.buffer = this.whiteNoiseBuffer;
+    const staticBP = ctx.createBiquadFilter();
+    staticBP.type = 'bandpass';
+    staticBP.frequency.value = 1900 * jitter;
+    staticBP.Q.value = 2.1;
+    const staticEnv = ctx.createGain();
+    staticEnv.gain.setValueAtTime(0.001, staticStart);
+    staticEnv.gain.linearRampToValueAtTime(0.46, staticStart + 0.004);
+    staticEnv.gain.setValueAtTime(0.42, staticStart + staticDur - 0.008);
+    staticEnv.gain.exponentialRampToValueAtTime(0.001, staticStart + staticDur);
+    noiseSrc.connect(staticBP);
+    staticBP.connect(staticEnv);
+    staticEnv.connect(radioOut);
+    noiseSrc.start(staticStart, Math.random() * 1.2, staticDur + 0.01);
+  }
+
+  /**
+   * Tactile canvas duffel bag & zipper rustle paired with a crisp tactical confirmation chime.
+   */
+  public playLootGrab(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    const lootOut = ctx.createGain();
+    lootOut.gain.value = 0.52;
+    lootOut.connect(this.sfxBus);
+
+    // Layer 1: Heavy canvas duffel bag grab / fabric rustle
+    const bagSrc = ctx.createBufferSource();
+    bagSrc.buffer = this.whiteNoiseBuffer;
+    const bagBP = ctx.createBiquadFilter();
+    bagBP.type = 'bandpass';
+    bagBP.frequency.setValueAtTime(860 * jitter, now);
+    bagBP.frequency.linearRampToValueAtTime(1420 * jitter, now + 0.14);
+    bagBP.Q.value = 1.4;
+    const bagEnv = ctx.createGain();
+    bagEnv.gain.setValueAtTime(0.001, now);
+    bagEnv.gain.linearRampToValueAtTime(0.55, now + 0.025);
+    bagEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    bagSrc.connect(bagBP);
+    bagBP.connect(bagEnv);
+    bagEnv.connect(lootOut);
+    bagSrc.start(now, Math.random() * 1.2, 0.18);
+
+    // Layer 2: Crisp metal zipper pull sweep
+    const zipStart = now + 0.035;
+    const zipSrc = ctx.createBufferSource();
+    zipSrc.buffer = this.whiteNoiseBuffer;
+    const zipBP = ctx.createBiquadFilter();
+    zipBP.type = 'bandpass';
+    zipBP.frequency.setValueAtTime(2400 * jitter, zipStart);
+    zipBP.frequency.exponentialRampToValueAtTime(4600 * jitter, zipStart + 0.095);
+    zipBP.Q.value = 3.6;
+    const zipEnv = ctx.createGain();
+    zipEnv.gain.setValueAtTime(0.001, zipStart);
+    zipEnv.gain.linearRampToValueAtTime(0.42, zipStart + 0.012);
+    zipEnv.gain.exponentialRampToValueAtTime(0.001, zipStart + 0.105);
+    zipSrc.connect(zipBP);
+    zipBP.connect(zipEnv);
+    zipEnv.connect(lootOut);
+    zipSrc.start(zipStart, Math.random() * 1.2, 0.12);
+
+    // Subtle metallic clasp tick
+    this.playMetallicClick(ctx, zipStart + 0.085, 3650 * jitter, 0.22, 0.014);
+
+    // Layer 3: Crisp ascending tactical confirmation chime
+    const chimeT = now + 0.09;
+    this.toneBurst(ctx, lootOut, chimeT, 0.08, 'sine', 880, 880, 0.24);
+    this.toneBurst(ctx, lootOut, chimeT + 0.065, 0.14, 'sine', 1318.5, 1318.5, 0.28);
+    this.toneBurst(ctx, lootOut, chimeT + 0.065, 0.11, 'triangle', 2637, 2637, 0.08);
+  }
+
+  /**
+   * Clean two-tone tactical objective / heist extraction secured tone.
+   */
+  public playExtractSuccess(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const out = ctx.createGain();
+    out.gain.value = 0.34;
+    out.connect(this.sfxBus);
+    if (this.reverbSendBus) {
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.18;
+      out.connect(revSend);
+      revSend.connect(this.reverbSendBus);
+    }
+
+    // Tone 1: clean lower tactical confirmation note (E5 + soft octave overtone)
+    const t1 = now;
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(659.25, t1);
+    const env1 = ctx.createGain();
+    env1.gain.setValueAtTime(0.001, t1);
+    env1.gain.linearRampToValueAtTime(0.55, t1 + 0.008);
+    env1.gain.setValueAtTime(0.48, t1 + 0.085);
+    env1.gain.exponentialRampToValueAtTime(0.001, t1 + 0.14);
+    osc1.connect(env1);
+    env1.connect(out);
+    osc1.start(t1);
+    osc1.stop(t1 + 0.15);
+
+    this.toneBurst(ctx, out, t1, 0.11, 'triangle', 1318.5, 1318.5, 0.14);
+
+    // Tone 2: clean resolved fifth/octave tactical secured note (B5 + soft harmonic)
+    const t2 = now + 0.125;
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(987.77, t2);
+    const env2 = ctx.createGain();
+    env2.gain.setValueAtTime(0.001, t2);
+    env2.gain.linearRampToValueAtTime(0.64, t2 + 0.008);
+    env2.gain.setValueAtTime(0.56, t2 + 0.14);
+    env2.gain.exponentialRampToValueAtTime(0.001, t2 + 0.34);
+    osc2.connect(env2);
+    env2.connect(out);
+    osc2.start(t2);
+    osc2.stop(t2 + 0.36);
+
+    this.toneBurst(ctx, out, t2, 0.24, 'triangle', 1975.5, 1975.5, 0.12);
+  }
+
+  /**
+   * Subtle, atmospheric distant police / building alarm siren sweep
+   * (low volume, low-pass filtered so it feels distant and cinematic).
+   */
+  public playAlarmPulse(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const dur = 1.15;
+
+    // Distant air-absorption low-pass filter
+    const distantLP = ctx.createBiquadFilter();
+    distantLP.type = 'lowpass';
+    distantLP.frequency.value = 1050;
+    distantLP.Q.value = 0.7;
+
+    const alarmOut = ctx.createGain();
+    alarmOut.gain.setValueAtTime(0.0005, now);
+    alarmOut.gain.linearRampToValueAtTime(0.075, now + 0.18);
+    alarmOut.gain.setValueAtTime(0.072, now + dur * 0.65);
+    alarmOut.gain.exponentialRampToValueAtTime(0.0005, now + dur);
+
+    distantLP.connect(alarmOut);
+    alarmOut.connect(this.sfxBus);
+
+    // Soft reverb send for distant urban/corridor echo
+    if (this.reverbSendBus) {
+      const revSend = ctx.createGain();
+      revSend.gain.value = 0.45;
+      alarmOut.connect(revSend);
+      revSend.connect(this.reverbSendBus);
+    }
+
+    // Dual slightly detuned oscillators for atmospheric distant siren wail
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sine';
+    oscA.frequency.setValueAtTime(510, now);
+    oscA.frequency.exponentialRampToValueAtTime(790, now + dur * 0.48);
+    oscA.frequency.exponentialRampToValueAtTime(525, now + dur);
+
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.setValueAtTime(514, now);
+    oscB.frequency.exponentialRampToValueAtTime(796, now + dur * 0.48);
+    oscB.frequency.exponentialRampToValueAtTime(529, now + dur);
+
+    const oscBGain = ctx.createGain();
+    oscBGain.gain.value = 0.32;
+
+    oscA.connect(distantLP);
+    oscB.connect(oscBGain);
+    oscBGain.connect(distantLP);
+
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + dur + 0.04);
+    oscB.stop(now + dur + 0.04);
+  }
+
   // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
