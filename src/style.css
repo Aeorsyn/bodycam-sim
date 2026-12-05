@@ -174,6 +174,83 @@ body,
   text-shadow: none;
 }
 
+/* Axon-styled Tactical Ordnance Strip (bottom-right, above ADS pill) */
+.bc-ordnance-strip {
+  position: absolute;
+  bottom: 60px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  font-size: 10.5px;
+  letter-spacing: 0.07em;
+  color: rgba(235, 242, 246, 0.88);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+  background: rgba(7, 10, 14, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 5px 8px;
+  border-radius: 3px;
+  backdrop-filter: blur(4px);
+}
+
+.bc-ord-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(236, 244, 250, 0.92);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  padding: 4px 8px;
+  border-radius: 2px;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.bc-ord-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+.bc-ord-btn.bc-ord-empty {
+  opacity: 0.38;
+  color: rgba(196, 208, 218, 0.65);
+}
+
+.bc-ord-det-btn {
+  display: none;
+  background: rgba(215, 36, 32, 0.28);
+  border-color: rgba(255, 92, 82, 0.85);
+  color: #ffe8e6;
+  box-shadow: 0 0 12px rgba(255, 58, 48, 0.45);
+  animation: bc-det-pulse 1.1s ease-in-out infinite;
+}
+
+.bc-ord-det-btn.bc-show {
+  display: inline-flex;
+}
+
+.bc-ord-det-btn:hover {
+  background: rgba(238, 48, 40, 0.48);
+  border-color: #ffb0aa;
+}
+
+@keyframes bc-det-pulse {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(255, 58, 48, 0.38);
+    border-color: rgba(255, 92, 82, 0.78);
+  }
+  50% {
+    box-shadow: 0 0 18px rgba(255, 58, 48, 0.78);
+    border-color: rgba(255, 146, 138, 0.98);
+  }
+}
+
 .bc-kb-item.bc-kb-wide {
   grid-column: span 2;
 }
@@ -461,6 +538,21 @@ body,
 
   .bc-ads-pill {
     display: none;
+  }
+
+  .bc-ordnance-strip {
+    top: calc(max(8px, env(safe-area-inset-top)) + 28px);
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    gap: 4px;
+    padding: 3px 6px;
+    pointer-events: none;
+  }
+  .bc-ord-btn {
+    padding: 2px 5px;
+    font-size: 8.5px;
   }
 
   .bc-killfeed {

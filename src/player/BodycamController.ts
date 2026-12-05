@@ -109,6 +109,20 @@ export class BodycamController {
   private extraYaw = 0;
   private extraRoll = 0;
 
+  // Concussive trauma shockwave spring + decaying tremor rattle
+  private traumaPitch = 0;
+  private traumaPitchVel = 0;
+  private traumaRoll = 0;
+  private traumaRollVel = 0;
+  private traumaYaw = 0;
+  private traumaYawVel = 0;
+  private traumaRattle = 0;
+
+  // Synchronized footstep latch (consumed by audio foley)
+  private pendingFootstep = false;
+  private pendingFootstepSprint = false;
+  private pendingFootstepCrouch = false;
+
   // Input state
   private readonly keys = new Set<string>();
   private crouchToggled = false;
@@ -250,8 +264,83 @@ export class BodycamController {
     this.prevMoving = false;
     this.breathHold = 0;
     this.extraX = this.extraY = this.extraPitch = this.extraYaw = this.extraRoll = 0;
+    this.traumaPitch = this.traumaPitchVel = 0;
+    this.traumaRoll = this.traumaRollVel = 0;
+    this.traumaYaw = this.traumaYawVel = 0;
+    this.traumaRattle = 0;
+    this.pendingFootstep = false;
+    this.pendingFootstepSprint = false;
+    this.pendingFootstepCrouch = false;
 
     this.syncCameraTransform(0, 0, 0, 0, 0, 0);
+  }
+
+  /**
+   * Imparts a physical concussive shockwave jolt (directional pitch/roll kick + decaying
+   * camera tremor rattle) from nearby frag, flashbang, or C4 detonations.
+   */
+  public addTraumaImpulse(intensity: number, sourcePos?: THREE.Vector3): void {
+    if (!Number.isFinite(intensity) || intensity <= 0) return;
+    const mag = THREE.MathUtils.clamp(intensity, 0, 2.0);
+
+    let rollDir = Math.random() < 0.5 ? -0.65 : 0.65;
+    let pitchDir = 1.0;
+    let yawDir = (Math.random() - 0.5) * 0.5;
+
+    if (sourcePos) {
+      const dx = sourcePos.x - this.position.x;
+      const dz = sourcePos.z - this.position.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > 1e-4) {
+        const invDist = 1 / Math.sqrt(distSq);
+        const nx = dx * invDist;
+        const nz = dz * invDist;
+        const fwdX = -Math.sin(this.bodyYaw);
+        const fwdZ = -Math.cos(this.bodyYaw);
+        const rightX = Math.cos(this.bodyYaw);
+        const rightZ = -Math.sin(this.bodyYaw);
+
+        const fwdDot = nx * fwdX + nz * fwdZ;
+        const sideDot = nx * rightX + nz * rightZ;
+
+        // Blast from the right rolls head/torso left (away from shockwave) and vice versa
+        rollDir = Math.abs(sideDot) > 0.12
+          ? -Math.sign(sideDot) * (0.4 + 0.6 * Math.abs(sideDot))
+          : (Math.random() < 0.5 ? -0.45 : 0.45);
+        // Frontal blast snaps head back (+pitch); blast from behind jolts forward (-pitch)
+        pitchDir = fwdDot >= -0.2 ? 0.65 + 0.45 * Math.max(0, fwdDot) : -0.75;
+        yawDir = -sideDot * 0.65;
+      }
+    }
+
+    this.traumaPitchVel += pitchDir * mag * 1.65;
+    this.traumaPitch += pitchDir * mag * 0.042;
+    this.traumaRollVel += rollDir * mag * 2.15;
+    this.traumaRoll += rollDir * mag * 0.055;
+    this.traumaYawVel += yawDir * mag * 1.1;
+    this.traumaRattle = Math.min(1.5, this.traumaRattle + mag * 0.95);
+  }
+
+  /**
+   * Consumes the latched heel-strike footstep event so audio foley stays locked to each real stride.
+   */
+  public consumeFootstep(): { stepped: boolean; sprint: boolean; crouch: boolean } {
+    if (!this.pendingFootstep) {
+      return { stepped: false, sprint: false, crouch: false };
+    }
+    this.pendingFootstep = false;
+    return {
+      stepped: true,
+      sprint: this.pendingFootstepSprint,
+      crouch: this.pendingFootstepCrouch,
+    };
+  }
+
+  /**
+   * Exposes the internal fatigue / exertion level in [0, 1] for subtle breathing audio.
+   */
+  public getFatigue(): number {
+    return THREE.MathUtils.clamp(this.exertion, 0, 1);
   }
 
   public getWeaponOffsetAngles(): { yaw: number; pitch: number } {
@@ -599,6 +688,9 @@ export class BodycamController {
         this.lastStepIndex = stepIndex;
         footstepTriggered = true;
         footstepSide = stepIndex % 2 === 0 ? 'left' : 'right';
+        this.pendingFootstep = true;
+        this.pendingFootstepSprint = isSprinting;
+        this.pendingFootstepCrouch = isCrouching;
       }
     }
 
@@ -689,15 +781,28 @@ export class BodycamController {
     const trY = (Math.sin(tt * 13.7 + 2.1) + Math.sin(tt * 23.9) * 0.6) * tremAmp;
     const trR = Math.sin(tt * 11.1 + 0.4) * tremAmp * 0.8;
 
+    // Concussive shockwave spring-damper + decaying tremor rattle
+    [this.traumaPitch, this.traumaPitchVel] = spr(this.traumaPitch, this.traumaPitchVel, 0, 58, 8.6);
+    [this.traumaRoll, this.traumaRollVel] = spr(this.traumaRoll, this.traumaRollVel, 0, 52, 8.0);
+    [this.traumaYaw, this.traumaYawVel] = spr(this.traumaYaw, this.traumaYawVel, 0, 62, 9.2);
+    this.traumaRattle *= Math.exp(-2.6 * dt);
+    if (this.traumaRattle < 0.001) this.traumaRattle = 0;
+
+    const traumaScale = Math.max(0.35, shakeScale);
+    const rattleAmp = this.traumaRattle * 0.016 * traumaScale;
+    const rattleP = (Math.sin(tt * 31.7) + Math.sin(tt * 47.3 + 0.9) * 0.55) * rattleAmp;
+    const rattleY = (Math.sin(tt * 27.1 + 1.4) + Math.sin(tt * 43.1) * 0.5) * rattleAmp * 0.8;
+    const rattleR = (Math.sin(tt * 35.3 + 2.2) + Math.cos(tt * 23.7) * 0.5) * rattleAmp * 1.15;
+
     const moveGate = (1 - adsBlend * 0.6) * shakeScale;
     // Figure-8 lateral sway with stride + sprint roll
     const fig8 = Math.sin(2 * p + 0.6) * 0.004 * this.moveIntensity * moveGate * (isCrouching ? 0.7 : 1);
 
     this.extraY = (this.stepDip * 0.02 + this.settleY * 0.05) * moveGate;
     this.extraX = fig8;
-    this.extraPitch = (this.accelPitch + this.stepDip * 0.18) * moveGate + trP;
-    this.extraYaw = this.headLagYaw * moveGate + trY;
-    this.extraRoll = (this.accelRoll + turnRoll * (1 - adsBlend * 0.7)) * moveGate + trR;
+    this.extraPitch = (this.accelPitch + this.stepDip * 0.18) * moveGate + trP + this.traumaPitch * traumaScale + rattleP;
+    this.extraYaw = this.headLagYaw * moveGate + trY + this.traumaYaw * traumaScale + rattleY;
+    this.extraRoll = (this.accelRoll + turnRoll * (1 - adsBlend * 0.7)) * moveGate + trR + this.traumaRoll * traumaScale + rattleR;
 
     // 9. Apply final transform to chest-mounted camera
     this.syncCameraTransform(

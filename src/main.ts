@@ -8,7 +8,7 @@ import {
   type PlayerCombatState,
 } from './types/bodycam';
 import type { NetBotState } from './types/multiplayer';
-import { BodycamPostProcess } from './optics/BodycamPostProcess';
+import { BodycamPostProcess, type TraumaRenderState } from './optics/BodycamPostProcess';
 import { BodycamOSD } from './ui/BodycamOSD';
 import { BodycamController } from './player/BodycamController';
 import { WeaponRig } from './player/WeaponRig';
@@ -17,6 +17,7 @@ import { buildHotelLevel } from './world/HotelLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
+import { OrdnanceSystem } from './combat/OrdnanceSystem';
 import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
 import { TouchControls } from './player/TouchControls';
 import { MultiplayerManager } from './net/MultiplayerManager';
@@ -154,13 +155,26 @@ function bootstrap(): void {
   let pendingRemoteBotStates: NetBotState[] | null = null;
   let mp: MultiplayerManager | null = null;
 
-  // Player combat & health state
+  // Player combat, health & trauma state
   const playerCombat: PlayerCombatState = {
     health: 100,
     lastDamageTime: -99,
     lastDamageDir: null,
     dead: false,
   };
+  let flashWhiteout = 0;
+  let concussAmount = 0;
+  const traumaState: TraumaRenderState = {
+    flashWhiteout: 0,
+    concussAmount: 0,
+    lowHpAmount: 0,
+  };
+  const _ordOrigin = new THREE.Vector3();
+  const _ordDir = new THREE.Vector3();
+  const _ordRight = new THREE.Vector3();
+  const _blastNormalUp = new THREE.Vector3(0, 1, 0);
+  const _blastToSource = new THREE.Vector3();
+  let lastPs5Active = false;
 
   // Authentic Axon Body 4 OSD + Live Optics Calibration Drawer
   const osd = new BodycamOSD(
@@ -190,25 +204,209 @@ function bootstrap(): void {
     onToggleFocusAds: () => {
       if (playerCombat.dead) return;
       weaponRig.toggleFocusAds();
+      audio.playOpticClick();
     },
     onCycleOptic: () => {
       if (playerCombat.dead) return;
       weaponRig.cycleOptic(1);
+      audio.playOpticClick();
     },
     onSelectOptic: (optic) => {
       if (playerCombat.dead) return;
       weaponRig.setOptic(optic);
+      audio.playOpticClick();
     },
   });
+
+  // Tactical Ordnance System (M67 Frag, M84 Flashbang, Satchel C4)
+  const ordnance = new OrdnanceSystem(scene, {
+    onPinPull: () => {
+      audio.playPinPull();
+    },
+    onBounce: (intensity) => {
+      audio.playGrenadeBounce(intensity);
+    },
+    onFragExplode: (pos, dist, playerDmg, shock) => {
+      audio.playFragExplosion(dist);
+      controller.addTraumaImpulse(shock, pos);
+      concussAmount = Math.max(concussAmount, shock);
+      if (lastPs5Active) {
+        gamepad.rumble(Math.min(1, shock * 0.95), Math.min(1, shock * 0.75), 260);
+      }
+
+      level.registerBulletImpact({
+        hit: true,
+        isSteelTarget: false,
+        point: pos,
+        normal: _blastNormalUp,
+        distance: dist,
+      });
+      enemies.notifyGunshot(pos, 48);
+
+      const mpStatusNow = mp?.getStatus();
+      if (!mpStatusNow || mpStatusNow.role !== 'client') {
+        const blast = enemies.applyAreaBlast(pos, 8.5, 130, level.colliders);
+        if (blast.hits > 0) {
+          osd.showHitMarker(false, blast.kills > 0);
+        }
+        if (blast.kills > 0) {
+          localKills += blast.kills;
+          audio.playBodyFall();
+          for (let k = 0; k < blast.kills; k++) {
+            const msg = `HOSTILE DOWN — M67 FRAG ${Math.round(dist)} m`;
+            osd.pushKillFeed(msg);
+            if (mpStatusNow?.role === 'host') {
+              mp?.sendKillfeed(`${osd.getCallsign()} // ${msg}`);
+            }
+          }
+        }
+      }
+
+      if (playerDmg > 0) {
+        _blastToSource.subVectors(pos, camera.position);
+        if (_blastToSource.lengthSq() > 1e-4) _blastToSource.normalize();
+        else _blastToSource.set(0, 0, -1);
+        applyLocalDamage(playerDmg, _blastToSource, 'M67 FRAG');
+      }
+    },
+    onFlashExplode: (pos, dist, flashIntensity) => {
+      audio.playFlashbang(dist, flashIntensity);
+      flashWhiteout = Math.max(flashWhiteout, flashIntensity);
+      controller.addTraumaImpulse(flashIntensity * 0.45, pos);
+      if (lastPs5Active && flashIntensity > 0.15) {
+        gamepad.rumble(flashIntensity * 0.5, flashIntensity * 0.8, 220);
+      }
+
+      level.registerBulletImpact({
+        hit: true,
+        isSteelTarget: false,
+        point: pos,
+        normal: _blastNormalUp,
+        distance: dist,
+      });
+      enemies.notifyGunshot(pos, 32);
+
+      const blinded = enemies.applyFlashbang(pos, 15, level.colliders);
+      if (blinded > 0) {
+        osd.pushKillFeed(
+          `FLASHBANG: ${blinded} HOSTILE${blinded === 1 ? '' : 'S'} BLINDED`
+        );
+      }
+    },
+    onC4Plant: () => {
+      audio.playC4Plant();
+    },
+    onC4Clacker: () => {
+      audio.playC4Clacker();
+    },
+    onC4Explode: (pos, dist, playerDmg, shock) => {
+      audio.playC4Explosion(dist);
+      controller.addTraumaImpulse(shock, pos);
+      concussAmount = Math.max(concussAmount, shock);
+      if (lastPs5Active) {
+        gamepad.rumble(Math.min(1, shock), Math.min(1, shock * 0.85), 320);
+      }
+
+      level.registerBulletImpact({
+        hit: true,
+        isSteelTarget: false,
+        point: pos,
+        normal: _blastNormalUp,
+        distance: dist,
+      });
+      enemies.notifyGunshot(pos, 56);
+
+      const mpStatusNow = mp?.getStatus();
+      if (!mpStatusNow || mpStatusNow.role !== 'client') {
+        const blast = enemies.applyAreaBlast(pos, 10.5, 180, level.colliders);
+        if (blast.hits > 0) {
+          osd.showHitMarker(false, blast.kills > 0);
+        }
+        if (blast.kills > 0) {
+          localKills += blast.kills;
+          audio.playBodyFall();
+          for (let k = 0; k < blast.kills; k++) {
+            const msg = `HOSTILE DOWN — C4 CHARGE ${Math.round(dist)} m`;
+            osd.pushKillFeed(msg);
+            if (mpStatusNow?.role === 'host') {
+              mp?.sendKillfeed(`${osd.getCallsign()} // ${msg}`);
+            }
+          }
+        }
+      }
+
+      if (playerDmg > 0) {
+        _blastToSource.subVectors(pos, camera.position);
+        if (_blastToSource.lengthSq() > 1e-4) _blastToSource.normalize();
+        else _blastToSource.set(0, 0, -1);
+        applyLocalDamage(playerDmg, _blastToSource, 'C4 CHARGE');
+      }
+    },
+  });
+
+  const computeThrowPose = (): void => {
+    camera.getWorldDirection(_ordDir).normalize();
+    _ordRight.crossVectors(_ordDir, camera.up).normalize();
+    _ordOrigin
+      .copy(camera.position)
+      .addScaledVector(_ordDir, 0.32)
+      .addScaledVector(_ordRight, 0.14);
+    _ordOrigin.y -= 0.06;
+  };
+
+  const triggerFrag = (): void => {
+    if (playerCombat.dead) return;
+    computeThrowPose();
+    if (ordnance.throwFrag(_ordOrigin, _ordDir)) {
+      osd.updateOrdnance(ordnance.getHudState());
+    }
+  };
+
+  const triggerFlash = (): void => {
+    if (playerCombat.dead) return;
+    computeThrowPose();
+    if (ordnance.throwFlash(_ordOrigin, _ordDir)) {
+      osd.updateOrdnance(ordnance.getHudState());
+    }
+  };
+
+  const triggerC4Plant = (): void => {
+    if (playerCombat.dead) return;
+    camera.getWorldDirection(_ordDir).normalize();
+    if (ordnance.plantC4(camera.position, _ordDir, level.colliders)) {
+      osd.updateOrdnance(ordnance.getHudState());
+    }
+  };
+
+  const triggerC4Detonate = (): void => {
+    if (playerCombat.dead) return;
+    if (ordnance.detonateC4()) {
+      osd.updateOrdnance(ordnance.getHudState());
+    }
+  };
+
+  osd.setOrdnanceCallbacks({
+    onFrag: triggerFrag,
+    onFlash: triggerFlash,
+    onC4Plant: triggerC4Plant,
+    onC4Detonate: triggerC4Detonate,
+  });
+  osd.updateOrdnance(ordnance.getHudState());
 
   const respawnPlayer = (): void => {
     playerCombat.health = 100;
     playerCombat.lastDamageTime = -99;
     playerCombat.lastDamageDir = null;
     playerCombat.dead = false;
+    flashWhiteout = 0;
+    concussAmount = 0;
+    traumaState.flashWhiteout = 0;
+    traumaState.concussAmount = 0;
+    traumaState.lowHpAmount = 0;
 
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
+    ordnance.reset();
     if (!mp || mp.getStatus().role !== 'client') {
       enemies.reset();
     }
@@ -217,7 +415,9 @@ function bootstrap(): void {
     osd.showDeathScreen(false, respawnPlayer);
     osd.setPlayerHealth(100);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+    osd.updateOrdnance(ordnance.getHudState());
     audio.setPlayerHealth(1);
+    audio.setLowHpMuffle(0);
     setFeedActive(true);
     if (!touchControls.isVisible()) {
       controller.requestPointerLock();
@@ -233,17 +433,25 @@ function bootstrap(): void {
     playerCombat.lastDamageTime = -99;
     playerCombat.lastDamageDir = null;
     playerCombat.dead = false;
+    flashWhiteout = 0;
+    concussAmount = 0;
+    traumaState.flashWhiteout = 0;
+    traumaState.concussAmount = 0;
+    traumaState.lowHpAmount = 0;
 
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
+    ordnance.reset();
     enemies.setLevel(level);
     level.resetTargets();
 
     osd.showDeathScreen(false, respawnPlayer);
     osd.setPlayerHealth(100);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+    osd.updateOrdnance(ordnance.getHudState());
     osd.setActiveMap(mapId);
     audio.setPlayerHealth(1);
+    audio.setLowHpMuffle(0);
 
     if (!fromNetwork && mp && mp.getStatus().role === 'host') {
       mp.updateLobbyConfig({ mapId });
@@ -377,10 +585,28 @@ function bootstrap(): void {
         if (!e.repeat) weaponRig.toggleFireMode();
         break;
       case 'KeyV':
-        if (!e.repeat) weaponRig.toggleFocusAds();
+        if (!e.repeat) {
+          weaponRig.toggleFocusAds();
+          audio.playOpticClick();
+        }
         break;
       case 'KeyT':
-        if (!e.repeat) weaponRig.cycleOptic(1);
+        if (!e.repeat) {
+          weaponRig.cycleOptic(1);
+          audio.playOpticClick();
+        }
+        break;
+      case 'KeyG':
+        if (!e.repeat) triggerFrag();
+        break;
+      case 'KeyH':
+        if (!e.repeat) triggerFlash();
+        break;
+      case 'KeyX':
+        if (!e.repeat) triggerC4Plant();
+        break;
+      case 'KeyZ':
+        if (!e.repeat) triggerC4Detonate();
         break;
       case 'Digit1':
         weaponRig.switchWeapon('pistol');
@@ -635,6 +861,7 @@ function bootstrap(): void {
     }
 
     const ps5Active = settings.inputMode === 'ps5' && gp.connected;
+    lastPs5Active = ps5Active;
     if (ps5Active) {
       if (playerCombat.dead) {
         if (gp.reloadPressed || gp.confirmPressed) {
@@ -663,8 +890,18 @@ function bootstrap(): void {
           if (gp.flashlightPressed) weaponRig.toggleFlashlight();
           if (gp.laserPressed) weaponRig.toggleLaser();
           if (gp.fireModePressed) weaponRig.toggleFireMode();
-          if (gp.focusAdsTogglePressed) weaponRig.toggleFocusAds();
-          if (gp.opticCyclePressed) weaponRig.cycleOptic(1);
+          if (gp.focusAdsTogglePressed) {
+            weaponRig.toggleFocusAds();
+            audio.playOpticClick();
+          }
+          if (gp.opticCyclePressed) {
+            weaponRig.cycleOptic(1);
+            audio.playOpticClick();
+          }
+          if (gp.fragPressed) triggerFrag();
+          if (gp.flashPressed) triggerFlash();
+          if (gp.c4PlantPressed) triggerC4Plant();
+          if (gp.c4DetonatePressed) triggerC4Detonate();
           if (gp.switchWeaponPressed) {
             const nextWeapon =
               weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
@@ -685,8 +922,18 @@ function bootstrap(): void {
       }
       if (touch.reloadPressed) weaponRig.triggerReload();
       if (touch.flashlightPressed) weaponRig.toggleFlashlight();
-      if (touch.focusAdsTogglePressed) weaponRig.toggleFocusAds();
-      if (touch.opticCyclePressed) weaponRig.cycleOptic(1);
+      if (touch.focusAdsTogglePressed) {
+        weaponRig.toggleFocusAds();
+        audio.playOpticClick();
+      }
+      if (touch.opticCyclePressed) {
+        weaponRig.cycleOptic(1);
+        audio.playOpticClick();
+      }
+      if (touch.fragPressed) triggerFrag();
+      if (touch.flashPressed) triggerFlash();
+      if (touch.c4PlantPressed) triggerC4Plant();
+      if (touch.c4DetonatePressed) triggerC4Detonate();
       if (touch.weaponTogglePressed) {
         const nextWeapon =
           weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
@@ -747,8 +994,15 @@ function bootstrap(): void {
     );
     pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
 
-    if (!playerCombat.dead && movement.footstepTriggered) {
-      audio.playFootstep(movement.isSprinting, movement.isCrouching);
+    // Synchronized heel-strike footsteps, indoor/outdoor acoustics & fatigue breathing
+    const isOutdoor = activeMapId === 'hotel' && camera.position.z > 3.2;
+    audio.setIndoorAcoustic(!isOutdoor);
+    const step = controller.consumeFootstep();
+    if (!playerCombat.dead && step.stepped) {
+      audio.playFootstep(step.sprint, step.crouch, isOutdoor);
+    }
+    if (!playerCombat.dead) {
+      audio.playBreath(controller.getFatigue());
     }
 
     // 2. Update decoupled weapon rig, attachments, bloom, recoil & projectile shots
@@ -980,11 +1234,25 @@ function bootstrap(): void {
       }
     }
 
+    // 6b. Step deployed tactical ordnance (grenade physics, fuses, C4 LEDs, blast particles)
+    camera.getWorldDirection(_camForward);
+    ordnance.update(dt, elapsed, camera.position, _camForward, level.colliders);
+
     // 7. Update environment (flickering fluorescents, dust motes, target hinges, impact decals)
     level.update(dt, elapsed);
 
-    // 8. Update continuous bodycam audio (room tone, buzz, gear rustle, sprint breath, low-HP heartbeat)
+    // 8. Decay trauma states & update continuous bodycam audio
+    flashWhiteout = Math.max(0, flashWhiteout - dt * 0.24);
+    concussAmount = Math.max(0, concussAmount - dt * 0.34);
+    const lowHpAmount = playerCombat.dead
+      ? 1
+      : THREE.MathUtils.clamp((45 - playerCombat.health) / 45, 0, 1);
+    traumaState.flashWhiteout = flashWhiteout;
+    traumaState.concussAmount = concussAmount;
+    traumaState.lowHpAmount = lowHpAmount;
+
     audio.setPlayerHealth(playerCombat.health / 100);
+    audio.setLowHpMuffle(lowHpAmount);
     audio.update(dt, movement, settings);
 
     const adsRenderState = weaponRig.getAdsRenderState();
@@ -998,12 +1266,14 @@ function bootstrap(): void {
       settings,
       movement.turnVelocityX,
       weaponResult.state.muzzleFlashIntensity,
-      adsRenderState
+      adsRenderState,
+      traumaState
     );
 
-    // 10. Update Axon Body 4 OSD, combat indicators & bloom reticle
+    // 10. Update Axon Body 4 OSD, combat indicators, ordnance strip & bloom reticle
     osd.setPlayerHealth(playerCombat.health);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+    osd.updateOrdnance(ordnance.getHudState());
     osd.showCrosshairBloom(weaponRig.getBloomRadians());
     osd.update(
       elapsed,

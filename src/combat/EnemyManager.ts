@@ -238,6 +238,7 @@ interface Enemy {
   flinchT: number;
   flinchDir: THREE.Vector2; // local-space push
   suppressT: number;
+  blindTimer: number;
   hasLOS: boolean;
   losTimer: number;
   lostLOSFor: number;
@@ -1578,6 +1579,170 @@ export class EnemyManager {
     return { killed, zone: ev.zone as HitZone, health: e.health };
   }
 
+  /**
+   * Checks unobstructed line of sight between two world points against solid collider AABBs.
+   */
+  private hasColliderLOS(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    colliders: ColliderBox[]
+  ): boolean {
+    const dir = new THREE.Vector3().subVectors(to, from);
+    const dist = dir.length();
+    if (dist < 0.08) return true;
+    dir.multiplyScalar(1 / dist);
+    this.ray.origin.copy(from);
+    this.ray.direction.copy(dir);
+    const hitPt = new THREE.Vector3();
+    const maxDistSq = Math.max(0.01, (dist - 0.14) * (dist - 0.14));
+    for (let i = 0; i < colliders.length; i++) {
+      if (this.ray.intersectBox(colliders[i].box, hitPt)) {
+        if (from.distanceToSquared(hitPt) < maxDistSq) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Applies an explosive area blast (frag / C4) to all alive bots within radius.
+   * Solid cover reduces blast damage by 65%. Spawns biological hit mist and triggers
+   * heavy flinch or dramatic blast collapse on kill.
+   */
+  applyAreaBlast(
+    origin: THREE.Vector3,
+    radius: number,
+    maxDamage: number,
+    colliders: ColliderBox[]
+  ): { hits: number; kills: number; killedIds: string[] } {
+    const killedIds: string[] = [];
+    let hits = 0;
+    let kills = 0;
+    if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(maxDamage) || maxDamage <= 0) {
+      return { hits, kills, killedIds };
+    }
+
+    const blastOrigin = new THREE.Vector3(origin.x, origin.y + 0.14, origin.z);
+    const botCenter = new THREE.Vector3();
+    const blastDir = new THREE.Vector3();
+    const hitNormal = new THREE.Vector3();
+
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      botCenter.set(e.root.position.x, e.home.y + 1.05 - e.crouch * 0.35, e.root.position.z);
+      const dist = blastOrigin.distanceTo(botCenter);
+      if (dist > radius) continue;
+
+      const clearLOS = this.hasColliderLOS(blastOrigin, botCenter, colliders);
+      const coverMul = clearLOS ? 1.0 : 0.35; // Solid cover reduces blast damage by 65%
+      const prox = clamp(1 - dist / radius, 0, 1);
+      const falloff = 0.15 + 0.85 * Math.pow(prox, 1.15);
+      const dmg = Math.round(maxDamage * falloff * coverMul);
+      if (dmg <= 0) continue;
+
+      hits++;
+
+      blastDir.subVectors(botCenter, blastOrigin);
+      blastDir.y = 0;
+      if (blastDir.lengthSq() < 1e-6) blastDir.set(Math.sin(e.yaw), 0, Math.cos(e.yaw));
+      blastDir.normalize();
+      hitNormal.copy(blastDir).negate();
+      hitNormal.y = 0.25;
+      hitNormal.normalize();
+
+      // Spawn biological hit mist (+ extra burst for heavy blasts)
+      this.emitImpact(botCenter, hitNormal, 'torso');
+      if (dmg >= 60) {
+        this.emitImpact(
+          new THREE.Vector3(botCenter.x, botCenter.y + 0.28, botCenter.z),
+          blastDir,
+          'head'
+        );
+      }
+
+      if (!this.isAuthoritative) {
+        const c = Math.cos(-e.yaw);
+        const s = Math.sin(-e.yaw);
+        e.flinchDir.set(blastDir.x * c + blastDir.z * s, -blastDir.x * s + blastDir.z * c);
+        e.flinchT = Math.max(e.flinchT, 0.55);
+        continue;
+      }
+
+      e.health -= dmg;
+      if (e.health <= 0) {
+        e.health = 0;
+        kills++;
+        killedIds.push(e.id);
+        this.killEnemy(e, blastDir, 'torso', Math.max(dmg, 95));
+        // Dramatic blast collapse & concussive throw
+        e.toppleVel *= 1.65;
+        e.slide.addScaledVector(e.fallDir, (2.2 + 1.8 * prox) * coverMul);
+        for (const j of e.joints) {
+          j.vel.add(new THREE.Vector3(rand(-5, 5), rand(-3, 3), rand(-5, 5)));
+        }
+      } else {
+        const c = Math.cos(-e.yaw);
+        const s = Math.sin(-e.yaw);
+        e.flinchDir.set(blastDir.x * c + blastDir.z * s, -blastDir.x * s + blastDir.z * c);
+        e.flinchT = Math.max(e.flinchT, 0.52 + 0.24 * prox);
+        e.knock.addScaledVector(blastDir, (2.2 + 2.8 * prox) * coverMul);
+        e.suppressT = Math.max(e.suppressT, 2.2);
+        this.becomeAware(e, origin, true);
+        if (Math.random() < 0.75) this.goToCover(e);
+        this.shout(e, 'Frag out!', 0.45);
+      }
+    }
+
+    return { hits, kills, killedIds };
+  }
+
+  /**
+   * Blinds and stuns all alive bots within radius that have LOS to the flashbang detonation.
+   * Affected bots are blinded for 4.0–5.2s, lowering/waving their weapon and unable to fire accurately.
+   * Returns count of blinded bots.
+   */
+  applyFlashbang(origin: THREE.Vector3, radius: number, colliders: ColliderBox[]): number {
+    if (!Number.isFinite(radius) || radius <= 0) return 0;
+    let blinded = 0;
+
+    const flashOrigin = new THREE.Vector3(origin.x, origin.y + 0.16, origin.z);
+    const botEye = new THREE.Vector3();
+    const awayDir = new THREE.Vector3();
+
+    for (const e of this.enemies) {
+      if (!e.alive) continue;
+      botEye.set(e.root.position.x, e.home.y + 1.55 - e.crouch * 0.5, e.root.position.z);
+      const dist = flashOrigin.distanceTo(botEye);
+      if (dist > radius) continue;
+      if (!this.hasColliderLOS(flashOrigin, botEye, colliders)) continue;
+
+      const prox = clamp(1 - dist / radius, 0, 1);
+      const dur = clamp(lerp(4.0, 5.2, prox) + rand(-0.15, 0.15), 4.0, 5.2);
+      e.blindTimer = Math.max(e.blindTimer, dur);
+      e.flinchT = Math.max(e.flinchT, 0.58);
+      e.burstLeft = 0;
+      e.suppressT = Math.max(e.suppressT, 2.5);
+      e.reactionT = Math.max(e.reactionT, 0.65);
+
+      awayDir.subVectors(botEye, flashOrigin);
+      awayDir.y = 0;
+      if (awayDir.lengthSq() < 1e-6) awayDir.set(-Math.sin(e.yaw), 0, -Math.cos(e.yaw));
+      awayDir.normalize();
+      const c = Math.cos(-e.yaw);
+      const s = Math.sin(-e.yaw);
+      e.flinchDir.set(awayDir.x * c + awayDir.z * s, -awayDir.x * s + awayDir.z * c);
+
+      if (this.isAuthoritative) {
+        this.becomeAware(e, origin, false);
+        this.shout(e, 'Blinded!', 0.65);
+      }
+      blinded++;
+    }
+
+    return blinded;
+  }
+
   /** Optional: call when the player fires (hearing). */
   notifyGunshot(pos: THREE.Vector3, range = 40): void {
     if (!this.isAuthoritative) return;
@@ -2344,6 +2509,7 @@ export class EnemyManager {
       flinchT: 0,
       flinchDir: new THREE.Vector2(),
       suppressT: 0,
+      blindTimer: 0,
       hasLOS: false,
       losTimer: Math.random() * 0.15,
       lostLOSFor: 0,
@@ -2724,6 +2890,7 @@ export class EnemyManager {
     e.aimBlend = 0;
     e.flinchT = 0;
     e.suppressT = 0;
+    e.blindTimer = 0;
     e.hasLOS = false;
     e.lostLOSFor = 0;
     e.reactionT = 0;
@@ -2926,6 +3093,7 @@ export class EnemyManager {
     e.coverCd = Math.max(0, e.coverCd - dt);
     e.suppressT = Math.max(0, e.suppressT - dt);
     e.flinchT = Math.max(0, e.flinchT - dt);
+    e.blindTimer = Math.max(0, e.blindTimer - dt);
     e.knock.multiplyScalar(Math.exp(-7 * dt));
 
     const toPlayer = _v1.set(player.x - p.x, 0, player.z - p.z);
@@ -2937,7 +3105,7 @@ export class EnemyManager {
     if (e.losTimer <= 0) {
       e.losTimer = 0.12 + Math.random() * 0.06;
       let see = false;
-      if (dist < Math.max(MAX_SIGHT, spec.sightRange)) {
+      if (e.blindTimer <= 0.35 && dist < Math.max(MAX_SIGHT, spec.sightRange)) {
         const fx = Math.sin(e.yaw);
         const fz = Math.cos(e.yaw);
         const dot = fx * toPlayer.x + fz * toPlayer.z;
@@ -2951,6 +3119,9 @@ export class EnemyManager {
       e.hasLOS = see;
       // Passive hearing: footsteps at short range
       if (!see && dist < 9 && e.mode === 'patrol') this.becomeAware(e, player, false);
+    }
+    if (e.blindTimer > 0.35) {
+      e.hasLOS = false;
     }
     if (e.hasLOS) {
       e.lastKnown.copy(player);
@@ -2966,7 +3137,17 @@ export class EnemyManager {
     let wantAim = 0.3;
     e.crouchTarget = 0;
 
-    switch (e.mode) {
+    if (e.blindTimer > 0.35) {
+      // Disoriented / blinded stagger: slow stumble, lowered weapon, head flinching
+      wantAim = 0.12;
+      turnRate = 2.4;
+      e.crouchTarget = 0.25;
+      faceYaw = e.yaw + Math.sin(elapsed * 3.2 + e.index * 1.9) * 0.85;
+      moveSpeed = 0;
+      const stumbleX = Math.sin(elapsed * 2.4 + e.index) * 0.45 * dt;
+      const stumbleZ = Math.cos(elapsed * 2.1 + e.index * 1.3) * 0.45 * dt;
+      this.tryMove(e, stumbleX, stumbleZ);
+    } else switch (e.mode) {
       case 'patrol':
         this.aiPatrol(e, dt);
         moveSpeed = e.waypoint ? 1.1 : 0;
@@ -3213,7 +3394,7 @@ export class EnemyManager {
     accMul: number
   ): void {
     const spec = ARCHETYPE_SPECS[e.archetype];
-    if (e.reactionT > 0 || !e.hasLOS || e.flinchT > 0.2) return;
+    if (e.reactionT > 0 || !e.hasLOS || e.flinchT > 0.2 || e.blindTimer > 0.35) return;
     if (e.aimBlend < 0.8) return;
     e.shotTimer -= dt;
     if (e.burstLeft <= 0) {
@@ -3242,8 +3423,9 @@ export class EnemyManager {
     // inaccuracy
     const moving = Math.hypot(e.vel.x, e.vel.z) > 0.5 ? 0.025 : 0;
     const supp = e.suppressT > 0 ? 0.04 : 0;
+    const blindPenalty = e.blindTimer > 0 ? 0.14 : 0;
     const base = lerp(0.075, 0.012, clamp(e.timeOnTarget / 3.5, 0, 1));
-    const spread = (base + d * 0.0006 + moving + supp) * accMul;
+    const spread = (base + d * 0.0006 + moving + supp + blindPenalty) * accMul;
     const ang = Math.random() * Math.PI * 2;
     const rad = spread * Math.sqrt(Math.random());
     const right = _v2.crossVectors(dir, UP).normalize();
@@ -3545,7 +3727,11 @@ export class EnemyManager {
     if (e.blinkPhase > 0) {
       e.blinkPhase = Math.max(0, e.blinkPhase - dt / 0.14);
     }
-    const blinkClose = Math.max(Math.sin(e.blinkPhase * Math.PI), flK > 0.35 ? 0.9 : 0);
+    const blinkClose = Math.max(
+      Math.sin(e.blinkPhase * Math.PI),
+      flK > 0.35 ? 0.9 : 0,
+      smoothstep(0, 0.9, e.blindTimer) * 0.96
+    );
     const lidScaleY = lerp(0.16, 1.04, blinkClose);
     const lidY = lerp(0.0115, 0.0062, blinkClose);
     e.eyelidL.scale.set(1.14, lidScaleY, 0.82);
@@ -3553,8 +3739,9 @@ export class EnemyManager {
     e.eyelidL.position.y = lidY;
     e.eyelidR.position.y = lidY;
 
-    // Subtle eyebrow furrow when alerted, aiming, or wounded
-    const furrow = clamp((alerted ? 0.45 : 0) + aim * 0.35 + wounded * 0.55, 0, 1);
+    // Subtle eyebrow furrow when alerted, aiming, wounded, or blinded
+    const blindW = smoothstep(0, 0.9, e.blindTimer);
+    const furrow = clamp((alerted ? 0.45 : 0) + aim * 0.35 + wounded * 0.55 + blindW * 0.7, 0, 1);
     e.browL.rotation.z = -0.14 * furrow;
     e.browR.rotation.z = 0.14 * furrow;
     e.browL.position.y = 0.0205 - 0.0022 * furrow;
@@ -3641,17 +3828,17 @@ export class EnemyManager {
     e.shoulderR.position.y = 0.44 + shBreath - (e.limpSide > 0 ? wounded * 0.014 : 0);
 
     e.chest.rotation.set(
-      0.22 * c + 0.06 * aim + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03,
-      -0.25 * aim + twist + e.lookYaw * 0.3 + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp,
-      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.35 + ws * 0.025 + e.limpSide * 0.045 * wounded
+      0.22 * c + 0.06 * aim + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03 + 0.14 * blindW,
+      -0.25 * aim + twist + e.lookYaw * 0.3 + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp + Math.sin(elapsed * 2.9 + e.index) * 0.12 * blindW,
+      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.35 + ws * 0.025 + e.limpSide * 0.045 * wounded + Math.sin(elapsed * 3.1 + e.index * 1.4) * 0.09 * blindW
     );
     e.neck.rotation.set(
-      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 + e.scanPitch * scanBlend - flAmp * 0.2 + rc * 0.04,
-      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 + e.scanYaw * 0.82 * scanBlend - twist * 0.6,
-      -e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend
+      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 + e.scanPitch * scanBlend - flAmp * 0.2 + rc * 0.04 + (-0.22 + Math.sin(elapsed * 5.2 + e.index) * 0.12) * blindW,
+      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 + e.scanYaw * 0.82 * scanBlend - twist * 0.6 + Math.sin(elapsed * 3.8 + e.index * 1.7) * 0.38 * blindW,
+      -e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend + Math.cos(elapsed * 4.4 + e.index) * 0.16 * blindW
     );
 
-    // gun pose: blend low-ready -> shouldered, plus recoil kick, sway, flinch
+    // gun pose: blend low-ready -> shouldered, plus recoil kick, sway, flinch, and flashbang disorientation
     const gp = e.gun.group;
     if (!e.gun.pistol) {
       gp.position.set(lerp(0.11, 0.095, aim), lerp(0.22, 0.4, aim), lerp(0.24, 0.19, aim));
@@ -3666,6 +3853,13 @@ export class EnemyManager {
     gp.position.z -= rc * 0.045 + flK * 0.03;
     gp.rotation.x -= rc * 0.07 + flK * 0.12;
     gp.rotation.z += flK * e.flinchDir.x * 0.1 + wounded * e.limpSide * 0.04;
+    if (blindW > 0.001) {
+      gp.position.y -= 0.085 * blindW;
+      gp.position.x += Math.sin(elapsed * 4.1 + e.index) * 0.045 * blindW;
+      gp.rotation.x += (0.42 + Math.sin(elapsed * 5.3 + e.index) * 0.14) * blindW;
+      gp.rotation.y += Math.sin(elapsed * 3.7 + e.index) * 0.24 * blindW;
+      gp.rotation.z += Math.cos(elapsed * 4.6 + e.index) * 0.18 * blindW;
+    }
     gp.updateMatrix();
     const gq = gp.quaternion;
     // wrist offset: hand centre is ~0.04 beyond wrist along the forearm, shift target slightly
@@ -3674,7 +3868,6 @@ export class EnemyManager {
     solveArm(e.shoulderR, e.elbowR, e.shoulderR.position, tR, _hintR);
     const tL = _v1.copy(e.gun.gripL).applyQuaternion(gq).add(gp.position).add(_v3.set(0, 0.03, 0));
     solveArm(e.shoulderL, e.elbowL, e.shoulderL.position, tL, _hintL);
-    void elapsed;
   }
 
   // -------------------------------------------------------------------------

@@ -16,6 +16,10 @@ export interface TouchSnapshot {
   weaponTogglePressed: boolean;
   flashlightPressed: boolean;
   menuPressed: boolean;
+  fragPressed: boolean;
+  flashPressed: boolean;
+  c4PlantPressed: boolean;
+  c4DetonatePressed: boolean;
 }
 
 const STYLE_ID = 'bc-touch-controls-style';
@@ -210,6 +214,35 @@ const TOUCH_CSS = `
   pointer-events: none;
 }
 
+.bc-touch-ordnance-row {
+  display: flex;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.bc-touch-ord-btn {
+  min-width: 42px;
+  height: 30px;
+  padding: 0 7px;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  background: rgba(7, 10, 14, 0.42);
+  border-color: rgba(240, 210, 150, 0.28);
+  color: rgba(246, 232, 200, 0.9);
+}
+
+.bc-touch-ord-det-btn {
+  background: rgba(165, 32, 28, 0.3);
+  border-color: rgba(255, 105, 92, 0.52);
+  color: #ffdcd8;
+}
+
+.bc-touch-ord-det-btn.bc-pressed {
+  background: rgba(235, 52, 42, 0.56);
+  border-color: rgba(255, 148, 136, 0.95);
+  box-shadow: 0 0 14px rgba(255, 72, 58, 0.5);
+}
+
 .bc-touch-util-btn {
   min-width: 46px;
   height: 36px;
@@ -272,6 +305,9 @@ const TOUCH_CSS = `
 }
 
 @media (max-height: 460px) {
+  .bc-touch-right-cluster {
+    gap: 7px;
+  }
   .bc-touch-fire-btn {
     width: 68px;
     height: 68px;
@@ -280,6 +316,12 @@ const TOUCH_CSS = `
   .bc-touch-ads-btn {
     height: 32px;
     font-size: 9.5px;
+  }
+  .bc-touch-ord-btn {
+    min-width: 38px;
+    height: 26px;
+    padding: 0 6px;
+    font-size: 8.5px;
   }
   .bc-touch-aim-btn {
     width: 54px;
@@ -358,6 +400,10 @@ export class TouchControls {
   private weaponTogglePressed = false;
   private flashlightPressed = false;
   private menuPressed = false;
+  private fragPressed = false;
+  private flashPressed = false;
+  private c4PlantPressed = false;
+  private c4DetonatePressed = false;
 
   private buttons: HTMLButtonElement[] = [];
   private cleanups: Array<() => void> = [];
@@ -419,6 +465,10 @@ export class TouchControls {
       weaponTogglePressed: visible ? this.weaponTogglePressed : false,
       flashlightPressed: visible ? this.flashlightPressed : false,
       menuPressed: visible ? this.menuPressed : false,
+      fragPressed: visible ? this.fragPressed : false,
+      flashPressed: visible ? this.flashPressed : false,
+      c4PlantPressed: visible ? this.c4PlantPressed : false,
+      c4DetonatePressed: visible ? this.c4DetonatePressed : false,
     };
 
     // Consume accumulated look deltas and rising-edge button presses
@@ -431,6 +481,10 @@ export class TouchControls {
     this.weaponTogglePressed = false;
     this.flashlightPressed = false;
     this.menuPressed = false;
+    this.fragPressed = false;
+    this.flashPressed = false;
+    this.c4PlantPressed = false;
+    this.c4DetonatePressed = false;
 
     return snap;
   }
@@ -498,6 +552,14 @@ export class TouchControls {
     const rightCluster = document.createElement('div');
     rightCluster.className = 'bc-touch-right-cluster';
 
+    const ordnanceRow = document.createElement('div');
+    ordnanceRow.className = 'bc-touch-ordnance-row';
+    const btnFrag = this.makeBtn('FRAG', 'bc-touch-btn bc-touch-ord-btn');
+    const btnFlash = this.makeBtn('FLSH', 'bc-touch-btn bc-touch-ord-btn');
+    const btnC4 = this.makeBtn('C4', 'bc-touch-btn bc-touch-ord-btn');
+    const btnDet = this.makeBtn('DET', 'bc-touch-btn bc-touch-ord-btn bc-touch-ord-det-btn');
+    ordnanceRow.append(btnFrag, btnFlash, btnC4, btnDet);
+
     const utilRow = document.createElement('div');
     utilRow.className = 'bc-touch-utility-row';
     const btnLgt = this.makeBtn('LGT', 'bc-touch-btn bc-touch-util-btn');
@@ -524,7 +586,7 @@ export class TouchControls {
     const btnFire = this.makeBtn('FIRE', 'bc-touch-btn bc-touch-fire-btn');
     combatRow.append(aimCol, btnFire);
 
-    rightCluster.append(utilRow, combatRow);
+    rightCluster.append(ordnanceRow, utilRow, combatRow);
 
     root.append(moveZone, lookZone, stickBase, leanRow, topRight, rightCluster);
     this.parent?.appendChild(root);
@@ -562,6 +624,10 @@ export class TouchControls {
     this.bindTapBtn(btnWpn, () => { this.weaponTogglePressed = true; });
     this.bindTapBtn(btnLgt, () => { this.flashlightPressed = true; });
     this.bindTapBtn(btnMenu, () => { this.menuPressed = true; });
+    this.bindTapBtn(btnFrag, () => { this.fragPressed = true; });
+    this.bindTapBtn(btnFlash, () => { this.flashPressed = true; });
+    this.bindTapBtn(btnC4, () => { this.c4PlantPressed = true; });
+    this.bindTapBtn(btnDet, () => { this.c4DetonatePressed = true; });
   }
 
   private makeBtn(label: string, className: string): HTMLButtonElement {
@@ -905,6 +971,10 @@ export class TouchControls {
     this.weaponTogglePressed = false;
     this.flashlightPressed = false;
     this.menuPressed = false;
+    this.fragPressed = false;
+    this.flashPressed = false;
+    this.c4PlantPressed = false;
+    this.c4DetonatePressed = false;
     for (const btn of this.buttons) {
       btn.classList.remove('bc-pressed');
     }

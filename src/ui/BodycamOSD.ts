@@ -11,6 +11,7 @@ import {
   type WeaponState,
 } from '../types/bodycam';
 import type { NetStatusSnapshot } from '../types/multiplayer';
+import type { OrdnanceHudState } from '../types/ordnance';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -591,6 +592,18 @@ export class BodycamOSD {
   private lastFocusAdsActive: boolean | null = null;
   private lastOpticType: OpticType | null = null;
 
+  // Tactical Ordnance Strip (Frag / Flash / C4 / Detonate)
+  private readonly ordnanceStripEl: HTMLDivElement;
+  private readonly ordFragBtn: HTMLButtonElement;
+  private readonly ordFlashBtn: HTMLButtonElement;
+  private readonly ordC4Btn: HTMLButtonElement;
+  private readonly ordDetBtn: HTMLButtonElement;
+  private onFragCb: (() => void) | null = null;
+  private onFlashCb: (() => void) | null = null;
+  private onC4PlantCb: (() => void) | null = null;
+  private onC4DetonateCb: (() => void) | null = null;
+  private lastOrdnanceKey = '';
+
   // Overlay & drawer elements
   private readonly topLeftBtn: HTMLButtonElement;
   private readonly pauseOverlayEl: HTMLDivElement;
@@ -893,6 +906,55 @@ export class BodycamOSD {
     opticGroup.append(this.opticCycleBtn, opticChipsWrap);
     this.adsPillEl.append(this.adsFocusBtn, this.makeSep(), opticGroup);
 
+    // 3c. Axon-styled Tactical Ordnance Strip
+    this.ordnanceStripEl = document.createElement('div');
+    this.ordnanceStripEl.className = 'bc-ordnance-strip';
+    this.ordnanceStripEl.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.ordnanceStripEl.addEventListener('click', (e) => e.stopPropagation());
+
+    this.ordFragBtn = document.createElement('button');
+    this.ordFragBtn.type = 'button';
+    this.ordFragBtn.className = 'bc-ord-btn';
+    this.ordFragBtn.textContent = '[G] FRAG ×2';
+    this.ordFragBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onFragCb?.();
+    });
+
+    this.ordFlashBtn = document.createElement('button');
+    this.ordFlashBtn.type = 'button';
+    this.ordFlashBtn.className = 'bc-ord-btn';
+    this.ordFlashBtn.textContent = '[H] FLASH ×2';
+    this.ordFlashBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onFlashCb?.();
+    });
+
+    this.ordC4Btn = document.createElement('button');
+    this.ordC4Btn.type = 'button';
+    this.ordC4Btn.className = 'bc-ord-btn';
+    this.ordC4Btn.textContent = '[X] C4 ×2';
+    this.ordC4Btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onC4PlantCb?.();
+    });
+
+    this.ordDetBtn = document.createElement('button');
+    this.ordDetBtn.type = 'button';
+    this.ordDetBtn.className = 'bc-ord-btn bc-ord-det-btn';
+    this.ordDetBtn.textContent = '[Z] DETONATE (0)';
+    this.ordDetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onC4DetonateCb?.();
+    });
+
+    this.ordnanceStripEl.append(
+      this.ordFragBtn,
+      this.ordFlashBtn,
+      this.ordC4Btn,
+      this.ordDetBtn,
+    );
+
     // 4. Start / Pause Overlay
     this.pauseOverlayEl = this.buildPauseOverlay();
 
@@ -910,6 +972,7 @@ export class BodycamOSD {
       this.topLeftBtn,
       this.pauseOverlayEl,
       this.drawerEl,
+      this.ordnanceStripEl,
       this.adsPillEl,
       this.deathEl,
     );
@@ -926,6 +989,40 @@ export class BodycamOSD {
     this.onToggleFocusAdsCb = callbacks.onToggleFocusAds ?? null;
     this.onCycleOpticCb = callbacks.onCycleOptic ?? null;
     this.onSelectOpticCb = callbacks.onSelectOptic ?? null;
+  }
+
+  public setOrdnanceCallbacks(callbacks: {
+    onFrag?: () => void;
+    onFlash?: () => void;
+    onC4Plant?: () => void;
+    onC4Detonate?: () => void;
+  }): void {
+    this.onFragCb = callbacks.onFrag ?? null;
+    this.onFlashCb = callbacks.onFlash ?? null;
+    this.onC4PlantCb = callbacks.onC4Plant ?? null;
+    this.onC4DetonateCb = callbacks.onC4Detonate ?? null;
+  }
+
+  public updateOrdnance(state: OrdnanceHudState): void {
+    if (this.disposed) return;
+    const key = `${state.fragCount}|${state.flashCount}|${state.c4Count}|${state.plantedC4Count}`;
+    if (key === this.lastOrdnanceKey) return;
+    this.lastOrdnanceKey = key;
+
+    this.ordFragBtn.textContent = `[G] FRAG ×${state.fragCount}`;
+    this.ordFragBtn.classList.toggle('bc-ord-empty', state.fragCount <= 0);
+
+    this.ordFlashBtn.textContent = `[H] FLASH ×${state.flashCount}`;
+    this.ordFlashBtn.classList.toggle('bc-ord-empty', state.flashCount <= 0);
+
+    this.ordC4Btn.textContent = `[X] C4 ×${state.c4Count}`;
+    this.ordC4Btn.classList.toggle('bc-ord-empty', state.c4Count <= 0);
+
+    const hasPlanted = state.plantedC4Count > 0;
+    this.ordDetBtn.classList.toggle('bc-show', hasPlanted);
+    if (hasPlanted) {
+      this.ordDetBtn.textContent = `[Z] DETONATE (${state.plantedC4Count})`;
+    }
   }
 
   public setMapChangeCallback(cb: (mapId: MapId) => void): void {
@@ -1404,6 +1501,10 @@ export class BodycamOSD {
             ['D-UP', 'Light'],
             ['D-RIGHT', 'Laser'],
             ['D-DOWN', 'Fire Mode'],
+            ['PAD / L1+R1', 'Frag Grenade'],
+            ['L2 + D-UP', 'Flashbang'],
+            ['L2 + D-DOWN', 'Plant C4'],
+            ['L2 + D-RIGHT', 'Detonate C4'],
             ['OPTIONS', 'Optics Menu'],
             ['SHARE', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],
           ]
@@ -1420,6 +1521,10 @@ export class BodycamOSD {
             ['F', 'Light'],
             ['L', 'Laser'],
             ['1 / 2', 'Weapon'],
+            ['G', 'Frag Grenade'],
+            ['H', 'Flashbang'],
+            ['X', 'Plant C4'],
+            ['Z', 'Detonate C4'],
             ['TAB', 'Optics Settings'],
             ['ESC', 'Pause Feed'],
             ['T', 'Cycle Optic (Iron / Red Dot / Holo / Scope)', true],

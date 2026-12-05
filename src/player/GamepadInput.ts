@@ -23,8 +23,12 @@ export interface GamepadSnapshot {
   fireModePressed: boolean;   // D-Pad Down (13)
   focusAdsTogglePressed: boolean; // D-Pad Left (14)
   opticCyclePressed: boolean; // Share / Create (8)
-  menuPressed: boolean;       // Options (9) or Touchpad (17)
+  menuPressed: boolean;       // Options (9)
   confirmPressed: boolean;    // Cross (0)
+  fragPressed: boolean;       // Touchpad (17) or L1+R1 chord
+  flashPressed: boolean;      // L2 held + D-Pad Up (12)
+  c4PlantPressed: boolean;    // L2 held + D-Pad Down (13)
+  c4DetonatePressed: boolean; // L2 held + D-Pad Right (15)
 }
 
 const EMPTY_SNAPSHOT: GamepadSnapshot = {
@@ -51,6 +55,10 @@ const EMPTY_SNAPSHOT: GamepadSnapshot = {
   opticCyclePressed: false,
   menuPressed: false,
   confirmPressed: false,
+  fragPressed: false,
+  flashPressed: false,
+  c4PlantPressed: false,
+  c4DetonatePressed: false,
 };
 
 function applyRadialDeadzone(
@@ -162,6 +170,16 @@ export class GamepadInput {
       this.l2FocusAdsActive = true;
     }
 
+    const l1Now = isBtnDown(gp, 4, 0.5);
+    const r1Now = isBtnDown(gp, 5, 0.5);
+    const l1r1Prev = (this.prevButtons[4] ?? false) && (this.prevButtons[5] ?? false);
+    const l1r1ChordEdge = l1Now && r1Now && !l1r1Prev;
+
+    const dUpEdge = edge(12);
+    const dDownEdge = edge(13);
+    const dRightEdge = edge(15);
+    const ordnanceMod = this.l2AimActive;
+
     const snap: GamepadSnapshot = {
       connected: true,
       controllerName: gp.id,
@@ -174,18 +192,22 @@ export class GamepadInput {
       l2Analog,                           // L2 0..1 pressure
       focusAdsHeld: this.l2FocusAdsActive, // L2 Stage 2
       sprintHeld: isBtnDown(gp, 10, 0.5), // L3
-      leanLeft: isBtnDown(gp, 4, 0.5),    // L1
-      leanRight: isBtnDown(gp, 5, 0.5),   // R1
+      leanLeft: l1Now,                    // L1
+      leanRight: r1Now,                   // R1
       crouchPressed: edge(1) || edge(11), // Circle or R3
       reloadPressed: edge(2),             // Square
       switchWeaponPressed: edge(3),       // Triangle
-      flashlightPressed: edge(12),        // D-Pad Up
-      laserPressed: edge(15),             // D-Pad Right
-      fireModePressed: edge(13),          // D-Pad Down
+      flashlightPressed: !ordnanceMod && dUpEdge,   // D-Pad Up (when L2 not held)
+      laserPressed: !ordnanceMod && dRightEdge,     // D-Pad Right (when L2 not held)
+      fireModePressed: !ordnanceMod && dDownEdge,   // D-Pad Down (when L2 not held)
       focusAdsTogglePressed: edge(14),    // D-Pad Left
       opticCyclePressed: edge(8),         // Share / Create
-      menuPressed: edge(9) || edge(17),   // Options or Touchpad
+      menuPressed: edge(9),               // Options
       confirmPressed: edge(0),            // Cross
+      fragPressed: edge(17) || l1r1ChordEdge,       // Touchpad click or L1+R1 chord
+      flashPressed: ordnanceMod && dUpEdge,         // L2 + D-Pad Up
+      c4PlantPressed: ordnanceMod && dDownEdge,     // L2 + D-Pad Down
+      c4DetonatePressed: ordnanceMod && dRightEdge, // L2 + D-Pad Right
     };
 
     // Update previous button state

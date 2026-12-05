@@ -20,8 +20,10 @@ export class BodycamAudio {
   // Mixing & signal chain nodes
   private sfxBus: GainNode | null = null;
   private reverbSendBus: GainNode | null = null;
-  private convolver: ConvolverNode | null = null;
-  private reverbReturnGain: GainNode | null = null;
+  private indoorConvolver: ConvolverNode | null = null;
+  private outdoorConvolver: ConvolverNode | null = null;
+  private indoorReturnGain: GainNode | null = null;
+  private outdoorReturnGain: GainNode | null = null;
   private ambientBus: GainNode | null = null;
   private ambientDuckGain: GainNode | null = null;
   private micInputBus: GainNode | null = null;
@@ -36,6 +38,8 @@ export class BodycamAudio {
   private clipper: WaveShaperNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private makeupGain: GainNode | null = null;
+  private lowHpMuffleLP: BiquadFilterNode | null = null;
+  private concussionLP: BiquadFilterNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
 
@@ -62,6 +66,9 @@ export class BodycamAudio {
   // Runtime state
   private currentMicClipping = true;
   private currentMasterVolume = 0.8;
+  private isIndoor = true;
+  private lowHpMuffleAmount = 0;
+  private lastBreathTime = -10;
   private smoothedAudioLevel = 0;
   private exertion = 0;
   private breathCycle = 0;
@@ -72,7 +79,7 @@ export class BodycamAudio {
   private heartPhase: 0 | 1 = 0;
 
   constructor() {
-    this.clipCurve = this.createSoftClipCurve(2.6, 1024);
+    this.clipCurve = this.createSoftClipCurve(2.8, 1024);
     this.linearCurve = this.createLinearCurve(256);
   }
 
@@ -111,7 +118,8 @@ export class BodycamAudio {
     // Generate reusable procedural audio buffers
     this.whiteNoiseBuffer = this.createWhiteNoiseBuffer(ctx, 2.0);
     this.pinkNoiseBuffer = this.createPinkNoiseBuffer(ctx, 4.0);
-    const reverbImpulse = this.createConcreteImpulseResponse(ctx, 0.9);
+    const indoorImpulse = this.createConcreteImpulseResponse(ctx, 0.92);
+    const outdoorImpulse = this.createOutdoorImpulseResponse(ctx, 0.62);
 
     // Core buses
     this.sfxBus = ctx.createGain();
@@ -120,12 +128,20 @@ export class BodycamAudio {
     this.reverbSendBus = ctx.createGain();
     this.reverbSendBus.gain.value = 1.0;
 
-    this.convolver = ctx.createConvolver();
-    this.convolver.normalize = true;
-    this.convolver.buffer = reverbImpulse;
+    // Dual indoor/outdoor early-reflection & room-tail convolvers for click-free switching
+    this.indoorConvolver = ctx.createConvolver();
+    this.indoorConvolver.normalize = true;
+    this.indoorConvolver.buffer = indoorImpulse;
 
-    this.reverbReturnGain = ctx.createGain();
-    this.reverbReturnGain.gain.value = 0.42;
+    this.indoorReturnGain = ctx.createGain();
+    this.indoorReturnGain.gain.value = this.isIndoor ? 0.44 : 0.03;
+
+    this.outdoorConvolver = ctx.createConvolver();
+    this.outdoorConvolver.normalize = true;
+    this.outdoorConvolver.buffer = outdoorImpulse;
+
+    this.outdoorReturnGain = ctx.createGain();
+    this.outdoorReturnGain.gain.value = this.isIndoor ? 0.03 : 0.28;
 
     this.ambientBus = ctx.createGain();
     this.ambientBus.gain.value = 1.0;
@@ -138,10 +154,10 @@ export class BodycamAudio {
 
     this.ambientLP = ctx.createBiquadFilter();
     this.ambientLP.type = 'lowpass';
-    this.ambientLP.frequency.value = 12000;
+    this.ambientLP.frequency.value = this.healthLpFreq;
     this.ambientLP.Q.value = 0.6;
 
-    // Gunshot "pump": dips the whole mic signal briefly (AGC ducking)
+    // Gunshot & explosion AGC "pump": dips the whole mic signal briefly
     this.pumpGain = ctx.createGain();
     this.pumpGain.gain.value = 1.0;
 
@@ -163,9 +179,9 @@ export class BodycamAudio {
     this.lpFilter.frequency.value = 8500;
     this.lpFilter.Q.value = 0.75;
 
-    // Soft-clipper + aggressive compressor/limiter
+    // Soft-clipper + aggressive Axon-style compressor/limiter
     this.preClipGain = ctx.createGain();
-    this.preClipGain.gain.value = 1.35;
+    this.preClipGain.gain.value = 1.4;
 
     this.clipper = ctx.createWaveShaper();
     this.clipper.oversample = '2x';
@@ -173,6 +189,19 @@ export class BodycamAudio {
 
     this.compressor = ctx.createDynamicsCompressor();
     this.makeupGain = ctx.createGain();
+
+    // Master low-HP wounded muffle & temporary flashbang/concussion muffle filters
+    this.lowHpMuffleLP = ctx.createBiquadFilter();
+    this.lowHpMuffleLP.type = 'lowpass';
+    this.lowHpMuffleLP.frequency.value = this.computeLowHpMuffleFreq(
+      this.lowHpMuffleAmount
+    );
+    this.lowHpMuffleLP.Q.value = 0.7;
+
+    this.concussionLP = ctx.createBiquadFilter();
+    this.concussionLP.type = 'lowpass';
+    this.concussionLP.frequency.value = 16000;
+    this.concussionLP.Q.value = 0.75;
 
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.currentMasterVolume;
@@ -185,9 +214,13 @@ export class BodycamAudio {
     // Wire signal graph
     this.sfxBus.connect(this.micInputBus);
 
-    this.reverbSendBus.connect(this.convolver);
-    this.convolver.connect(this.reverbReturnGain);
-    this.reverbReturnGain.connect(this.micInputBus);
+    this.reverbSendBus.connect(this.indoorConvolver);
+    this.indoorConvolver.connect(this.indoorReturnGain);
+    this.indoorReturnGain.connect(this.micInputBus);
+
+    this.reverbSendBus.connect(this.outdoorConvolver);
+    this.outdoorConvolver.connect(this.outdoorReturnGain);
+    this.outdoorReturnGain.connect(this.micInputBus);
 
     this.ambientBus.connect(this.ambientLP);
     this.ambientLP.connect(this.ambientDuckGain);
@@ -201,11 +234,13 @@ export class BodycamAudio {
     this.preClipGain.connect(this.clipper);
     this.clipper.connect(this.compressor);
     this.compressor.connect(this.makeupGain);
-    this.makeupGain.connect(this.masterGain);
+    this.makeupGain.connect(this.lowHpMuffleLP);
+    this.lowHpMuffleLP.connect(this.concussionLP);
+    this.concussionLP.connect(this.masterGain);
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
-    // Apply cached clipping/compression settings
+    // Apply cached clipping/compression & acoustic settings
     this.applyMicClippingMode(this.currentMicClipping, true);
 
     // Start continuous ambient & movement beds
@@ -216,6 +251,58 @@ export class BodycamAudio {
     if (ctx.state === 'suspended') {
       void ctx.resume().catch(() => {});
     }
+  }
+
+  /**
+   * Switches between indoor concrete CQB room acoustics and outdoor open-air
+   * early-reflection acoustics smoothly without clicks.
+   */
+  public setIndoorAcoustic(indoor: boolean): void {
+    const next = Boolean(indoor);
+    this.isIndoor = next;
+
+    if (
+      this.disposed ||
+      !this.ctx ||
+      !this.initialized ||
+      this.ctx.state === 'closed'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    if (this.indoorReturnGain) {
+      this.indoorReturnGain.gain.setTargetAtTime(next ? 0.44 : 0.03, now, 0.14);
+    }
+    if (this.outdoorReturnGain) {
+      this.outdoorReturnGain.gain.setTargetAtTime(next ? 0.03 : 0.28, now, 0.14);
+    }
+    if (this.roomToneGain) {
+      this.roomToneGain.gain.setTargetAtTime(next ? 0.052 : 0.026, now, 0.18);
+    }
+  }
+
+  /**
+   * Smoothly sweeps the master low-pass muffle filter for wounded/concussed audio.
+   * amount: 0 (clear) .. 1 (heavily muffled).
+   */
+  public setLowHpMuffle(amount: number): void {
+    const clamped = Math.min(1, Math.max(0, Number.isFinite(amount) ? amount : 0));
+    this.lowHpMuffleAmount = clamped;
+
+    if (
+      this.disposed ||
+      !this.ctx ||
+      !this.initialized ||
+      this.ctx.state === 'closed' ||
+      !this.lowHpMuffleLP
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const freq = this.computeLowHpMuffleFreq(clamped);
+    this.lowHpMuffleLP.frequency.setTargetAtTime(freq, now, 0.18);
   }
 
   /**
@@ -236,7 +323,7 @@ export class BodycamAudio {
 
     this.currentMasterVolume = targetVolume;
 
-    if (!this.ctx || !this.initialized) {
+    if (!this.ctx || !this.initialized || this.ctx.state === 'closed') {
       this.currentMicClipping = settings.micClipping;
       return;
     }
@@ -255,14 +342,15 @@ export class BodycamAudio {
       this.applyMicClippingMode(settings.micClipping, false);
     }
 
-    // Subtle lighting-preset ambient adjustment (slightly more audible buzz at night)
+    // Subtle lighting-preset ambient adjustment (slightly more audible buzz at night, softer outdoors)
     if (this.buzzGain) {
-      const buzzTarget =
+      const baseBuzz =
         settings.lightingPreset === 'night_raid'
           ? 0.011
           : settings.lightingPreset === 'harsh_sun'
             ? 0.005
             : 0.008;
+      const buzzTarget = this.isIndoor ? baseBuzz : baseBuzz * 0.25;
       this.buzzGain.gain.setTargetAtTime(buzzTarget, now, 0.25);
     }
 
@@ -328,8 +416,9 @@ export class BodycamAudio {
 
   /**
    * Layered bodycam gunshot synthesis:
-   * supersonic crack + pitch-swept chest thump + resonant mid-body blast +
-   * mechanical action clack + concrete warehouse reverb tail + ambient ducking.
+   * supersonic crack + chest-thump low-end transient + resonant mid-body blast +
+   * crisp mechanical bolt/slide snap + room slap & reverb tail +
+   * delayed brass shell-casing floor tinkle + mic AGC ducking.
    */
   public playGunshot(weaponType: WeaponType): void {
     const ctx = this.ensurePlayable();
@@ -377,22 +466,22 @@ export class BodycamAudio {
 
     crackSrc.start(now, Math.random() * 1.2, crackDur + 0.01);
 
-    // --- Layer 2: Pitch-swept chest thump / muzzle punch oscillator ---
+    // --- Layer 2: Pitch-swept chest thump / muzzle pressure-wave transient ---
     const punchOsc = ctx.createOscillator();
     punchOsc.type = isCarbine ? 'triangle' : 'sine';
-    const startFreq = (isCarbine ? 205 : 230) * jitter;
-    const endFreq = (isCarbine ? 38 : 50) * jitter;
-    const punchDur = isCarbine ? 0.115 : 0.082;
+    const startFreq = (isCarbine ? 215 : 235) * jitter;
+    const endFreq = (isCarbine ? 36 : 48) * jitter;
+    const punchDur = isCarbine ? 0.12 : 0.085;
 
     punchOsc.frequency.setValueAtTime(startFreq, now);
     punchOsc.frequency.exponentialRampToValueAtTime(
       endFreq,
-      now + punchDur * 0.75
+      now + punchDur * 0.72
     );
 
     const punchEnv = ctx.createGain();
     punchEnv.gain.setValueAtTime(0.001, now);
-    punchEnv.gain.linearRampToValueAtTime(isCarbine ? 1.45 : 1.05, now + 0.002);
+    punchEnv.gain.linearRampToValueAtTime(isCarbine ? 1.6 : 1.15, now + 0.0016);
     punchEnv.gain.exponentialRampToValueAtTime(0.001, now + punchDur);
 
     punchOsc.connect(punchEnv);
@@ -400,6 +489,20 @@ export class BodycamAudio {
 
     punchOsc.start(now);
     punchOsc.stop(now + punchDur + 0.01);
+
+    // Tight chest-cavity low-end impulse (hits chest-mounted mic diaphragm)
+    const chestOsc = ctx.createOscillator();
+    chestOsc.type = 'sine';
+    chestOsc.frequency.setValueAtTime((isCarbine ? 148 : 165) * jitter, now);
+    chestOsc.frequency.exponentialRampToValueAtTime(isCarbine ? 42 : 54, now + 0.036);
+    const chestEnv = ctx.createGain();
+    chestEnv.gain.setValueAtTime(0.001, now);
+    chestEnv.gain.linearRampToValueAtTime(isCarbine ? 1.5 : 1.0, now + 0.0015);
+    chestEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+    chestOsc.connect(chestEnv);
+    chestEnv.connect(shotOut);
+    chestOsc.start(now);
+    chestOsc.stop(now + 0.055);
 
     // --- Layer 3: Resonant mid-body blast ---
     const bodySrc = ctx.createBufferSource();
@@ -427,25 +530,58 @@ export class BodycamAudio {
 
     bodySrc.start(now, Math.random() * 1.2, bodyDur + 0.015);
 
-    // --- Layer 4: Subtle mechanical bolt / slide clack ---
-    const actionTime = now + (isCarbine ? 0.014 : 0.018);
+    // --- Layer 4: Rich mechanical bolt / slide snap + receiver buffer spring ---
+    const actionTime = now + (isCarbine ? 0.011 : 0.015);
     const actionOsc = ctx.createOscillator();
     actionOsc.type = 'triangle';
-    actionOsc.frequency.setValueAtTime((isCarbine ? 2450 : 3100) * jitter, actionTime);
-    actionOsc.frequency.exponentialRampToValueAtTime(900, actionTime + 0.022);
+    actionOsc.frequency.setValueAtTime((isCarbine ? 2650 : 3250) * jitter, actionTime);
+    actionOsc.frequency.exponentialRampToValueAtTime(920, actionTime + 0.022);
 
     const actionEnv = ctx.createGain();
     actionEnv.gain.setValueAtTime(0.001, actionTime);
-    actionEnv.gain.linearRampToValueAtTime(0.22, actionTime + 0.002);
-    actionEnv.gain.exponentialRampToValueAtTime(0.001, actionTime + 0.026);
+    actionEnv.gain.linearRampToValueAtTime(isCarbine ? 0.34 : 0.28, actionTime + 0.0015);
+    actionEnv.gain.exponentialRampToValueAtTime(0.001, actionTime + 0.028);
 
     actionOsc.connect(actionEnv);
     actionEnv.connect(shotOut);
 
     actionOsc.start(actionTime);
-    actionOsc.stop(actionTime + 0.03);
+    actionOsc.stop(actionTime + 0.032);
 
-    // --- Layer 5: Concrete room reverb send ---
+    // Secondary bolt-carrier return snap / slide slam transient
+    const returnTime = now + (isCarbine ? 0.034 : 0.028);
+    const boltNoise = ctx.createBufferSource();
+    boltNoise.buffer = this.whiteNoiseBuffer;
+    const boltBP = ctx.createBiquadFilter();
+    boltBP.type = 'bandpass';
+    boltBP.frequency.value = (isCarbine ? 3400 : 4100) * jitter;
+    boltBP.Q.value = 3.2;
+    const boltEnv = ctx.createGain();
+    boltEnv.gain.setValueAtTime(0.001, returnTime);
+    boltEnv.gain.linearRampToValueAtTime(isCarbine ? 0.36 : 0.26, returnTime + 0.0015);
+    boltEnv.gain.exponentialRampToValueAtTime(0.001, returnTime + 0.02);
+    boltNoise.connect(boltBP);
+    boltBP.connect(boltEnv);
+    boltEnv.connect(shotOut);
+    boltNoise.start(returnTime, Math.random() * 1.2, 0.026);
+
+    const springOsc = ctx.createOscillator();
+    springOsc.type = 'sine';
+    springOsc.frequency.setValueAtTime((isCarbine ? 1680 : 2180) * jitter, returnTime);
+    springOsc.frequency.exponentialRampToValueAtTime(
+      (isCarbine ? 1240 : 1620) * jitter,
+      returnTime + 0.04
+    );
+    const springEnv = ctx.createGain();
+    springEnv.gain.setValueAtTime(0.001, returnTime);
+    springEnv.gain.linearRampToValueAtTime(isCarbine ? 0.16 : 0.12, returnTime + 0.002);
+    springEnv.gain.exponentialRampToValueAtTime(0.001, returnTime + 0.042);
+    springOsc.connect(springEnv);
+    springEnv.connect(shotOut);
+    springOsc.start(returnTime);
+    springOsc.stop(returnTime + 0.048);
+
+    // --- Layer 5: Room reverb send ---
     const sendGain = ctx.createGain();
     sendGain.gain.value = isCarbine ? 1.05 : 0.82;
     bodyEnv.connect(sendGain);
@@ -492,7 +628,8 @@ export class BodycamAudio {
     slapLP.type = 'lowpass';
     slapLP.frequency.value = 3600;
     const slapGain = ctx.createGain();
-    slapGain.gain.value = isCarbine ? 0.55 : 0.42;
+    const slapScale = this.isIndoor ? 1.0 : 0.32;
+    slapGain.gain.value = (isCarbine ? 0.55 : 0.42) * slapScale;
     crackEnv.connect(slapDelay);
     bodyEnv.connect(slapDelay);
     subEnv.connect(slapDelay);
@@ -500,6 +637,9 @@ export class BodycamAudio {
     slapLP.connect(slapGain);
     slapGain.connect(this.sfxBus);
     slapGain.connect(this.reverbSendBus);
+
+    // --- Layer 9: Delayed brass shell-casing floor tinkle (~0.38-0.55s) ---
+    this.scheduleShellCasingTinkle(ctx, now + 0.38 + Math.random() * 0.17, isCarbine);
 
     // --- Mic compressor pump: whole mic level dips then swells back ---
     if (this.pumpGain) {
@@ -513,50 +653,59 @@ export class BodycamAudio {
   }
 
   /**
-   * Concrete boot heel-strike + gritty gravel/debris crunch with per-step
-   * pitch and filter randomization.
+   * Realistic boot heel-toe crunch/thud + subtle tactical plate-carrier/gear rustle
+   * & weapon sling rattle (softer/slower when crouched, heavier/sharper when sprinting).
    */
-  public playFootstep(isSprinting: boolean, isCrouching: boolean): void {
+  public playFootstep(
+    isSprinting: boolean,
+    isCrouching: boolean,
+    outdoor?: boolean
+  ): void {
     const ctx = this.ensurePlayable();
     if (!ctx || !this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
       return;
     }
 
+    const isOutdoor = outdoor !== undefined ? Boolean(outdoor) : !this.isIndoor;
     const now = ctx.currentTime;
-    const randPitch = 0.84 + Math.random() * 0.32;
-    const randFilter = 0.8 + Math.random() * 0.4;
+    const randPitch = 0.85 + Math.random() * 0.3;
+    const randFilter = 0.82 + Math.random() * 0.36;
 
-    const intensity = isSprinting ? 0.95 : isCrouching ? 0.24 : 0.56;
-    const attack = isCrouching ? 0.012 : isSprinting ? 0.0025 : 0.005;
+    const intensity = isSprinting ? 0.96 : isCrouching ? 0.24 : 0.58;
+    const attack = isCrouching ? 0.014 : isSprinting ? 0.0022 : 0.005;
+    const toeDelay = isSprinting ? 0.032 : isCrouching ? 0.072 : 0.048;
 
     const stepOut = ctx.createGain();
     stepOut.gain.value = intensity;
     stepOut.connect(this.sfxBus);
 
-    // --- Layer 1: Concrete boot heel-strike thud ---
+    // --- Layer 1: Boot heel-strike thud ---
     const heelOsc = ctx.createOscillator();
     heelOsc.type = 'sine';
-    heelOsc.frequency.setValueAtTime(118 * randPitch, now);
-    heelOsc.frequency.exponentialRampToValueAtTime(46 * randPitch, now + 0.042);
+    heelOsc.frequency.setValueAtTime((isOutdoor ? 105 : 122) * randPitch, now);
+    heelOsc.frequency.exponentialRampToValueAtTime(
+      (isOutdoor ? 40 : 48) * randPitch,
+      now + 0.044
+    );
 
     const heelEnv = ctx.createGain();
     heelEnv.gain.setValueAtTime(0.001, now);
-    heelEnv.gain.linearRampToValueAtTime(0.45, now + attack);
-    heelEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    heelEnv.gain.linearRampToValueAtTime(isOutdoor ? 0.42 : 0.48, now + attack);
+    heelEnv.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
 
     heelOsc.connect(heelEnv);
     heelEnv.connect(stepOut);
     heelOsc.start(now);
-    heelOsc.stop(now + 0.06);
+    heelOsc.stop(now + 0.064);
 
-    // Low-mid concrete slap
+    // Low-mid boot sole slap
     const slapSrc = ctx.createBufferSource();
     slapSrc.buffer = this.whiteNoiseBuffer;
 
     const slapLP = ctx.createBiquadFilter();
     slapLP.type = 'bandpass';
-    slapLP.frequency.value = 340 * randFilter;
-    slapLP.Q.value = 1.1;
+    slapLP.frequency.value = (isOutdoor ? 290 : 355) * randFilter;
+    slapLP.Q.value = isOutdoor ? 0.9 : 1.15;
 
     const slapEnv = ctx.createGain();
     slapEnv.gain.setValueAtTime(0.001, now);
@@ -568,34 +717,217 @@ export class BodycamAudio {
     slapEnv.connect(stepOut);
     slapSrc.start(now, Math.random() * 1.4, 0.06);
 
-    // --- Layer 2: Gritty gravel / concrete debris crunch ---
+    // --- Layer 2: Toe-off roll & surface gravel/debris crunch ---
+    const toeTime = now + toeDelay;
     const gritSrc = ctx.createBufferSource();
     gritSrc.buffer = this.whiteNoiseBuffer;
-    gritSrc.playbackRate.value = 0.85 + Math.random() * 0.3;
+    gritSrc.playbackRate.value = (isOutdoor ? 0.78 : 0.88) + Math.random() * 0.28;
 
     const gritBP = ctx.createBiquadFilter();
     gritBP.type = 'bandpass';
-    gritBP.frequency.value = (isSprinting ? 2350 : 1850) * randFilter;
-    gritBP.Q.value = 1.7;
+    const baseGritFreq = isOutdoor
+      ? isSprinting
+        ? 1850
+        : 1450
+      : isSprinting
+        ? 2350
+        : 1850;
+    gritBP.frequency.value = baseGritFreq * randFilter;
+    gritBP.Q.value = isOutdoor ? 1.25 : 1.7;
 
     const gritEnv = ctx.createGain();
-    const gritDur = isSprinting ? 0.085 : 0.068;
+    const gritDur = isSprinting ? 0.088 : isCrouching ? 0.082 : 0.072;
     gritEnv.gain.setValueAtTime(0.001, now);
-    gritEnv.gain.linearRampToValueAtTime(0.28, now + attack + 0.004);
-    gritEnv.gain.exponentialRampToValueAtTime(0.06, now + 0.024);
-    gritEnv.gain.linearRampToValueAtTime(0.18, now + 0.036);
-    gritEnv.gain.exponentialRampToValueAtTime(0.001, now + gritDur);
+    gritEnv.gain.linearRampToValueAtTime(
+      isOutdoor ? 0.34 : 0.26,
+      now + attack + 0.005
+    );
+    gritEnv.gain.exponentialRampToValueAtTime(0.06, now + toeDelay * 0.65);
+    gritEnv.gain.linearRampToValueAtTime(
+      isOutdoor ? 0.26 : 0.19,
+      toeTime + 0.008
+    );
+    gritEnv.gain.exponentialRampToValueAtTime(0.001, toeTime + gritDur);
 
     gritSrc.connect(gritBP);
     gritBP.connect(gritEnv);
     gritEnv.connect(stepOut);
-    gritSrc.start(now, Math.random() * 1.4, gritDur + 0.01);
+    gritSrc.start(now, Math.random() * 1.4, toeDelay + gritDur + 0.02);
 
-    // Subtle concrete warehouse reverb send
+    // Extra coarse gravel pebble ticks when outdoors
+    if (isOutdoor && !isCrouching) {
+      const pebbleCount = isSprinting ? 2 : 1;
+      for (let i = 0; i < pebbleCount; i++) {
+        const pt = now + 0.015 + i * 0.028 + Math.random() * 0.018;
+        this.noiseBurst(
+          ctx,
+          stepOut,
+          pt,
+          0.016,
+          'bandpass',
+          2600 + Math.random() * 1800,
+          2.6,
+          isSprinting ? 0.22 : 0.12
+        );
+      }
+    }
+
+    // --- Layer 3: Tactical plate-carrier / nylon gear rustle ---
+    const gearTime = now + (isSprinting ? 0.008 : 0.018);
+    const gearDur = isCrouching ? 0.12 : isSprinting ? 0.075 : 0.095;
+    const gearSrc = ctx.createBufferSource();
+    gearSrc.buffer = this.whiteNoiseBuffer;
+
+    const gearBP = ctx.createBiquadFilter();
+    gearBP.type = 'bandpass';
+    gearBP.frequency.setValueAtTime(
+      (isSprinting ? 1450 : 1050) * randFilter,
+      gearTime
+    );
+    gearBP.frequency.linearRampToValueAtTime(
+      (isSprinting ? 2150 : 1480) * randFilter,
+      gearTime + gearDur
+    );
+    gearBP.Q.value = 1.85;
+
+    const gearEnv = ctx.createGain();
+    const gearPeak = isSprinting ? 0.15 : isCrouching ? 0.07 : 0.1;
+    gearEnv.gain.setValueAtTime(0.0005, gearTime);
+    gearEnv.gain.linearRampToValueAtTime(gearPeak, gearTime + gearDur * 0.35);
+    gearEnv.gain.exponentialRampToValueAtTime(0.0005, gearTime + gearDur);
+
+    gearSrc.connect(gearBP);
+    gearBP.connect(gearEnv);
+    gearEnv.connect(stepOut);
+    gearSrc.start(gearTime, Math.random() * 1.4, gearDur + 0.015);
+
+    // --- Layer 4: Subtle weapon sling / buckle metallic rattle ---
+    if (!isCrouching && (isSprinting || Math.random() < 0.45)) {
+      const slingTime = now + 0.016 + Math.random() * 0.026;
+      const slingFreq = 3300 + Math.random() * 1900;
+      const slingGain = isSprinting ? 0.055 : 0.028;
+      this.toneBurst(
+        ctx,
+        stepOut,
+        slingTime,
+        0.022,
+        'triangle',
+        slingFreq,
+        slingFreq * 0.84,
+        slingGain
+      );
+      if (isSprinting) {
+        this.toneBurst(
+          ctx,
+          stepOut,
+          slingTime + 0.024,
+          0.018,
+          'sine',
+          slingFreq * 1.24,
+          slingFreq * 1.06,
+          slingGain * 0.65
+        );
+      }
+    }
+
+    // Subtle room / outdoor reverb send
     const sendGain = ctx.createGain();
-    sendGain.gain.value = isSprinting ? 0.2 : isCrouching ? 0.04 : 0.11;
+    const baseReverb = isSprinting ? 0.2 : isCrouching ? 0.04 : 0.11;
+    sendGain.gain.value = isOutdoor ? baseReverb * 0.45 : baseReverb;
     stepOut.connect(sendGain);
     sendGain.connect(this.reverbSendBus);
+  }
+
+  /**
+   * Crisp mechanical optic/detent click when toggling Focus ADS or cycling optics.
+   */
+  public playOpticClick(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // Tactile anodized-aluminum turret detent transient
+    this.noiseBurst(ctx, this.sfxBus, now, 0.009, 'highpass', 3600 * jitter, 1.2, 0.34);
+
+    // Primary high-Q mechanical detent ping
+    this.playMetallicClick(ctx, now, 4150 * jitter, 0.34, 0.011);
+    // Secondary crisp latch settle
+    this.playMetallicClick(ctx, now + 0.009, 5550 * jitter, 0.24, 0.009);
+    // Subtle housing body tick
+    this.toneBurst(ctx, this.sfxBus, now, 0.012, 'triangle', 1480 * jitter, 780, 0.16);
+  }
+
+  /**
+   * Subtle low-level human breathing foley when sprinting/fatigued or low HP.
+   * Internally rate-limited so calling every frame or on events never spams.
+   */
+  public playBreath(fatigue: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const f = Math.min(1, Math.max(0, Number.isFinite(fatigue) ? fatigue : 0));
+    if (f <= 0.05) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    // Rate-limit: ~1.65s at light fatigue down to ~0.82s at max fatigue
+    const minInterval = 1.65 - f * 0.83;
+    if (now - this.lastBreathTime < minInterval) {
+      return;
+    }
+    this.lastBreathTime = now;
+
+    const jitter = 0.94 + Math.random() * 0.12;
+    const inhaleDur = (0.28 - f * 0.07) * jitter;
+    const pauseDur = 0.065 - f * 0.025;
+    const exhaleDur = (0.38 - f * 0.08) * jitter;
+    const peak = 0.025 + f * 0.055;
+
+    // Phase 1: Soft nasal/mouth inhale
+    const inSrc = ctx.createBufferSource();
+    inSrc.buffer = this.whiteNoiseBuffer;
+    const inBP = ctx.createBiquadFilter();
+    inBP.type = 'bandpass';
+    inBP.frequency.setValueAtTime(1120 * jitter, now);
+    inBP.frequency.linearRampToValueAtTime(1380 * jitter, now + inhaleDur);
+    inBP.Q.value = 2.6;
+
+    const inEnv = ctx.createGain();
+    inEnv.gain.setValueAtTime(0.0001, now);
+    inEnv.gain.linearRampToValueAtTime(peak * 0.72, now + inhaleDur * 0.45);
+    inEnv.gain.exponentialRampToValueAtTime(0.0001, now + inhaleDur);
+
+    inSrc.connect(inBP);
+    inBP.connect(inEnv);
+    inEnv.connect(this.sfxBus);
+    inSrc.start(now, Math.random() * 1.2, inhaleDur + 0.02);
+
+    // Phase 2: Warmer, slightly heavier exhale
+    const exStart = now + inhaleDur + pauseDur;
+    const exSrc = ctx.createBufferSource();
+    exSrc.buffer = this.whiteNoiseBuffer;
+    const exBP = ctx.createBiquadFilter();
+    exBP.type = 'bandpass';
+    exBP.frequency.setValueAtTime(840 * jitter, exStart);
+    exBP.frequency.exponentialRampToValueAtTime(580 * jitter, exStart + exhaleDur);
+    exBP.Q.value = 2.1;
+
+    const exEnv = ctx.createGain();
+    exEnv.gain.setValueAtTime(0.0001, exStart);
+    exEnv.gain.linearRampToValueAtTime(peak, exStart + exhaleDur * 0.25);
+    exEnv.gain.exponentialRampToValueAtTime(0.0001, exStart + exhaleDur);
+
+    exSrc.connect(exBP);
+    exBP.connect(exEnv);
+    exEnv.connect(this.sfxBus);
+    exSrc.start(exStart, Math.random() * 1.2, exhaleDur + 0.02);
   }
 
   /**
@@ -1086,8 +1418,10 @@ export class BodycamAudio {
     const disconnectable: Array<AudioNode | null> = [
       this.sfxBus,
       this.reverbSendBus,
-      this.convolver,
-      this.reverbReturnGain,
+      this.indoorConvolver,
+      this.outdoorConvolver,
+      this.indoorReturnGain,
+      this.outdoorReturnGain,
       this.ambientBus,
       this.ambientDuckGain,
       this.micInputBus,
@@ -1100,6 +1434,8 @@ export class BodycamAudio {
       this.clipper,
       this.compressor,
       this.makeupGain,
+      this.lowHpMuffleLP,
+      this.concussionLP,
       this.masterGain,
       this.analyser,
       this.roomToneGain,
@@ -1133,8 +1469,10 @@ export class BodycamAudio {
     this.breathSource = null;
     this.sfxBus = null;
     this.reverbSendBus = null;
-    this.convolver = null;
-    this.reverbReturnGain = null;
+    this.indoorConvolver = null;
+    this.outdoorConvolver = null;
+    this.indoorReturnGain = null;
+    this.outdoorReturnGain = null;
     this.ambientBus = null;
     this.ambientDuckGain = null;
     this.micInputBus = null;
@@ -1147,8 +1485,16 @@ export class BodycamAudio {
     this.clipper = null;
     this.compressor = null;
     this.makeupGain = null;
+    this.lowHpMuffleLP = null;
+    this.concussionLP = null;
     this.masterGain = null;
     this.analyser = null;
+    this.roomToneGain = null;
+    this.buzzGain = null;
+    this.rustleFilter = null;
+    this.rustleGain = null;
+    this.breathFilter = null;
+    this.breathGain = null;
     this.meterBuffer = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
@@ -1601,17 +1947,694 @@ export class BodycamAudio {
   }
 
   // ---------------------------------------------------------------------------
+  // Ordnance audio suite (Frag, Flashbang, C4)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Metallic cotter-pin pull scrape + pull-ring snap + striker spoon spring ping.
+   */
+  public playPinPull(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    // 1. Metallic pin friction scrape through fuse bore
+    const scrapeSrc = ctx.createBufferSource();
+    scrapeSrc.buffer = this.whiteNoiseBuffer;
+    const scrapeBP = ctx.createBiquadFilter();
+    scrapeBP.type = 'bandpass';
+    scrapeBP.frequency.setValueAtTime(2150 * jitter, now);
+    scrapeBP.frequency.linearRampToValueAtTime(3850 * jitter, now + 0.062);
+    scrapeBP.Q.value = 3.6;
+    const scrapeEnv = ctx.createGain();
+    scrapeEnv.gain.setValueAtTime(0.0005, now);
+    scrapeEnv.gain.linearRampToValueAtTime(0.32, now + 0.015);
+    scrapeEnv.gain.exponentialRampToValueAtTime(0.0005, now + 0.068);
+    scrapeSrc.connect(scrapeBP);
+    scrapeBP.connect(scrapeEnv);
+    scrapeEnv.connect(this.sfxBus);
+    scrapeSrc.start(now, Math.random() * 1.2, 0.08);
+
+    // 2. Crisp pull-ring snap clear of the pin
+    const snapTime = now + 0.056;
+    this.playMetallicClick(ctx, snapTime, 3450 * jitter, 0.42, 0.016);
+    this.playMetallicClick(ctx, snapTime + 0.008, 5150 * jitter, 0.28, 0.012);
+
+    // 3. Striker spoon lever spring ping
+    const pingTime = now + 0.095;
+    const pingPartials: ReadonlyArray<{ freq: number; gain: number; dur: number }> = [
+      { freq: 4320 * jitter, gain: 0.22, dur: 0.11 },
+      { freq: 6180 * jitter, gain: 0.14, dur: 0.075 },
+    ];
+    for (const p of pingPartials) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(p.freq, pingTime);
+      osc.frequency.exponentialRampToValueAtTime(p.freq * 0.96, pingTime + p.dur);
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, pingTime);
+      env.gain.linearRampToValueAtTime(p.gain, pingTime + 0.0015);
+      env.gain.exponentialRampToValueAtTime(0.0001, pingTime + p.dur);
+      osc.connect(env);
+      env.connect(this.sfxBus);
+      osc.start(pingTime);
+      osc.stop(pingTime + p.dur + 0.01);
+    }
+  }
+
+  /**
+   * Short hollow metallic grenade canister clink scaled by impact intensity (0..1).
+   */
+  public playGrenadeBounce(intensity: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const level = Math.min(
+      1.0,
+      Math.max(0.05, Number.isFinite(intensity) ? intensity : 0.5)
+    );
+    const now = ctx.currentTime;
+    const jitter = 0.92 + Math.random() * 0.16;
+
+    const out = ctx.createGain();
+    out.gain.value = 0.22 + level * 0.68;
+    out.connect(this.sfxBus);
+
+    // Concrete/floor impact transient
+    this.toneBurst(ctx, out, now, 0.028, 'triangle', 220 * jitter, 75, 0.42);
+    this.noiseBurst(ctx, out, now, 0.018, 'bandpass', 2400 * jitter, 1.8, 0.35);
+
+    // Hollow cast-iron / aluminum canister partials
+    const partials: ReadonlyArray<{ freq: number; gain: number; dur: number }> = [
+      { freq: 1180, gain: 0.34, dur: 0.13 },
+      { freq: 1960, gain: 0.28, dur: 0.105 },
+      { freq: 3140, gain: 0.2, dur: 0.082 },
+      { freq: 4480, gain: 0.12, dur: 0.058 },
+    ];
+
+    for (const p of partials) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      const f = p.freq * jitter * (0.98 + Math.random() * 0.04);
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.94, now + p.dur);
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(p.gain, now + 0.0012);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + p.dur);
+
+      osc.connect(env);
+      env.connect(out);
+      osc.start(now);
+      osc.stop(now + p.dur + 0.01);
+    }
+
+    // Subtle room reflection
+    const send = ctx.createGain();
+    send.gain.value = 0.24 * level;
+    out.connect(send);
+    send.connect(this.reverbSendBus);
+  }
+
+  /**
+   * Massive multi-layered M67 fragmentation grenade detonation:
+   * pressure-wave sub-bass drop, sharp high-SPL crack transient, filtered blast roar,
+   * falling concrete/gravel debris rattle, and momentary bodycam mic AGC ducking.
+   */
+  public playFragExplosion(distMeters: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const d = Math.max(0.5, Number.isFinite(distMeters) ? distMeters : 8);
+    const delay = Math.min(0.32, d / 343);
+    const t = ctx.currentTime + delay;
+    const proximity = Math.min(1.0, Math.max(0.1, 1 / (1 + d * 0.055)));
+    const jitter = 0.93 + Math.random() * 0.14;
+
+    // Distance air-absorption lowpass
+    const distLP = ctx.createBiquadFilter();
+    distLP.type = 'lowpass';
+    distLP.frequency.value = Math.max(900, 12000 / (1 + d * 0.07));
+    distLP.Q.value = 0.55;
+
+    const blastOut = ctx.createGain();
+    blastOut.gain.value = 0.45 + proximity * 1.45;
+    distLP.connect(blastOut);
+    blastOut.connect(this.sfxBus);
+
+    // Heavy room/outdoor reverb send
+    const reverbSend = ctx.createGain();
+    reverbSend.gain.value = 0.85 + proximity * 0.65;
+    blastOut.connect(reverbSend);
+    reverbSend.connect(this.reverbSendBus);
+
+    // 1. Pressure-wave sub-bass drop
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(118 * jitter, t);
+    subOsc.frequency.exponentialRampToValueAtTime(22, t + 0.62);
+    const subEnv = ctx.createGain();
+    subEnv.gain.setValueAtTime(0.001, t);
+    subEnv.gain.linearRampToValueAtTime(2.4, t + 0.004);
+    subEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.72);
+    subOsc.connect(subEnv);
+    subEnv.connect(distLP);
+    subOsc.start(t);
+    subOsc.stop(t + 0.75);
+
+    // Punchy chest shockwave transient
+    this.toneBurst(ctx, distLP, t, 0.22, 'triangle', 185 * jitter, 34, 1.65);
+
+    // 2. Sharp high-SPL detonation crack transient
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = this.whiteNoiseBuffer;
+    const crackHP = ctx.createBiquadFilter();
+    crackHP.type = 'highpass';
+    crackHP.frequency.value = 1400 * jitter;
+    const crackEnv = ctx.createGain();
+    crackEnv.gain.setValueAtTime(0.001, t);
+    crackEnv.gain.linearRampToValueAtTime(2.3, t + 0.0015);
+    crackEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.085);
+    crackSrc.connect(crackHP);
+    crackHP.connect(crackEnv);
+    crackEnv.connect(distLP);
+    crackSrc.start(t, Math.random() * 1.0, 0.1);
+
+    // 3. Filtered blast roar sweeping downward
+    const roarSrc = ctx.createBufferSource();
+    roarSrc.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+    const roarLP = ctx.createBiquadFilter();
+    roarLP.type = 'lowpass';
+    roarLP.frequency.setValueAtTime(2200 * jitter, t);
+    roarLP.frequency.exponentialRampToValueAtTime(185, t + 1.15);
+    roarLP.Q.value = 0.85;
+    const roarEnv = ctx.createGain();
+    roarEnv.gain.setValueAtTime(0.001, t);
+    roarEnv.gain.linearRampToValueAtTime(2.1, t + 0.012);
+    roarEnv.gain.exponentialRampToValueAtTime(0.001, t + 1.25);
+    roarSrc.connect(roarLP);
+    roarLP.connect(roarEnv);
+    roarEnv.connect(distLP);
+    roarSrc.start(t, Math.random() * 1.2, 1.32);
+
+    // 4. Falling concrete / gravel / shrapnel debris rattle
+    const debrisCount = Math.round(9 + proximity * 7);
+    for (let i = 0; i < debrisCount; i++) {
+      const dtOffset = 0.22 + Math.pow(Math.random(), 1.35) * 1.35;
+      const dTime = t + dtOffset;
+      const dGain = (0.08 + Math.random() * 0.22) * proximity;
+      const dFreq = 1600 + Math.random() * 3400;
+      this.noiseBurst(
+        ctx,
+        blastOut,
+        dTime,
+        0.018 + Math.random() * 0.025,
+        'bandpass',
+        dFreq,
+        2.4,
+        dGain
+      );
+      if (i % 4 === 0) {
+        // Occasional small metallic shrapnel/gravel tick
+        this.toneBurst(
+          ctx,
+          blastOut,
+          dTime,
+          0.025,
+          'triangle',
+          2800 + Math.random() * 2200,
+          1200,
+          dGain * 0.45
+        );
+      }
+    }
+
+    // 5. Momentary bodycam mic AGC ducking
+    this.duckAmbience(ctx, t, 0.75 + proximity * 0.65);
+    this.triggerMicPump(ctx, t, Math.max(0.18, 0.55 - proximity * 0.35), 0.7 + proximity * 0.6);
+  }
+
+  /**
+   * M84 Flashbang detonation:
+   * sharp high-SPL magnesium crack + realistic high-pitched tinnitus ear-ringing
+   * (~4.8kHz-5.6kHz subtle sine) + temporary master low-pass muffling proportional
+   * to flashIntensity (0..1), recovering smoothly over 3-5 seconds.
+   */
+  public playFlashbang(distMeters: number, flashIntensity: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const d = Math.max(0.5, Number.isFinite(distMeters) ? distMeters : 6);
+    const flash = Math.min(
+      1.0,
+      Math.max(0, Number.isFinite(flashIntensity) ? flashIntensity : 0)
+    );
+    const delay = Math.min(0.25, d / 343);
+    const t = ctx.currentTime + delay;
+    const proximity = Math.min(1.0, Math.max(0.12, 1 / (1 + d * 0.065)));
+    const jitter = 0.96 + Math.random() * 0.08;
+
+    const bangOut = ctx.createGain();
+    bangOut.gain.value = 0.55 + proximity * 1.25;
+    bangOut.connect(this.sfxBus);
+
+    // 1. Blindingly sharp high-SPL magnesium crack
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = this.whiteNoiseBuffer;
+    const crackHP = ctx.createBiquadFilter();
+    crackHP.type = 'highpass';
+    crackHP.frequency.value = 1900 * jitter;
+    const crackPeak = ctx.createBiquadFilter();
+    crackPeak.type = 'peaking';
+    crackPeak.frequency.value = 4200 * jitter;
+    crackPeak.Q.value = 1.4;
+    crackPeak.gain.value = 10;
+    const crackEnv = ctx.createGain();
+    crackEnv.gain.setValueAtTime(0.001, t);
+    crackEnv.gain.linearRampToValueAtTime(2.6, t + 0.001);
+    crackEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    crackSrc.connect(crackHP);
+    crackHP.connect(crackPeak);
+    crackPeak.connect(crackEnv);
+    crackEnv.connect(bangOut);
+    crackSrc.start(t, Math.random() * 1.1, 0.16);
+
+    // Tight overpressure canister pop
+    this.toneBurst(ctx, bangOut, t, 0.14, 'triangle', 210 * jitter, 42, 1.55);
+    this.noiseBurst(ctx, bangOut, t, 0.24, 'bandpass', 1100 * jitter, 0.9, 1.3);
+
+    // Harsh room reverb splash
+    const send = ctx.createGain();
+    send.gain.value = 0.95;
+    bangOut.connect(send);
+    send.connect(this.reverbSendBus);
+
+    // Mic AGC ducking
+    this.duckAmbience(ctx, t, 0.8 + flash * 1.2);
+    this.triggerMicPump(ctx, t, Math.max(0.16, 0.52 - proximity * 0.32), 0.75 + flash * 0.65);
+
+    // 2. High-pitched tinnitus ear-ringing (~4.8kHz-5.6kHz) routed post-muffle
+    // so it stays piercing while the world around the player is muffled.
+    if (flash > 0.05 && this.masterGain) {
+      const recoverySec = 3.0 + flash * 2.0; // 3-5 seconds smooth recovery
+      const baseRingFreq = 4850 + Math.random() * 680; // ~4.85kHz-5.53kHz
+      const peakGain = 0.012 + flash * 0.044;
+
+      const ringGain = ctx.createGain();
+      ringGain.gain.setValueAtTime(0.0001, t);
+      ringGain.gain.linearRampToValueAtTime(peakGain, t + 0.09);
+      ringGain.gain.setValueAtTime(peakGain, t + 0.45 + flash * 0.65);
+      ringGain.gain.exponentialRampToValueAtTime(0.0001, t + recoverySec);
+
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(baseRingFreq, t);
+      osc1.frequency.linearRampToValueAtTime(baseRingFreq * 0.992, t + recoverySec);
+
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(baseRingFreq + 112, t);
+      const osc2Gain = ctx.createGain();
+      osc2Gain.gain.value = 0.32;
+
+      osc1.connect(ringGain);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(ringGain);
+      ringGain.connect(this.masterGain);
+
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + recoverySec + 0.05);
+      osc2.stop(t + recoverySec + 0.05);
+
+      // 3. Temporary master low-pass muffling proportional to flashIntensity
+      if (this.concussionLP) {
+        const fp = this.concussionLP.frequency;
+        const muffleFloor = Math.max(360, 16000 * Math.pow(360 / 16000, flash));
+        const holdEnd = t + 0.4 + flash * 0.6;
+        fp.cancelScheduledValues(t);
+        fp.setValueAtTime(Math.max(360, Math.min(16000, fp.value)), t);
+        fp.exponentialRampToValueAtTime(muffleFloor, t + 0.035);
+        fp.setValueAtTime(muffleFloor, holdEnd);
+        fp.exponentialRampToValueAtTime(16000, t + recoverySec);
+      }
+    }
+  }
+
+  /**
+   * Breaching C4 charge plant: heavy putty/velcro slap + crisp electronic arming double-beep.
+   */
+  public playC4Plant(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+
+    // 1. Heavy malleable C4 putty block slap onto surface
+    this.toneBurst(ctx, this.sfxBus, now, 0.075, 'sine', 165, 52, 0.72);
+    this.noiseBurst(ctx, this.sfxBus, now, 0.055, 'bandpass', 620, 1.0, 0.48);
+
+    // 2. Tactical velcro / adhesive strap press-down
+    const velcroTime = now + 0.045;
+    const velcroSrc = ctx.createBufferSource();
+    velcroSrc.buffer = this.whiteNoiseBuffer;
+    const velcroBP = ctx.createBiquadFilter();
+    velcroBP.type = 'bandpass';
+    velcroBP.frequency.setValueAtTime(1550, velcroTime);
+    velcroBP.frequency.linearRampToValueAtTime(2950, velcroTime + 0.075);
+    velcroBP.Q.value = 1.9;
+    const velcroEnv = ctx.createGain();
+    velcroEnv.gain.setValueAtTime(0.0005, velcroTime);
+    velcroEnv.gain.linearRampToValueAtTime(0.28, velcroTime + 0.015);
+    velcroEnv.gain.exponentialRampToValueAtTime(0.0005, velcroTime + 0.085);
+    velcroSrc.connect(velcroBP);
+    velcroBP.connect(velcroEnv);
+    velcroEnv.connect(this.sfxBus);
+    velcroSrc.start(velcroTime, Math.random() * 1.2, 0.1);
+
+    // 3. Tactile detonator switch click + crisp electronic arming double-beep
+    this.playMetallicClick(ctx, now + 0.145, 3600, 0.24, 0.012);
+
+    const beeps: ReadonlyArray<{ offset: number; freq: number }> = [
+      { offset: 0.175, freq: 2880 },
+      { offset: 0.295, freq: 3420 },
+    ];
+    for (const b of beeps) {
+      const bt = now + b.offset;
+      const osc = ctx.createOscillator();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(b.freq, bt);
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = b.freq;
+      bp.Q.value = 3.2;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.0001, bt);
+      env.gain.linearRampToValueAtTime(0.22, bt + 0.003);
+      env.gain.setValueAtTime(0.22, bt + 0.052);
+      env.gain.exponentialRampToValueAtTime(0.0001, bt + 0.068);
+
+      osc.connect(bp);
+      bp.connect(env);
+      env.connect(this.sfxBus);
+      osc.start(bt);
+      osc.stop(bt + 0.075);
+    }
+  }
+
+  /**
+   * M57 C4 firing device (clacker) crisp mechanical squeeze-and-release double-click.
+   */
+  public playC4Clacker(): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+    const jitter = 0.97 + Math.random() * 0.06;
+
+    // Click 1: firm handle squeeze detent
+    this.playMetallicClick(ctx, now, 2950 * jitter, 0.45, 0.015);
+    this.toneBurst(ctx, this.sfxBus, now, 0.016, 'triangle', 1420 * jitter, 640, 0.28);
+    this.noiseBurst(ctx, this.sfxBus, now, 0.012, 'highpass', 3200, 1.1, 0.38);
+
+    // Click 2: sharper spring-loaded firing impulse snap
+    const snapTime = now + 0.068;
+    this.playMetallicClick(ctx, snapTime, 3920 * jitter, 0.54, 0.018);
+    this.playMetallicClick(ctx, snapTime + 0.006, 5350 * jitter, 0.32, 0.014);
+    this.noiseBurst(ctx, this.sfxBus, snapTime, 0.014, 'highpass', 3800, 1.3, 0.46);
+  }
+
+  /**
+   * Heavy C4 breaching charge detonation:
+   * deep breaching concussion overpressure + extended structural rumble +
+   * heavy concrete/rebar debris shower + aggressive bodycam mic AGC ducking.
+   */
+  public playC4Explosion(distMeters: number): void {
+    const ctx = this.ensurePlayable();
+    if (!ctx || !this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const d = Math.max(0.5, Number.isFinite(distMeters) ? distMeters : 10);
+    const delay = Math.min(0.35, d / 343);
+    const t = ctx.currentTime + delay;
+    const proximity = Math.min(1.0, Math.max(0.12, 1 / (1 + d * 0.045)));
+    const jitter = 0.94 + Math.random() * 0.12;
+
+    const distLP = ctx.createBiquadFilter();
+    distLP.type = 'lowpass';
+    distLP.frequency.value = Math.max(750, 11500 / (1 + d * 0.06));
+    distLP.Q.value = 0.6;
+
+    const c4Out = ctx.createGain();
+    c4Out.gain.value = 0.6 + proximity * 1.65;
+    distLP.connect(c4Out);
+    c4Out.connect(this.sfxBus);
+
+    // Massive reverb send
+    const reverbSend = ctx.createGain();
+    reverbSend.gain.value = 1.05 + proximity * 0.75;
+    c4Out.connect(reverbSend);
+    reverbSend.connect(this.reverbSendBus);
+
+    // 1. Deep heavy breaching concussion sub-drop
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(92 * jitter, t);
+    subOsc.frequency.exponentialRampToValueAtTime(18, t + 0.88);
+    const subEnv = ctx.createGain();
+    subEnv.gain.setValueAtTime(0.001, t);
+    subEnv.gain.linearRampToValueAtTime(2.8, t + 0.005);
+    subEnv.gain.exponentialRampToValueAtTime(0.001, t + 1.05);
+    subOsc.connect(subEnv);
+    subEnv.connect(distLP);
+    subOsc.start(t);
+    subOsc.stop(t + 1.1);
+
+    // Secondary chest/structural thump wave
+    this.toneBurst(ctx, distLP, t, 0.35, 'triangle', 145 * jitter, 26, 2.0);
+
+    // 2. Brutal high-SPL breaching crack
+    const crackSrc = ctx.createBufferSource();
+    crackSrc.buffer = this.whiteNoiseBuffer;
+    const crackHP = ctx.createBiquadFilter();
+    crackHP.type = 'highpass';
+    crackHP.frequency.value = 1100 * jitter;
+    const crackEnv = ctx.createGain();
+    crackEnv.gain.setValueAtTime(0.001, t);
+    crackEnv.gain.linearRampToValueAtTime(2.5, t + 0.002);
+    crackEnv.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+    crackSrc.connect(crackHP);
+    crackHP.connect(crackEnv);
+    crackEnv.connect(distLP);
+    crackSrc.start(t, Math.random() * 1.0, 0.14);
+
+    // 3. Concrete wall-blowout mid-low roar
+    const roarSrc = ctx.createBufferSource();
+    roarSrc.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+    const roarLP = ctx.createBiquadFilter();
+    roarLP.type = 'lowpass';
+    roarLP.frequency.setValueAtTime(1650 * jitter, t);
+    roarLP.frequency.exponentialRampToValueAtTime(140, t + 1.55);
+    roarLP.Q.value = 0.9;
+    const roarEnv = ctx.createGain();
+    roarEnv.gain.setValueAtTime(0.001, t);
+    roarEnv.gain.linearRampToValueAtTime(2.3, t + 0.015);
+    roarEnv.gain.exponentialRampToValueAtTime(0.001, t + 1.65);
+    roarSrc.connect(roarLP);
+    roarLP.connect(roarEnv);
+    roarEnv.connect(distLP);
+    roarSrc.start(t, Math.random() * 1.0, 1.75);
+
+    // 4. Extended structural concrete rumble
+    const rumbleSrc = ctx.createBufferSource();
+    rumbleSrc.buffer = this.pinkNoiseBuffer ?? this.whiteNoiseBuffer;
+    const rumbleLP = ctx.createBiquadFilter();
+    rumbleLP.type = 'lowpass';
+    rumbleLP.frequency.value = 190;
+    rumbleLP.Q.value = 0.8;
+    const rumbleEnv = ctx.createGain();
+    rumbleEnv.gain.setValueAtTime(0.001, t + 0.04);
+    rumbleEnv.gain.linearRampToValueAtTime(1.5, t + 0.18);
+    rumbleEnv.gain.exponentialRampToValueAtTime(0.001, t + 2.2);
+    rumbleSrc.connect(rumbleLP);
+    rumbleLP.connect(rumbleEnv);
+    rumbleEnv.connect(distLP);
+    rumbleSrc.start(t + 0.04, Math.random() * 1.0, 2.25);
+
+    // 5. Heavy debris & plaster/rebar shower
+    const debrisCount = Math.round(14 + proximity * 10);
+    for (let i = 0; i < debrisCount; i++) {
+      const dtOffset = 0.28 + Math.pow(Math.random(), 1.25) * 1.95;
+      const dTime = t + dtOffset;
+      const dGain = (0.1 + Math.random() * 0.28) * proximity;
+      const dFreq = 900 + Math.random() * 3200;
+      this.noiseBurst(
+        ctx,
+        c4Out,
+        dTime,
+        0.024 + Math.random() * 0.04,
+        'bandpass',
+        dFreq,
+        1.9,
+        dGain
+      );
+      if (i % 5 === 0) {
+        // Heavier concrete chunk thud
+        this.toneBurst(
+          ctx,
+          c4Out,
+          dTime,
+          0.065,
+          'sine',
+          130 + Math.random() * 60,
+          42,
+          dGain * 0.9
+        );
+      } else if (i % 7 === 0) {
+        // Metallic rebar / ducting ping
+        this.toneBurst(
+          ctx,
+          c4Out,
+          dTime,
+          0.055,
+          'triangle',
+          2100 + Math.random() * 1800,
+          1450,
+          dGain * 0.45
+        );
+      }
+    }
+
+    // 6. Aggressive bodycam mic AGC ducking
+    this.duckAmbience(ctx, t, 1.0 + proximity * 0.85);
+    this.triggerMicPump(ctx, t, Math.max(0.14, 0.48 - proximity * 0.34), 0.95 + proximity * 0.75);
+  }
+
+  // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
 
   private ensurePlayable(): AudioContext | null {
-    if (this.disposed || !this.ctx || !this.initialized) {
+    if (
+      this.disposed ||
+      !this.ctx ||
+      !this.initialized ||
+      this.ctx.state === 'closed'
+    ) {
       return null;
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
+      return null;
     }
     return this.ctx;
+  }
+
+  private computeLowHpMuffleFreq(amount: number): number {
+    const a = Math.min(1, Math.max(0, Number.isFinite(amount) ? amount : 0));
+    // Smooth perceptual exponential sweep from 16kHz (clear) down to 520Hz (heavily muffled)
+    return 16000 * Math.pow(520 / 16000, a);
+  }
+
+  private triggerMicPump(
+    ctx: AudioContext,
+    startTime: number,
+    dipLevel: number,
+    recoverySec: number
+  ): void {
+    if (!this.pumpGain) {
+      return;
+    }
+    const safeDip = Math.max(0.12, Math.min(0.95, dipLevel));
+    const pg = this.pumpGain.gain;
+    pg.cancelScheduledValues(startTime);
+    pg.setValueAtTime(Math.max(0.15, pg.value), startTime);
+    pg.linearRampToValueAtTime(safeDip, startTime + 0.01);
+    pg.setValueAtTime(safeDip, startTime + 0.07);
+    pg.exponentialRampToValueAtTime(1.0, startTime + 0.07 + Math.max(0.15, recoverySec));
+    void ctx;
+  }
+
+  /**
+   * Schedules a randomized sequence of high-Q metallic brass shell-casing floor bounces
+   * ~0.38-0.55s after a shot, panned slightly right (ejection port side).
+   */
+  private scheduleShellCasingTinkle(
+    ctx: AudioContext,
+    startTime: number,
+    isCarbine: boolean
+  ): void {
+    if (!this.sfxBus || !this.reverbSendBus || !this.whiteNoiseBuffer) {
+      return;
+    }
+
+    const levelScale = this.isIndoor ? 1.0 : 0.48;
+    const out = this.makeOutput(
+      ctx,
+      startTime,
+      0.22 + Math.random() * 0.42,
+      (isCarbine ? 0.34 : 0.28) * levelScale,
+      this.isIndoor ? 0.26 : 0.08
+    );
+    if (!out) {
+      return;
+    }
+
+    const baseFreq = (isCarbine ? 4950 : 5750) + Math.random() * 1450;
+    const bounces = 3 + Math.floor(Math.random() * 3); // 3-5 pings
+    let t = startTime;
+    let gap = 0.082 + Math.random() * 0.036;
+    let amp = 1.0;
+
+    for (let i = 0; i < bounces; i++) {
+      const f = baseFreq * (1 + (Math.random() - 0.5) * 0.06 + i * 0.018);
+      const dur = 0.032 + (bounces - i) * 0.004;
+
+      // High-Q resonant metallic brass overtones
+      this.toneBurst(ctx, out, t, dur, 'sine', f, f * 0.97, 0.42 * amp);
+      this.toneBurst(
+        ctx,
+        out,
+        t,
+        dur * 0.72,
+        'triangle',
+        f * 1.48,
+        f * 1.38,
+        0.24 * amp
+      );
+      this.noiseBurst(
+        ctx,
+        out,
+        t,
+        0.008,
+        'bandpass',
+        Math.min(10000, f * 1.15),
+        8.5,
+        0.3 * amp
+      );
+
+      t += gap;
+      gap *= 0.58 + Math.random() * 0.1;
+      amp *= 0.56;
+    }
   }
 
   private applyMicClippingMode(enabled: boolean, immediate: boolean): void {
@@ -1913,6 +2936,60 @@ export class BodycamAudio {
           data[idx] += tap.amp;
           data[idx + 1] += tap.amp * 0.45;
           data[idx + 2] -= tap.amp * 0.18;
+        }
+      }
+    }
+
+    return buffer;
+  }
+
+  /**
+   * Generates a 0.62-second stereo outdoor open-air impulse response with sparse
+   * distant building/ground slap-back taps and a fast, airy, low-density decay.
+   */
+  private createOutdoorImpulseResponse(
+    ctx: AudioContext,
+    durationSec: number
+  ): AudioBuffer {
+    const sampleRate = ctx.sampleRate;
+    const length = Math.max(1, Math.floor(sampleRate * durationSec));
+    const buffer = ctx.createBuffer(2, length, sampleRate);
+
+    // Sparse distant facade / ground reflections
+    const tapsL: ReadonlyArray<{ time: number; amp: number }> = [
+      { time: 0.048, amp: 0.36 },
+      { time: 0.112, amp: -0.24 },
+      { time: 0.195, amp: 0.15 },
+      { time: 0.31, amp: -0.09 },
+    ];
+    const tapsR: ReadonlyArray<{ time: number; amp: number }> = [
+      { time: 0.056, amp: -0.32 },
+      { time: 0.128, amp: 0.22 },
+      { time: 0.214, amp: -0.14 },
+      { time: 0.338, amp: 0.08 },
+    ];
+
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      const taps = ch === 0 ? tapsL : tapsR;
+
+      let lpState = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / sampleRate;
+        const progress = t / durationSec;
+        const env = Math.exp(-t * 8.2) * (1 - progress * 0.25);
+        const raw = (Math.random() * 2 - 1) * env * 0.22;
+        const dampAlpha = 0.45 - progress * 0.32;
+        lpState = lpState + dampAlpha * (raw - lpState);
+        data[i] = lpState;
+      }
+
+      for (const tap of taps) {
+        const idx = Math.floor(tap.time * sampleRate);
+        if (idx >= 0 && idx < length - 3) {
+          data[idx] += tap.amp;
+          data[idx + 1] += tap.amp * 0.35;
+          data[idx + 2] -= tap.amp * 0.12;
         }
       }
     }

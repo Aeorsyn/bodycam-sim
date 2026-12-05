@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import type { AdsRenderState, BodycamSettings } from '../types/bodycam';
 
+export interface TraumaRenderState {
+  flashWhiteout: number;
+  concussAmount: number;
+  lowHpAmount: number;
+}
+
 const FULLSCREEN_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
@@ -111,6 +117,9 @@ uniform float uCamFar;
 uniform float uCamOrtho;
 uniform float uQuality;     // 0 = cheap path (low DPR / mobile), 1 = full detail
 uniform vec2 uMotion;       // camera-induced screen-space motion (uv per frame)
+uniform float uFlashWhiteout;
+uniform float uConcuss;
+uniform float uLowHp;
 
 varying vec2 vUv;
 
@@ -345,6 +354,17 @@ void main() {
     baseUv -= scopeRefract / vec2(aspect, 1.0);
   }
 
+  // Explosive concussion radial shockwave warp
+  if (uConcuss > 0.001) {
+    float cAmt = clamp(uConcuss, 0.0, 1.0);
+    vec2 cCentered = (baseUv - 0.5) * vec2(aspect, 1.0);
+    float cDist = length(cCentered);
+    vec2 cRadDir = cCentered / max(cDist, 1e-4);
+    float shockRing = sin(cDist * 14.0 - uTime * 18.0) * exp(-cDist * 1.35);
+    float warpAmt = cAmt * (0.011 * shockRing + 0.0045 * sin(uTime * 27.0) * cDist);
+    baseUv += (cRadDir * warpAmt) / vec2(aspect, 1.0);
+  }
+
   // Rounded housing corner mask for wide-angle lens look
   vec2 edgeDist = abs(baseUv - 0.5) * 2.0;
   float maxEdge = max(edgeDist.x, edgeDist.y);
@@ -362,6 +382,13 @@ void main() {
   vec2 fromCenter = baseUv - 0.5;
   float caCenterDamp = mix(1.0, smoothstep(0.04, 0.42, r2) * 0.45, uAdsBlend);
   vec2 caDir = fromCenter * r2 * uChromaticAberration * 0.018 * caCenterDamp;
+
+  // Explosive concussion momentary RGB double-vision chromatic split
+  if (uConcuss > 0.001) {
+    float cAmt = clamp(uConcuss, 0.0, 1.0);
+    vec2 splitAxis = vec2(cos(uTime * 15.0), sin(uTime * 11.0) * 0.42);
+    caDir += splitAxis * (0.0065 * cAmt) + fromCenter * (0.0085 * cAmt);
+  }
 
   // Thin optical rim chromatic aberration near outer edge of magnified scope glass
   if (uScopeBlend > 0.001) {
@@ -481,9 +508,18 @@ void main() {
     vec3 ring = (nR + sR + eR + wR) * 0.8 + (nwR + neR + swR + seR) * 0.2;
     vec3 casR = clamp((cR + wCas * ring) / max(vec3(1.0) + 4.0 * wCas, vec3(0.15)), vec3(0.0), vec3(0.999));
     vec3 casGain = clamp((casR + vec3(0.004)) / (cR + vec3(0.004)), vec3(0.65), vec3(1.45));
-    // Depth & DoF-aware: relax sharpening on silhouette depth jumps and out-of-focus bokeh
-    float casRelax = max(depthEdge * 0.55, smoothstep(0.18, 0.65, absCoc) * 0.85);
+    // Depth & DoF-aware: relax sharpening on silhouette depth jumps, out-of-focus bokeh, and low-HP periphery
+    float lowHpRelax = (uLowHp > 0.001) ? smoothstep(0.28, 1.05, length((uvG - 0.5) * 2.0)) * clamp(uLowHp, 0.0, 1.0) * 0.9 : 0.0;
+    float casRelax = max(max(depthEdge * 0.55, smoothstep(0.18, 0.65, absCoc) * 0.85), lowHpRelax);
     sceneCol = max(sceneCol * mix(casGain, vec3(1.0), casRelax), vec3(0.0));
+  }
+
+  // Low-HP slight peripheral edge sharpness drop (reuses already-sampled 4-neighbors, zero extra texture taps)
+  if (uLowHp > 0.005) {
+    float hpEdgeR = length((uvG - 0.5) * 2.0);
+    float edgeSoftW = smoothstep(0.45, 1.25, hpEdgeR) * clamp(uLowHp, 0.0, 1.0) * 0.52;
+    vec3 softEdge = (cN + cS + cE + cW) * 0.25;
+    sceneCol = mix(sceneCol, softEdge, edgeSoftW);
   }
 
   // 4b. Local contrast (clarity): midtone-weighted detail boost using the existing 3x3 neighborhood
@@ -591,6 +627,17 @@ void main() {
     }
   }
 
+  // 4e. Explosive concussion mild pulse blur & double-vision ghost (mobile-friendly 2-tap)
+  if (uConcuss > 0.005) {
+    float cAmt = clamp(uConcuss, 0.0, 1.0);
+    float cPulse = 0.72 + 0.28 * sin(uTime * 21.0);
+    vec2 ghostOff = vec2(cos(uTime * 9.5), sin(uTime * 7.3) * 0.5) * (0.0085 * cAmt * cPulse);
+    vec3 ghostA = clamp(texture2D(tScene, clamp(uvG + ghostOff, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+    vec3 ghostB = clamp(texture2D(tScene, clamp(uvG - ghostOff, vec2(0.001), vec2(0.999))).rgb, vec3(0.0), vec3(16.0));
+    vec3 concussBlur = 0.5 * (ghostA + ghostB);
+    sceneCol = mix(sceneCol, concussBlur, clamp(cAmt * 0.44 * cPulse, 0.0, 0.55));
+  }
+
   // 5. Highlight bloom, depth-based atmospheric aerial perspective & filmic optical halation
   vec3 bloom = clamp(texture2D(tBloom, uvG).rgb, vec3(0.0), vec3(16.0));
   float bloomLuma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
@@ -609,8 +656,8 @@ void main() {
     }
   }
 
-  // Core 1/4-res highlight bloom + muzzle flash bloom boost
-  sceneCol += bloom * (0.46 + uMuzzleFlash * 0.75);
+  // Core 1/4-res highlight bloom + muzzle flash & flashbang overexposure bloom boost
+  sceneCol += bloom * (0.46 + uMuzzleFlash * 0.75 + clamp(uFlashWhiteout, 0.0, 1.0) * 1.45);
 
   // Filmic optical halation (warm amber-red scatter halo around ultra-bright specular/neon/muzzle highlights)
   vec3 halSample = bloom;
@@ -672,8 +719,8 @@ void main() {
   vec3 dirtyTint = mix(vec3(0.95, 0.97, 1.02), vec3(1.06, 0.91, 0.82), clamp(halationEnergy * 0.8, 0.0, 0.55));
   sceneCol += dirtyTint * dirtyLens * mix(1.0, 0.45, uScopeBlend);
 
-  // 6. Apply auto-exposure + subtle muzzle flash overexposure pulse
-  float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42);
+  // 6. Apply auto-exposure + subtle muzzle flash & flashbang overexposure pulse
+  float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42 + clamp(uFlashWhiteout, 0.0, 1.0) * 2.4);
   vec3 hdrCol = sceneCol * effectiveExposure;
 
   // Hard sensor clipping knee on extreme brights (real small-sensor behavior)
@@ -780,6 +827,38 @@ void main() {
 
     vec3 scopedFrame = mix(housingCol, glassCol, lensMask);
     col = mix(col, scopedFrame, uScopeBlend);
+  }
+
+  // 8d. Low-HP Tunnel Vision (peripheral desaturation + dark heartbeat pulse vignette)
+  if (uLowHp > 0.001) {
+    float lowHp = clamp(uLowHp, 0.0, 1.0);
+    float hbPhase = fract(uTime * (1.15 + lowHp * 0.65));
+    float dLub = (hbPhase - 0.12) * 14.0;
+    float dDub = (hbPhase - 0.29) * 16.0;
+    float heartbeat = clamp(exp(-(dLub * dLub)) + exp(-(dDub * dDub)) * 0.65, 0.0, 1.0);
+
+    float hpEdgeR = length((vUv - 0.5) * vec2(aspect * 0.78, 1.0)) * 2.0;
+    float tunnelMask = smoothstep(0.48 - lowHp * 0.14 - heartbeat * 0.06, 1.38, hpEdgeR);
+    float colLuma = dot(col, vec3(0.299, 0.587, 0.114));
+
+    float desatAmt = clamp(lowHp * (0.22 + tunnelMask * 0.68), 0.0, 0.88);
+    col = mix(col, vec3(colLuma), desatAmt);
+
+    float vigDark = tunnelMask * lowHp * (0.58 + heartbeat * 0.24);
+    col = mix(col, vec3(0.055, 0.008, 0.010), clamp(vigDark, 0.0, 0.86));
+  }
+
+  // 8e. Flashbang Whiteout & Retinal Recovery (blinding overexposure + desaturated burn-in wash)
+  if (uFlashWhiteout > 0.001) {
+    float fw = clamp(uFlashWhiteout, 0.0, 1.0);
+    float fwLuma = dot(col, vec3(0.299, 0.587, 0.114));
+    float recoveryBell = smoothstep(0.0, 0.34, fw) * (1.0 - smoothstep(0.56, 1.0, fw));
+    vec3 retinalBurn = vec3(fwLuma) * 0.80 + vec3(0.24, 0.25, 0.27);
+    col = mix(col, clamp(retinalBurn, 0.0, 1.0), clamp(fw * 0.52 + recoveryBell * 0.48, 0.0, 0.85));
+
+    float whiteCore = smoothstep(0.16, 0.90, fw);
+    vec3 flashWhite = vec3(1.0, 0.995, 0.985);
+    col = mix(col, flashWhite, clamp(whiteCore * 0.96 + fw * 0.18, 0.0, 0.985));
   }
 
   // Apply housing corner mask
@@ -937,6 +1016,9 @@ export class BodycamPostProcess {
         uCamOrtho: { value: 0 },
         uQuality: { value: 1 },
         uMotion: { value: new THREE.Vector2(0, 0) },
+        uFlashWhiteout: { value: 0 },
+        uConcuss: { value: 0 },
+        uLowHp: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -978,6 +1060,7 @@ export class BodycamPostProcess {
     turnVelocityX: number,
     muzzleFlashIntensity: number,
     adsState: AdsRenderState = { adsBlend: 0, opticType: 'iron', focusAdsActive: false },
+    traumaState?: TraumaRenderState,
   ): void {
     if (this.disposed) return;
 
@@ -1053,6 +1136,13 @@ export class BodycamPostProcess {
     u.uScopeBlend.value = scopeBlend;
     u.uFocusVignetteBlend.value = focusVignetteBlend;
     u.tDepth.value = this.sceneTarget.depthTexture;
+
+    const rawFlash = traumaState?.flashWhiteout ?? 0;
+    const rawConcuss = traumaState?.concussAmount ?? 0;
+    const rawLowHp = traumaState?.lowHpAmount ?? 0;
+    u.uFlashWhiteout.value = Number.isFinite(rawFlash) ? THREE.MathUtils.clamp(rawFlash, 0, 1) : 0;
+    u.uConcuss.value = Number.isFinite(rawConcuss) ? THREE.MathUtils.clamp(rawConcuss, 0, 1) : 0;
+    u.uLowHp.value = Number.isFinite(rawLowHp) ? THREE.MathUtils.clamp(rawLowHp, 0, 1) : 0;
 
     // Camera params for depth linearization (guarded against non-finite or degenerate planes)
     const persp = camera as THREE.PerspectiveCamera;
