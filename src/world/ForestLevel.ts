@@ -8,6 +8,7 @@ import type {
 } from '../types/bodycam';
 import { createForestMaterialLibrary, type ForestMaterialLibrary } from './ForestTextures';
 import { createAtmosphericLife, type FoliageClusterAnchor } from './AtmosphericLife';
+import { resetFoliageShaders, updateFoliageShaderTime } from './FoliageShaders';
 
 // ============================================================================
 // Geometry & Procedural Accent Helpers
@@ -1081,21 +1082,225 @@ export function buildForestLevel(
   const swayingTrees: SwayingTree[] = [];
   const fireFlames: FireFlameEntity[] = [];
 
+  /**
+   * Builds a shared procedural conifer bough whorl geometry composed of radiating,
+   * arched, drooping feathered needle-bough branch fans (with 3D V-arch cross-section
+   * and optional crown leader tufts) so trees have crisp organic silhouettes instead
+   * of smooth geometric cones while keeping draw calls low.
+   */
+  const createConiferBoughTierGeometry = (cfg: {
+    seed: number;
+    primaryFans: number;
+    upperFans: number;
+    length: number;
+    width: number;
+    droop: number;
+    innerRadius: number;
+    arch: number;
+    tipCurl: number;
+    addCrownSpire?: boolean;
+  }): THREE.BufferGeometry => {
+    const tierRng = makeRng(cfg.seed);
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let vertexCursor = 0;
+
+    const pushBranchFan = (
+      azim: number,
+      fanLen: number,
+      fanWidth: number,
+      yBase: number,
+      droopAmt: number,
+      archAmt: number,
+      curlAmt: number,
+      innerR: number,
+      roll: number,
+      verticalPitch = 0
+    ): void => {
+      const cosA = Math.cos(azim);
+      const sinA = Math.sin(azim);
+      // Tangent perpendicular to radial direction in XZ
+      const tanX = -sinA;
+      const tanZ = cosA;
+      const cosR = Math.cos(roll);
+      const sinR = Math.sin(roll);
+
+      // 3 length stations (v = 0, 0.5, 1) x 3 width stations (u = 0, 0.5, 1)
+      const vSteps = [0.0, 0.5, 1.0];
+      const uSteps = [0.0, 0.5, 1.0];
+
+      for (let vi = 0; vi < 3; vi++) {
+        const v = vSteps[vi];
+        const radial = innerR + v * fanLen * Math.cos(verticalPitch);
+        const yCurve =
+          yBase +
+          v * fanLen * Math.sin(verticalPitch) -
+          droopAmt * v * v +
+          archAmt * Math.sin(v * Math.PI) +
+          (v > 0.75 ? curlAmt : 0);
+
+        // Natural teardrop-width profile (narrow at stem, full mid-bough, tapered feathered tip)
+        const widthProfile = v === 0 ? 0.58 : v === 0.5 ? 1.06 : 0.72;
+        const halfW = fanWidth * 0.5 * widthProfile;
+
+        for (let ui = 0; ui < 3; ui++) {
+          const u = uSteps[ui];
+          const side = (u - 0.5) * 2.0; // -1, 0, +1
+          // Gentle V-arch cross-section so branches have 3D fullness from side & below
+          const cupY = (1.0 - Math.abs(side)) * 0.16 * fanWidth - Math.abs(side) * 0.08 * fanWidth;
+          const localSide = side * halfW;
+
+          // Apply subtle organic per-bough roll around radial axis
+          const rolledSide = localSide * cosR - cupY * sinR;
+          const rolledY = localSide * sinR + cupY * cosR;
+
+          const px = cosA * radial + tanX * rolledSide;
+          const py = yCurve + rolledY;
+          const pz = sinA * radial + tanZ * rolledSide;
+
+          positions.push(px, py, pz);
+          // Softly blended upward/outward foliage normal for natural canopy shading
+          const nx = cosA * 0.42 + tanX * side * 0.25;
+          const ny = 0.84;
+          const nz = sinA * 0.42 + tanZ * side * 0.25;
+          const nLen = Math.hypot(nx, ny, nz) || 1;
+          normals.push(nx / nLen, ny / nLen, nz / nLen);
+          uvs.push(u, v);
+        }
+      }
+
+      // 4 quads (8 triangles) per branch fan
+      for (let vi = 0; vi < 2; vi++) {
+        for (let ui = 0; ui < 2; ui++) {
+          const a = vertexCursor + vi * 3 + ui;
+          const b = a + 1;
+          const c = a + 3;
+          const d = c + 1;
+          indices.push(a, c, b, b, c, d);
+        }
+      }
+      vertexCursor += 9;
+    };
+
+    // Primary radiating drooping bough whorl
+    for (let i = 0; i < cfg.primaryFans; i++) {
+      const azim = (i / cfg.primaryFans) * Math.PI * 2 + (tierRng() - 0.5) * 0.34;
+      const len = cfg.length * (0.86 + tierRng() * 0.28);
+      const wid = cfg.width * (0.88 + tierRng() * 0.24);
+      const yOff = (tierRng() - 0.5) * 0.28;
+      const droop = cfg.droop * (0.82 + tierRng() * 0.36);
+      const roll = (tierRng() - 0.5) * 0.26;
+      pushBranchFan(azim, len, wid, yOff, droop, cfg.arch, cfg.tipCurl, cfg.innerRadius, roll, 0.04);
+    }
+
+    // Secondary staggered upper-offset bough fronds for lush multi-layered crown depth
+    for (let i = 0; i < cfg.upperFans; i++) {
+      const azim = ((i + 0.5) / cfg.upperFans) * Math.PI * 2 + (tierRng() - 0.5) * 0.42;
+      const len = cfg.length * (0.64 + tierRng() * 0.24);
+      const wid = cfg.width * (0.76 + tierRng() * 0.2);
+      const yOff = 0.42 + tierRng() * 0.36;
+      const droop = cfg.droop * (0.45 + tierRng() * 0.28);
+      const roll = (tierRng() - 0.5) * 0.3;
+      pushBranchFan(azim, len, wid, yOff, droop, cfg.arch * 0.8, cfg.tipCurl * 1.1, cfg.innerRadius * 0.85, roll, 0.24);
+    }
+
+    // Optional feathery vertical crown leader tufts at the very top of the conifer
+    if (cfg.addCrownSpire) {
+      for (let i = 0; i < 3; i++) {
+        const azim = (i / 3) * Math.PI * 2 + (tierRng() - 0.5) * 0.25;
+        pushBranchFan(
+          azim,
+          cfg.length * 1.28,
+          cfg.width * 0.72,
+          0.35 + i * 0.08,
+          0.08,
+          0.06,
+          0.04,
+          0.02,
+          (tierRng() - 0.5) * 0.16,
+          1.22
+        );
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
+    return geo;
+  };
+
   // Shared procedural geometries for 144+ trees (fast batching & clean dispose)
-  const trunkGeo = new THREE.CylinderGeometry(0.11, 0.34, 1.0, 9);
+  const trunkGeo = new THREE.CylinderGeometry(0.06, 0.34, 1.0, 9);
   const rootFlareGeo = new THREE.CylinderGeometry(0.07, 0.25, 1.15, 6);
-  const boughGeo1 = new THREE.ConeGeometry(2.55, 3.2, 8);
-  const boughGeo2 = new THREE.ConeGeometry(2.15, 2.9, 8);
-  const boughGeo3 = new THREE.ConeGeometry(1.72, 2.55, 8);
-  const boughGeo4 = new THREE.ConeGeometry(1.26, 2.15, 7);
-  const boughGeo5 = new THREE.ConeGeometry(0.78, 1.65, 7);
+  const boughGeo1 = createConiferBoughTierGeometry({
+    seed: 9101,
+    primaryFans: 7,
+    upperFans: 4,
+    length: 2.75,
+    width: 2.35,
+    droop: 1.05,
+    innerRadius: 0.14,
+    arch: 0.22,
+    tipCurl: 0.14,
+  });
+  const boughGeo2 = createConiferBoughTierGeometry({
+    seed: 9102,
+    primaryFans: 7,
+    upperFans: 4,
+    length: 2.35,
+    width: 2.05,
+    droop: 0.88,
+    innerRadius: 0.12,
+    arch: 0.2,
+    tipCurl: 0.12,
+  });
+  const boughGeo3 = createConiferBoughTierGeometry({
+    seed: 9103,
+    primaryFans: 6,
+    upperFans: 3,
+    length: 1.92,
+    width: 1.72,
+    droop: 0.72,
+    innerRadius: 0.1,
+    arch: 0.18,
+    tipCurl: 0.11,
+  });
+  const boughGeo4 = createConiferBoughTierGeometry({
+    seed: 9104,
+    primaryFans: 5,
+    upperFans: 3,
+    length: 1.46,
+    width: 1.38,
+    droop: 0.52,
+    innerRadius: 0.08,
+    arch: 0.14,
+    tipCurl: 0.09,
+  });
+  const boughGeo5 = createConiferBoughTierGeometry({
+    seed: 9105,
+    primaryFans: 5,
+    upperFans: 0,
+    length: 1.05,
+    width: 1.02,
+    droop: 0.28,
+    innerRadius: 0.04,
+    arch: 0.1,
+    tipCurl: 0.07,
+    addCrownSpire: true,
+  });
   const mossStrandGeo = new THREE.PlaneGeometry(0.18, 1.1);
   const snagTrunkGeo = new THREE.CylinderGeometry(0.1, 0.36, 1.0, 8);
   const snagBranchGeo = new THREE.CylinderGeometry(0.035, 0.1, 1.0, 6);
 
   const addPineTree = (x: number, z: number, scale = 1.0, addCollider = true): void => {
     const height = (8.6 + rng() * 4.4) * scale;
-    const trunkH = height * 0.54;
+    // Trunk rises through the feathered canopy heart so bark peeks naturally between boughs
+    const trunkH = height * 0.76;
 
     const treeRoot = new THREE.Group();
     treeRoot.position.set(x, 0, z);
@@ -1127,35 +1332,39 @@ export function buildForestLevel(
       treeRoot.add(buttress);
     }
 
-    // 5 stacked irregular drooping needle bough tiers + hanging moss strands
+    // 5 stacked irregular drooping feathered needle-bough whorls + hanging moss strands
     const canopy = new THREE.Group();
-    canopy.position.y = trunkH * 0.52;
+    canopy.position.y = height * 0.29;
     treeRoot.add(canopy);
 
+    const crownWidthVar = 0.9 + rng() * 0.22;
+    const crownHeightVar = 0.92 + rng() * 0.18;
+    const baseSpin = rng() * Math.PI * 2;
     const tiers: Array<[THREE.BufferGeometry, number, number]> = [
-      [boughGeo1, 0.5 * scale, 1.04],
-      [boughGeo2, 1.9 * scale, 1.0],
-      [boughGeo3, 3.25 * scale, 0.96],
-      [boughGeo4, 4.45 * scale, 0.92],
-      [boughGeo5, 5.45 * scale, 0.88],
+      [boughGeo1, 0.65 * scale * crownHeightVar, 1.05],
+      [boughGeo2, 1.95 * scale * crownHeightVar, 1.01],
+      [boughGeo3, 3.2 * scale * crownHeightVar, 0.97],
+      [boughGeo4, 4.35 * scale * crownHeightVar, 0.93],
+      [boughGeo5, 5.35 * scale * crownHeightVar, 0.9],
     ];
     for (let i = 0; i < tiers.length; i++) {
       const [geo, ty, s] = tiers[i];
-      const cone = new THREE.Mesh(geo, mats.pineCanopy);
-      cone.scale.set(
-        scale * s * (0.94 + rng() * 0.14),
-        scale * (0.92 + rng() * 0.18),
-        scale * s * (0.94 + rng() * 0.14)
+      const boughTier = new THREE.Mesh(geo, mats.pineCanopy);
+      boughTier.scale.set(
+        scale * s * crownWidthVar * (0.92 + rng() * 0.16),
+        scale * crownHeightVar * (0.9 + rng() * 0.2),
+        scale * s * crownWidthVar * (0.92 + rng() * 0.16)
       );
-      cone.position.set((rng() - 0.5) * 0.22, ty, (rng() - 0.5) * 0.22);
-      cone.rotation.set(
-        (rng() - 0.5) * 0.11,
-        rng() * Math.PI * 2,
-        (rng() - 0.5) * 0.11
+      boughTier.position.set((rng() - 0.5) * 0.18, ty, (rng() - 0.5) * 0.18);
+      // Golden-angle staggered azimuth + subtle organic tilt per whorl
+      boughTier.rotation.set(
+        (rng() - 0.5) * 0.12,
+        baseSpin + i * 2.399 + (rng() - 0.5) * 0.45,
+        (rng() - 0.5) * 0.12
       );
-      cone.castShadow = true;
-      cone.receiveShadow = true;
-      canopy.add(cone);
+      boughTier.castShadow = true;
+      boughTier.receiveShadow = true;
+      canopy.add(boughTier);
     }
 
     // 2-3 drooping moss/lichen strands hanging beneath the lowest pine boughs
@@ -1164,7 +1373,7 @@ export function buildForestLevel(
       const mang = rng() * Math.PI * 2;
       const mrad = (1.1 + rng() * 0.95) * scale;
       const strand = new THREE.Mesh(mossStrandGeo, mossStrandMat);
-      strand.position.set(Math.cos(mang) * mrad, -0.55 * scale, Math.sin(mang) * mrad);
+      strand.position.set(Math.cos(mang) * mrad, -0.35 * scale, Math.sin(mang) * mrad);
       strand.rotation.y = rng() * Math.PI;
       strand.scale.set(scale * (0.8 + rng() * 0.4), scale * (0.75 + rng() * 0.55), 1);
       canopy.add(strand);
@@ -1174,7 +1383,7 @@ export function buildForestLevel(
       canopy,
       phase: rng() * Math.PI * 2,
       speed: 0.62 + rng() * 0.58,
-      amp: 0.014 + rng() * 0.014,
+      amp: 0.008 + rng() * 0.008,
     });
 
     if (addCollider) {
@@ -2861,7 +3070,8 @@ export function buildForestLevel(
         cw.position.y = creekY;
       }
 
-      // 3. Organic conifer canopy wind sway
+      // 3. Organic conifer canopy wind sway (GPU hierarchical wind + gentle crown sway)
+      updateFoliageShaderTime(elapsed);
       const windBoost = currentPreset === 'harsh_sun' ? 0.65 : 1.15;
       for (const t of swayingTrees) {
         const sway = Math.sin(elapsed * t.speed + t.phase) * t.amp * windBoost;
@@ -3008,6 +3218,7 @@ export function buildForestLevel(
         mat.dispose();
       }
       mats.dispose();
+      resetFoliageShaders();
 
       colliders.length = 0;
       shootableMeshes.length = 0;

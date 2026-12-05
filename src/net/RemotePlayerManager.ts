@@ -274,26 +274,450 @@ function createBioSkinTextures(): {
   return { map, rough, puff };
 }
 
+function createTacticalClothTextures(): {
+  clothMap: THREE.CanvasTexture | null;
+  clothRough: THREE.CanvasTexture | null;
+  corduraRough: THREE.CanvasTexture | null;
+} {
+  if (typeof document === 'undefined') {
+    return { clothMap: null, clothRough: null, corduraRough: null };
+  }
+  let s = 0x51a7c3;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+
+  const S = 128;
+  // Ripstop olive-slate combat cloth diffuse map
+  const cC = document.createElement('canvas');
+  cC.width = S;
+  cC.height = S;
+  const cc = cC.getContext('2d')!;
+  cc.fillStyle = '#363c38';
+  cc.fillRect(0, 0, S, S);
+  const tones = ['#2e3430', '#3d443f', '#31373a', '#394037'];
+  for (let i = 0; i < 18; i++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    const rx = 14 + rnd() * 28;
+    const ry = 10 + rnd() * 22;
+    cc.fillStyle = tones[i % tones.length];
+    cc.globalAlpha = 0.24 + rnd() * 0.14;
+    for (let ox = -S; ox <= S; ox += S) {
+      for (let oy = -S; oy <= S; oy += S) {
+        cc.beginPath();
+        cc.ellipse(x + ox, y + oy, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
+        cc.fill();
+      }
+    }
+  }
+  cc.globalAlpha = 1;
+  // Ripstop reinforcement grid
+  for (let p = 0; p < S; p += 8) {
+    cc.fillStyle = 'rgba(255,255,255,0.045)';
+    cc.fillRect(p, 0, 1, S);
+    cc.fillRect(0, p, S, 1);
+    cc.fillStyle = 'rgba(0,0,0,0.10)';
+    cc.fillRect(p + 1, 0, 1, S);
+    cc.fillRect(0, p + 1, S, 1);
+  }
+  for (let i = 0; i < 900; i++) {
+    cc.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.06)';
+    cc.fillRect((rnd() * S) | 0, (rnd() * S) | 0, 2, 1);
+  }
+  const clothMap = new THREE.CanvasTexture(cC);
+  clothMap.wrapS = THREE.RepeatWrapping;
+  clothMap.wrapT = THREE.RepeatWrapping;
+  clothMap.repeat.set(3, 3);
+  clothMap.colorSpace = THREE.SRGBColorSpace;
+
+  // Woven ripstop roughness map
+  const rC = document.createElement('canvas');
+  rC.width = S;
+  rC.height = S;
+  const rc = rC.getContext('2d')!;
+  rc.fillStyle = '#dcdcdc';
+  rc.fillRect(0, 0, S, S);
+  for (let p = 0; p < S; p += 8) {
+    rc.fillStyle = 'rgba(245,245,245,0.45)';
+    rc.fillRect(p, 0, 1, S);
+    rc.fillRect(0, p, S, 1);
+    rc.fillStyle = 'rgba(175,175,175,0.35)';
+    rc.fillRect(p + 1, 0, 1, S);
+    rc.fillRect(0, p + 1, S, 1);
+  }
+  for (let i = -S; i < S * 2; i += 24) {
+    rc.strokeStyle = 'rgba(195,195,195,0.28)';
+    rc.lineWidth = 5;
+    rc.beginPath();
+    rc.moveTo(i, 0);
+    rc.lineTo(i - S * 0.4, S);
+    rc.stroke();
+  }
+  const clothRough = new THREE.CanvasTexture(rC);
+  clothRough.wrapS = THREE.RepeatWrapping;
+  clothRough.wrapT = THREE.RepeatWrapping;
+  clothRough.repeat.set(3, 3);
+
+  // 1000D Cordura basketweave roughness map for plate carrier & pouches
+  const kC = document.createElement('canvas');
+  kC.width = S;
+  kC.height = S;
+  const kc = kC.getContext('2d')!;
+  kc.fillStyle = '#d4d4d4';
+  kc.fillRect(0, 0, S, S);
+  for (let y = 0; y < S; y += 4) {
+    for (let x = 0; x < S; x += 4) {
+      const alt = ((x + y) / 4) % 2 === 0;
+      kc.fillStyle = alt ? '#e8e8e8' : '#b8b8b8';
+      kc.fillRect(x, y, 2, 2);
+      kc.fillStyle = alt ? '#bcbcbc' : '#e0e0e0';
+      kc.fillRect(x + 2, y + 2, 2, 2);
+    }
+  }
+  const corduraRough = new THREE.CanvasTexture(kC);
+  corduraRough.wrapS = THREE.RepeatWrapping;
+  corduraRough.wrapT = THREE.RepeatWrapping;
+  corduraRough.repeat.set(4, 4);
+
+  return { clothMap, clothRough, corduraRough };
+}
+
+interface OrganicLatheOpts {
+  profile: ReadonlyArray<readonly [number, number]>; // [t in 0..1 (bottom to top), radius]
+  height: number;
+  radialSegments?: number;
+  scaleX?: number;
+  scaleZ?: number;
+  foldAmp?: number;
+  foldFreqY?: number;
+  foldFreqA?: number;
+  foldTwist?: number;
+  foldPhase?: number;
+  closeCaps?: boolean;
+  zOffsetFn?: (t: number) => number;
+}
+
+/** Sculpted organic fabric LatheGeometry with subtle 3D cloth fold ridges and elliptical taper. */
+function createOrganicClothLathe(opts: OrganicLatheOpts): THREE.LatheGeometry {
+  const {
+    profile,
+    height,
+    radialSegments = 18,
+    scaleX = 1,
+    scaleZ = 1,
+    foldAmp = 0.003,
+    foldFreqY = 5,
+    foldFreqA = 4,
+    foldTwist = 1.5,
+    foldPhase = 0,
+    closeCaps = true,
+    zOffsetFn,
+  } = opts;
+
+  const pts: THREE.Vector2[] = [];
+  if (closeCaps && profile.length > 0 && profile[0][1] > 0.003) {
+    pts.push(new THREE.Vector2(0.001, (profile[0][0] - 0.5) * height));
+  }
+  for (const [t, r] of profile) {
+    pts.push(new THREE.Vector2(Math.max(0.001, r), (t - 0.5) * height));
+  }
+  if (closeCaps && profile.length > 0 && profile[profile.length - 1][1] > 0.003) {
+    pts.push(new THREE.Vector2(0.001, (profile[profile.length - 1][0] - 0.5) * height));
+  }
+
+  const geo = new THREE.LatheGeometry(pts, radialSegments);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const r = Math.hypot(x, z);
+    const t = sat(y / height + 0.5);
+    let nx = x * scaleX;
+    let nz = z * scaleZ;
+    if (r > 0.002 && foldAmp > 0) {
+      const theta = Math.atan2(z, x);
+      const env = Math.sin(Math.PI * t);
+      const fold =
+        foldAmp *
+        env *
+        (0.6 * Math.sin(t * foldFreqY * Math.PI + theta * foldTwist + foldPhase) +
+          0.4 * Math.cos(theta * foldFreqA - t * foldFreqY * 0.65 * Math.PI + foldPhase * 1.4));
+      const mult = (r + fold) / r;
+      nx *= mult;
+      nz *= mult;
+    }
+    if (zOffsetFn) nz += zOffsetFn(t);
+    pos.setXYZ(i, nx, y, nz);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Rounded beveled box helper for pouches, packs, and contoured tactical gear. */
+function createBeveledBoxGeo(w: number, h: number, d: number, bevel: number): THREE.ExtrudeGeometry {
+  const rr = Math.max(0.002, Math.min(bevel, w * 0.42, h * 0.42, d * 0.42));
+  const hw = w * 0.5 - rr;
+  const hh = h * 0.5 - rr;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -hh);
+  shape.lineTo(hw, -hh);
+  shape.lineTo(hw, hh);
+  shape.lineTo(-hw, hh);
+  shape.closePath();
+  const depth = Math.max(0.002, d - 2 * rr);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: rr,
+    bevelSize: rr,
+    bevelSegments: 2,
+    curveSegments: 2,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Contoured ergonomic SAPI-cut plate carrier body wrapping the chest & back. */
+function createContouredPlateCarrierGeo(): THREE.LatheGeometry {
+  const height = 0.41;
+  const profile: ReadonlyArray<readonly [number, number]> = [
+    [0.0, 0.165],
+    [0.06, 0.188],
+    [0.24, 0.194],
+    [0.52, 0.202],
+    [0.76, 0.198],
+    [0.9, 0.172], // SAPI shooter's-cut upper taper
+    [1.0, 0.132],
+  ];
+  const geo = createOrganicClothLathe({
+    profile,
+    height,
+    radialSegments: 20,
+    scaleX: 1.0,
+    scaleZ: 0.72,
+    foldAmp: 0.0018,
+    foldFreqY: 4,
+    foldFreqA: 4,
+    foldTwist: 0.5,
+  });
+  // Subtle superellipse flattening on front/back armor plate faces + SAPI shoulder cut
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    let z = pos.getZ(i);
+    const t = sat(y / height + 0.5);
+    const r = Math.hypot(x, z);
+    if (r > 0.01) {
+      const ca = x / r;
+      const sa = z / r;
+      // Gently square off front/back plate faces while keeping beveled ergonomic corners
+      const sq = 0.12 * Math.sin(Math.PI * t);
+      x *= 1 + sq * (Math.abs(ca) - 0.5) * 0.4;
+      z *= 1 + sq * (Math.abs(sa) - 0.45) * 0.45;
+      // SAPI upper chest cut narrows lateral upper corners
+      if (t > 0.72) {
+        const cut = (t - 0.72) / 0.28;
+        x *= 1 - cut * 0.22;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Curved ergonomic side cummerbund wrapping the waist under the plate carrier. */
+function createCummerbundGeo(): THREE.LatheGeometry {
+  return createOrganicClothLathe({
+    profile: [
+      [0.0, 0.192],
+      [0.2, 0.204],
+      [0.5, 0.206],
+      [0.8, 0.203],
+      [1.0, 0.19],
+    ],
+    height: 0.125,
+    radialSegments: 20,
+    scaleX: 1.03,
+    scaleZ: 0.68,
+    foldAmp: 0.002,
+    foldFreqY: 3,
+    foldFreqA: 6,
+    foldTwist: 0.4,
+    closeCaps: false,
+  });
+}
+
+/** Padded contoured plate carrier shoulder strap arching front-to-back over the shoulder. */
+function createShoulderStrapGeo(): THREE.TubeGeometry {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.12, -0.105),
+    new THREE.Vector3(0, 0.225, -0.075),
+    new THREE.Vector3(0, 0.258, 0.0),
+    new THREE.Vector3(0, 0.225, 0.078),
+    new THREE.Vector3(0, 0.12, 0.105),
+  ]);
+  const geo = new THREE.TubeGeometry(curve, 14, 0.022, 8, false);
+  // Flatten vertically/laterally into a wide padded tactical strap
+  geo.scale(1.55, 0.85, 1.0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Anatomical rounded balaclava head (cranium + jaw/chin taper + subtle lower cloth folds). */
+function createAnatomicalHeadGeo(): THREE.SphereGeometry {
+  const geo = new THREE.SphereGeometry(0.118, 18, 14);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    // Slight cranial elongation & narrower temples
+    x *= 0.93;
+    y *= 1.06;
+    z *= 1.02;
+    // Jaw & chin anatomical taper below eye line (y < -0.01)
+    if (y < -0.01) {
+      const j = sat((-0.01 - y) / 0.115);
+      x *= 1 - j * 0.24;
+      // Subtle chin forward projection along -Z
+      if (z < 0) z -= j * (1 - j * 0.5) * 0.014;
+      else z *= 1 - j * 0.16;
+      // Subtle knit balaclava fabric folds around jaw/neck
+      const ang = Math.atan2(z, x);
+      const fold = 0.0022 * j * Math.sin(y * 95 + ang * 3);
+      x += Math.cos(ang) * fold;
+      z += Math.sin(ang) * fold;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Contoured high-cut Ops-Core FAST helmet dome with side earcup arch relief & rear occipital drop. */
+function createFastHelmetGeo(): THREE.SphereGeometry {
+  const geo = new THREE.SphereGeometry(0.136, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.64);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    // Elongate front-to-back like real ballistic shell
+    x *= 1.01;
+    z *= 1.08;
+    // High-cut arch above the left/right Peltor earcups
+    const sideAmt = sat((Math.abs(x) - 0.075) / 0.06);
+    const midZ = sat(1 - Math.abs(z - 0.005) / 0.085);
+    if (y < 0.025) {
+      const lowerAmt = sat((0.025 - y) / 0.085);
+      y += sideAmt * midZ * lowerAmt * 0.036;
+    }
+    // Rear occipital shell drop (+Z)
+    if (z > 0.03 && y < 0.03) {
+      const rearAmt = sat((z - 0.03) / 0.11) * sat((0.03 - y) / 0.09);
+      y -= rearAmt * 0.022;
+      z += rearAmt * 0.008;
+    }
+    // Subtle front brow ridge flare (-Z)
+    if (z < -0.08 && y < 0.03) {
+      z -= sat((-0.08 - z) / 0.07) * 0.006;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Contoured tactical combat boot (rounded toe box, arched instep, ankle shaft, lugged sole). */
+function createContouredBootGeo(): THREE.ExtrudeGeometry {
+  // Side silhouette in XY (X = +back/+heel to -front/-toe, Y = bottom to ankle), extruded along width then rotated
+  const s = new THREE.Shape();
+  s.moveTo(-0.105, -0.056); // toe sole front
+  s.quadraticCurveTo(-0.128, -0.044, -0.122, -0.022); // rounded toe cap
+  s.quadraticCurveTo(-0.095, 0.002, -0.042, 0.018); // instep vamp slope
+  s.lineTo(-0.028, 0.062); // front ankle tongue
+  s.lineTo(0.054, 0.062); // rear ankle collar
+  s.quadraticCurveTo(0.068, 0.02, 0.078, -0.032); // heel counter
+  s.quadraticCurveTo(0.08, -0.056, 0.06, -0.056); // heel sole edge
+  s.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.086,
+    bevelEnabled: true,
+    bevelThickness: 0.019,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+    curveSegments: 6,
+  });
+  geo.translate(0, 0, -0.043);
+  // Rotate so -X (toe) points along -Z (avatar forward)
+  geo.rotateY(-Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Curved contoured tactical kneepad shell (faces -Z forward). */
+function createKneepadGeo(): THREE.SphereGeometry {
+  const geo = new THREE.SphereGeometry(0.072, 12, 10, Math.PI * 1.18, Math.PI * 0.64, Math.PI * 0.28, Math.PI * 0.44);
+  geo.scale(1.05, 1.15, 0.72);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Sculpted anatomical gloved hand (contoured palm/knuckle/fingers silhouette). */
+function createGlovedHandGeo(): THREE.LatheGeometry {
+  return createOrganicClothLathe({
+    profile: [
+      [0.0, 0.028],
+      [0.18, 0.036], // wrist heel / hypothenar
+      [0.52, 0.041], // palm & knuckles
+      [0.82, 0.035], // curled fingers
+      [1.0, 0.022],
+    ],
+    height: 0.082,
+    radialSegments: 12,
+    scaleX: 1.0,
+    scaleZ: 0.68,
+    foldAmp: 0.0015,
+    foldFreqY: 4,
+    foldFreqA: 4,
+  });
+}
+
 export class RemotePlayerManager {
   private readonly scene: THREE.Scene;
   private readonly group = new THREE.Group();
   private readonly avatars = new Map<string, RemoteOperatorAvatar>();
 
   // Shared materials
-  private readonly matUniform: THREE.MeshStandardMaterial;
-  private readonly matArmor: THREE.MeshStandardMaterial;
-  private readonly matPouch: THREE.MeshStandardMaterial;
+  private readonly matUniform: THREE.MeshPhysicalMaterial;
+  private readonly matArmor: THREE.MeshPhysicalMaterial;
+  private readonly matPouch: THREE.MeshPhysicalMaterial;
   private readonly matHelmet: THREE.MeshStandardMaterial;
   private readonly matVisor: THREE.MeshStandardMaterial;
   private readonly matDarkMetal: THREE.MeshStandardMaterial;
   private readonly matBoots: THREE.MeshStandardMaterial;
-  private readonly matSkinMask: THREE.MeshStandardMaterial;
+  private readonly matSkinMask: THREE.MeshPhysicalMaterial;
   private readonly matSkin: THREE.MeshPhysicalMaterial;
   private readonly matSclera: THREE.MeshStandardMaterial;
   private readonly matIris: THREE.MeshStandardMaterial;
   private readonly matPupil: THREE.MeshStandardMaterial;
   private readonly matBrow: THREE.MeshStandardMaterial;
-  private readonly matGlove: THREE.MeshStandardMaterial;
+  private readonly matGlove: THREE.MeshPhysicalMaterial;
   private readonly matMuzzleFlash: THREE.MeshBasicMaterial;
   private readonly matFlashlightCone: THREE.MeshBasicMaterial;
   private readonly matFlashlightLens: THREE.MeshBasicMaterial;
@@ -301,12 +725,19 @@ export class RemotePlayerManager {
   private readonly texSkinMap: THREE.CanvasTexture | null;
   private readonly texSkinRough: THREE.CanvasTexture | null;
   private readonly texPuff: THREE.CanvasTexture | null;
+  private readonly texClothMap: THREE.CanvasTexture | null;
+  private readonly texClothRough: THREE.CanvasTexture | null;
+  private readonly texCorduraRough: THREE.CanvasTexture | null;
 
   // Shared geometries
-  private readonly geoTorso: THREE.BoxGeometry;
-  private readonly geoPlateCarrier: THREE.BoxGeometry;
-  private readonly geoPouch: THREE.BoxGeometry;
-  private readonly geoPack: THREE.BoxGeometry;
+  private readonly geoTorso: THREE.LatheGeometry;
+  private readonly geoShoulderCap: THREE.SphereGeometry;
+  private readonly geoCollar: THREE.LatheGeometry;
+  private readonly geoPlateCarrier: THREE.LatheGeometry;
+  private readonly geoCummerbund: THREE.LatheGeometry;
+  private readonly geoShoulderStrap: THREE.TubeGeometry;
+  private readonly geoPouch: THREE.ExtrudeGeometry;
+  private readonly geoPack: THREE.ExtrudeGeometry;
   private readonly geoAntenna: THREE.CylinderGeometry;
   private readonly geoHead: THREE.SphereGeometry;
   private readonly geoEyeSkinBand: THREE.CylinderGeometry;
@@ -314,16 +745,19 @@ export class RemotePlayerManager {
   private readonly geoEyeSphere: THREE.SphereGeometry;
   private readonly geoBrow: THREE.BoxGeometry;
   private readonly geoWristSkin: THREE.CylinderGeometry;
-  private readonly geoHandGlove: THREE.BoxGeometry;
+  private readonly geoHandGlove: THREE.LatheGeometry;
   private readonly geoHelmet: THREE.SphereGeometry;
-  private readonly geoVisor: THREE.BoxGeometry;
-  private readonly geoNvgMount: THREE.BoxGeometry;
+  private readonly geoVisor: THREE.CylinderGeometry;
+  private readonly geoNvgMount: THREE.ExtrudeGeometry;
   private readonly geoNvgTube: THREE.CylinderGeometry;
-  private readonly geoEarcup: THREE.BoxGeometry;
-  private readonly geoLeg: THREE.BoxGeometry;
-  private readonly geoKneepad: THREE.BoxGeometry;
-  private readonly geoBoot: THREE.BoxGeometry;
-  private readonly geoArm: THREE.BoxGeometry;
+  private readonly geoEarcup: THREE.SphereGeometry;
+  private readonly geoThigh: THREE.LatheGeometry;
+  private readonly geoShin: THREE.LatheGeometry;
+  private readonly geoCargoPocket: THREE.ExtrudeGeometry;
+  private readonly geoKneepad: THREE.SphereGeometry;
+  private readonly geoBoot: THREE.ExtrudeGeometry;
+  private readonly geoUpperArm: THREE.LatheGeometry;
+  private readonly geoForearm: THREE.LatheGeometry;
   private readonly geoFlashPlane: THREE.PlaneGeometry;
   private readonly geoFlashlightCone: THREE.ConeGeometry;
   private readonly geoFlashlightLens: THREE.SphereGeometry;
@@ -356,10 +790,40 @@ export class RemotePlayerManager {
     this.texSkinRough = bioTex.rough;
     this.texPuff = bioTex.puff;
 
-    // Tactical operator palette (dark olive / slate / matte black)
-    this.matUniform = new THREE.MeshStandardMaterial({ color: 0x353b37, roughness: 0.88, metalness: 0.05 });
-    this.matArmor = new THREE.MeshStandardMaterial({ color: 0x262a28, roughness: 0.78, metalness: 0.14 });
-    this.matPouch = new THREE.MeshStandardMaterial({ color: 0x3d4338, roughness: 0.84, metalness: 0.08 });
+    const clothTex = createTacticalClothTextures();
+    this.texClothMap = clothTex.clothMap;
+    this.texClothRough = clothTex.clothRough;
+    this.texCorduraRough = clothTex.corduraRough;
+
+    // Tactical operator woven fabric & gear materials (MeshPhysicalMaterial cloth sheen)
+    this.matUniform = new THREE.MeshPhysicalMaterial({
+      color: this.texClothMap ? 0xffffff : 0x353b37,
+      map: this.texClothMap,
+      roughnessMap: this.texClothRough,
+      roughness: 0.92,
+      metalness: 0.0,
+      sheen: 0.65,
+      sheenRoughness: 0.7,
+      sheenColor: new THREE.Color(0x748279),
+    });
+    this.matArmor = new THREE.MeshPhysicalMaterial({
+      color: 0x292e2b,
+      roughnessMap: this.texCorduraRough,
+      roughness: 0.86,
+      metalness: 0.04,
+      sheen: 0.48,
+      sheenRoughness: 0.76,
+      sheenColor: new THREE.Color(0x58625a),
+    });
+    this.matPouch = new THREE.MeshPhysicalMaterial({
+      color: 0x3f463a,
+      roughnessMap: this.texCorduraRough,
+      roughness: 0.88,
+      metalness: 0.02,
+      sheen: 0.52,
+      sheenRoughness: 0.74,
+      sheenColor: new THREE.Color(0x6e7866),
+    });
     this.matHelmet = new THREE.MeshStandardMaterial({ color: 0x2a2f2b, roughness: 0.62, metalness: 0.22 });
     this.matVisor = new THREE.MeshStandardMaterial({
       color: 0x16222e,
@@ -371,7 +835,14 @@ export class RemotePlayerManager {
     });
     this.matDarkMetal = new THREE.MeshStandardMaterial({ color: 0x1b1d20, roughness: 0.45, metalness: 0.65 });
     this.matBoots = new THREE.MeshStandardMaterial({ color: 0x1e1d1b, roughness: 0.85, metalness: 0.1 });
-    this.matSkinMask = new THREE.MeshStandardMaterial({ color: 0x202224, roughness: 0.9, metalness: 0.02 });
+    this.matSkinMask = new THREE.MeshPhysicalMaterial({
+      color: 0x212326,
+      roughness: 0.92,
+      metalness: 0.0,
+      sheen: 0.58,
+      sheenRoughness: 0.66,
+      sheenColor: new THREE.Color(0x545960),
+    });
     this.matSkin = new THREE.MeshPhysicalMaterial({
       color: 0xcf9e7f,
       roughness: 0.68,
@@ -386,7 +857,14 @@ export class RemotePlayerManager {
     this.matIris = new THREE.MeshStandardMaterial({ color: 0x3d4b58, roughness: 0.18, metalness: 0.06 });
     this.matPupil = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.08, metalness: 0.1 });
     this.matBrow = new THREE.MeshStandardMaterial({ color: 0x261c16, roughness: 0.92, metalness: 0.0 });
-    this.matGlove = new THREE.MeshStandardMaterial({ color: 0x1d1f1d, roughness: 0.84, metalness: 0.04 });
+    this.matGlove = new THREE.MeshPhysicalMaterial({
+      color: 0x1f2220,
+      roughness: 0.84,
+      metalness: 0.02,
+      sheen: 0.44,
+      sheenRoughness: 0.68,
+      sheenColor: new THREE.Color(0x4e5450),
+    });
 
     this.matMuzzleFlash = new THREE.MeshBasicMaterial({
       color: 0xffcc55,
@@ -422,28 +900,153 @@ export class RemotePlayerManager {
       depthWrite: false,
     });
 
-    // Shared geometries
-    this.geoTorso = new THREE.BoxGeometry(0.38, 0.52, 0.24);
-    this.geoPlateCarrier = new THREE.BoxGeometry(0.41, 0.40, 0.28);
-    this.geoPouch = new THREE.BoxGeometry(0.085, 0.14, 0.05);
-    this.geoPack = new THREE.BoxGeometry(0.28, 0.34, 0.12);
+    // Shared procedural sculpted organic cloth & tactical gear geometries
+    this.geoTorso = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.184], // draped belt-line hem
+        [0.05, 0.194], // hem fold lip
+        [0.12, 0.176], // belt cinch
+        [0.24, 0.168], // tapered waist
+        [0.44, 0.184], // mid-ribcage drape
+        [0.68, 0.204], // broad anatomical chest/lats
+        [0.84, 0.194], // upper chest slope
+        [0.93, 0.136], // trapezius taper
+        [1.0, 0.074], // collar base
+      ],
+      height: 0.54,
+      radialSegments: 22,
+      scaleX: 1.0,
+      scaleZ: 0.64,
+      foldAmp: 0.0046,
+      foldFreqY: 6,
+      foldFreqA: 5,
+      foldTwist: 1.6,
+      foldPhase: 0.4,
+      zOffsetFn: (t) => Math.sin(t * Math.PI * 1.4) * -0.008,
+    });
+    this.geoShoulderCap = new THREE.SphereGeometry(0.086, 14, 10);
+    this.geoShoulderCap.scale(0.95, 1.08, 0.92);
+    this.geoCollar = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.082],
+        [0.35, 0.074],
+        [0.72, 0.079], // folded stand-up collar ridge
+        [1.0, 0.068],
+      ],
+      height: 0.064,
+      radialSegments: 18,
+      scaleX: 1.02,
+      scaleZ: 0.96,
+      foldAmp: 0.0024,
+      foldFreqY: 4,
+      foldFreqA: 6,
+      foldTwist: 1.2,
+      closeCaps: false,
+    });
+    this.geoPlateCarrier = createContouredPlateCarrierGeo();
+    this.geoCummerbund = createCummerbundGeo();
+    this.geoShoulderStrap = createShoulderStrapGeo();
+    this.geoPouch = createBeveledBoxGeo(0.082, 0.136, 0.048, 0.011);
+    this.geoPack = createBeveledBoxGeo(0.26, 0.33, 0.115, 0.028);
     this.geoAntenna = new THREE.CylinderGeometry(0.005, 0.007, 0.34, 6);
-    this.geoHead = new THREE.SphereGeometry(0.118, 12, 10);
+    this.geoHead = createAnatomicalHeadGeo();
     this.geoEyeSkinBand = new THREE.CylinderGeometry(0.114, 0.114, 0.042, 14, 1, true, Math.PI - 0.68, 1.36);
     this.geoNeckSkin = new THREE.CylinderGeometry(0.054, 0.058, 0.055, 10);
     this.geoEyeSphere = new THREE.SphereGeometry(0.012, 8, 6);
     this.geoBrow = new THREE.BoxGeometry(0.026, 0.005, 0.008);
-    this.geoWristSkin = new THREE.CylinderGeometry(0.036, 0.034, 0.024, 8);
-    this.geoHandGlove = new THREE.BoxGeometry(0.068, 0.072, 0.042);
-    this.geoHelmet = new THREE.SphereGeometry(0.136, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62);
-    this.geoVisor = new THREE.BoxGeometry(0.19, 0.068, 0.08);
-    this.geoNvgMount = new THREE.BoxGeometry(0.06, 0.045, 0.055);
-    this.geoNvgTube = new THREE.CylinderGeometry(0.018, 0.02, 0.075, 8);
-    this.geoEarcup = new THREE.BoxGeometry(0.036, 0.078, 0.065);
-    this.geoLeg = new THREE.BoxGeometry(0.15, 0.78, 0.16);
-    this.geoKneepad = new THREE.BoxGeometry(0.12, 0.12, 0.04);
-    this.geoBoot = new THREE.BoxGeometry(0.13, 0.12, 0.24);
-    this.geoArm = new THREE.BoxGeometry(0.105, 0.32, 0.105);
+    this.geoWristSkin = new THREE.CylinderGeometry(0.036, 0.034, 0.024, 10);
+    this.geoHandGlove = createGlovedHandGeo();
+    this.geoHelmet = createFastHelmetGeo();
+    this.geoVisor = new THREE.CylinderGeometry(0.128, 0.128, 0.064, 16, 1, true, Math.PI - 0.72, 1.44);
+    this.geoNvgMount = createBeveledBoxGeo(0.058, 0.044, 0.052, 0.008);
+    this.geoNvgTube = new THREE.CylinderGeometry(0.018, 0.02, 0.075, 10);
+    this.geoEarcup = new THREE.SphereGeometry(0.038, 12, 10);
+    this.geoEarcup.scale(0.56, 1.08, 0.88);
+    this.geoThigh = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.068], // knee joint taper
+        [0.12, 0.076], // knee-fold bunching
+        [0.24, 0.073], // subtle fabric crease
+        [0.48, 0.084], // mid-thigh drape
+        [0.76, 0.095], // upper thigh fullness
+        [0.92, 0.097],
+        [1.0, 0.09],
+      ],
+      height: LEG_THIGH,
+      radialSegments: 18,
+      scaleX: 0.96,
+      scaleZ: 1.05,
+      foldAmp: 0.0038,
+      foldFreqY: 6,
+      foldFreqA: 4,
+      foldTwist: 1.5,
+      foldPhase: 1.1,
+    });
+    this.geoShin = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.05], // boot collar tuck
+        [0.08, 0.056],
+        [0.16, 0.07], // bloused trouser cuff overhang
+        [0.26, 0.063], // ankle gather
+        [0.54, 0.074], // calf volume
+        [0.78, 0.071], // below-knee crease
+        [0.9, 0.076], // knee-fold bunching
+        [1.0, 0.067],
+      ],
+      height: LEG_SHIN,
+      radialSegments: 18,
+      scaleX: 0.94,
+      scaleZ: 1.02,
+      foldAmp: 0.0034,
+      foldFreqY: 6,
+      foldFreqA: 4,
+      foldTwist: -1.4,
+      foldPhase: 2.3,
+    });
+    this.geoCargoPocket = createBeveledBoxGeo(0.036, 0.135, 0.105, 0.012);
+    this.geoKneepad = createKneepadGeo();
+    this.geoBoot = createContouredBootGeo();
+    this.geoUpperArm = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.064], // shoulder/deltoid fullness
+        [0.18, 0.066],
+        [0.45, 0.061], // bicep sleeve volume
+        [0.68, 0.056],
+        [0.84, 0.06], // fabric bunching above elbow crease
+        [0.94, 0.053],
+        [1.0, 0.049], // elbow joint
+      ],
+      height: ARM_MESH_LEN,
+      radialSegments: 16,
+      scaleX: 0.98,
+      scaleZ: 1.04,
+      foldAmp: 0.0032,
+      foldFreqY: 5,
+      foldFreqA: 4,
+      foldTwist: 1.6,
+      foldPhase: 0.7,
+    });
+    this.geoForearm = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.052], // elbow crease
+        [0.12, 0.06], // elbow sleeve fold
+        [0.28, 0.058], // upper forearm swell
+        [0.55, 0.051], // natural forearm taper
+        [0.78, 0.045],
+        [0.89, 0.05], // gathered wrist cuff lip
+        [0.95, 0.042], // cuff cinch
+        [1.0, 0.038],
+      ],
+      height: ARM_MESH_LEN,
+      radialSegments: 16,
+      scaleX: 1.02,
+      scaleZ: 0.96,
+      foldAmp: 0.0028,
+      foldFreqY: 6,
+      foldFreqA: 4,
+      foldTwist: -1.7,
+      foldPhase: 1.9,
+    });
     this.geoFlashPlane = new THREE.PlaneGeometry(0.26, 0.26);
     this.geoFlashlightCone = new THREE.ConeGeometry(0.85, 6.5, 16, 1, true);
     this.geoFlashlightCone.translate(0, -3.25, 0);
@@ -965,9 +1568,16 @@ export class RemotePlayerManager {
     this.texSkinMap?.dispose();
     this.texSkinRough?.dispose();
     this.texPuff?.dispose();
+    this.texClothMap?.dispose();
+    this.texClothRough?.dispose();
+    this.texCorduraRough?.dispose();
 
     this.geoTorso.dispose();
+    this.geoShoulderCap.dispose();
+    this.geoCollar.dispose();
     this.geoPlateCarrier.dispose();
+    this.geoCummerbund.dispose();
+    this.geoShoulderStrap.dispose();
     this.geoPouch.dispose();
     this.geoPack.dispose();
     this.geoAntenna.dispose();
@@ -983,10 +1593,13 @@ export class RemotePlayerManager {
     this.geoNvgMount.dispose();
     this.geoNvgTube.dispose();
     this.geoEarcup.dispose();
-    this.geoLeg.dispose();
+    this.geoThigh.dispose();
+    this.geoShin.dispose();
+    this.geoCargoPocket.dispose();
     this.geoKneepad.dispose();
     this.geoBoot.dispose();
-    this.geoArm.dispose();
+    this.geoUpperArm.dispose();
+    this.geoForearm.dispose();
     this.geoFlashPlane.dispose();
     this.geoFlashlightCone.dispose();
     this.geoFlashlightLens.dispose();
@@ -1012,41 +1625,49 @@ export class RemotePlayerManager {
       hitboxes.push(mesh);
     };
 
-    // --- Legs ---
+    // --- Legs (sculpted combat trousers, rounded cargo pockets, curved kneepads, contoured boots) ---
     const buildLeg = (side: number) => {
       const pivot = new THREE.Group();
       pivot.position.set(side * 0.115, 0.84, 0);
 
-      // Thigh (hip joint)
-      const thigh = new THREE.Mesh(this.geoLeg, this.matUniform);
-      thigh.scale.set(1.05, LEG_THIGH / 0.78, 1.05);
+      // Thigh (hip joint) with organic fabric folds & rounded side cargo pocket
+      const thigh = new THREE.Mesh(this.geoThigh, this.matUniform);
       thigh.position.set(0, -LEG_THIGH * 0.5, 0);
       tagHitbox(thigh, 'limb');
       pivot.add(thigh);
 
-      // Shin (knee joint)
+      const cargoPocket = new THREE.Mesh(this.geoCargoPocket, this.matUniform);
+      cargoPocket.position.set(side * 0.084, -LEG_THIGH * 0.48, 0.006);
+      cargoPocket.rotation.z = side * 0.05;
+      cargoPocket.castShadow = true;
+      cargoPocket.receiveShadow = true;
+      pivot.add(cargoPocket);
+
+      // Shin (knee joint) with knee-fold bunching & bloused trouser cuff
       const kneeG = new THREE.Group();
       kneeG.position.set(0, -LEG_THIGH, 0);
       pivot.add(kneeG);
 
-      const shin = new THREE.Mesh(this.geoLeg, this.matUniform);
-      shin.scale.set(0.9, LEG_SHIN / 0.78, 0.9);
+      const shin = new THREE.Mesh(this.geoShin, this.matUniform);
       shin.position.set(0, -LEG_SHIN * 0.5, 0);
       tagHitbox(shin, 'limb');
       kneeG.add(shin);
 
       const kneepad = new THREE.Mesh(this.geoKneepad, this.matArmor);
-      kneepad.position.set(0, 0.0, -0.085);
+      kneepad.position.set(0, 0.0, -0.044);
+      kneepad.castShadow = true;
+      kneepad.receiveShadow = true;
       kneeG.add(kneepad);
 
-      // Ankle (boot centre)
+      // Ankle (contoured combat boot)
       const ankle = new THREE.Group();
       ankle.position.set(0, -LEG_SHIN, 0);
       kneeG.add(ankle);
 
       const boot = new THREE.Mesh(this.geoBoot, this.matBoots);
-      boot.position.set(0, 0, -0.035);
+      boot.position.set(0, 0.002, -0.015);
       boot.castShadow = true;
+      boot.receiveShadow = true;
       ankle.add(boot);
 
       return { pivot, knee: kneeG, ankle };
@@ -1062,7 +1683,7 @@ export class RemotePlayerManager {
     const rightAnkle = legR.ankle;
     root.add(leftLegPivot, rightLegPivot);
 
-    // --- Upper Body (torso, plate carrier, pack, head, arms) ---
+    // --- Upper Body (anatomical combat jacket, shoulder caps, collar, ergonomic plate carrier) ---
     const upperBody = new THREE.Group();
     upperBody.position.set(0, 0.92, 0);
     root.add(upperBody);
@@ -1072,29 +1693,62 @@ export class RemotePlayerManager {
     tagHitbox(torso, 'torso');
     upperBody.add(torso);
 
+    // Rounded deltoid shoulder cloth caps + folded combat collar
+    for (const side of [-1, 1]) {
+      const shCap = new THREE.Mesh(this.geoShoulderCap, this.matUniform);
+      shCap.position.set(side * 0.192, 0.435, 0.0);
+      shCap.castShadow = true;
+      shCap.receiveShadow = true;
+      upperBody.add(shCap);
+    }
+    const collar = new THREE.Mesh(this.geoCollar, this.matUniform);
+    collar.position.set(0, 0.538, 0.0);
+    collar.castShadow = true;
+    collar.receiveShadow = true;
+    upperBody.add(collar);
+
+    // Contoured ergonomic SAPI plate carrier + curved cummerbund + padded shoulder straps
     const plateCarrier = new THREE.Mesh(this.geoPlateCarrier, this.matArmor);
     plateCarrier.position.set(0, 0.28, 0);
     tagHitbox(plateCarrier, 'torso');
     upperBody.add(plateCarrier);
 
-    // Front triple magazine pouches
+    const cummerbund = new THREE.Mesh(this.geoCummerbund, this.matPouch);
+    cummerbund.position.set(0, -0.105, 0);
+    cummerbund.castShadow = true;
+    cummerbund.receiveShadow = true;
+    plateCarrier.add(cummerbund);
+
+    for (const side of [-1, 1]) {
+      const strap = new THREE.Mesh(this.geoShoulderStrap, this.matArmor);
+      strap.position.set(side * 0.118, 0.01, 0);
+      strap.castShadow = true;
+      strap.receiveShadow = true;
+      plateCarrier.add(strap);
+    }
+
+    // Front triple beveled magazine pouches (curved across front plate)
     for (let i = -1; i <= 1; i++) {
       const pouch = new THREE.Mesh(this.geoPouch, this.matPouch);
-      pouch.position.set(i * 0.105, 0.19, -0.155);
+      pouch.position.set(i * 0.098, 0.195, -0.156 + Math.abs(i) * 0.012);
+      pouch.rotation.y = -i * 0.14;
+      pouch.castShadow = true;
+      pouch.receiveShadow = true;
       upperBody.add(pouch);
     }
 
-    // Rear tactical pack + radio antenna
+    // Rear contoured tactical pack + radio antenna
     const pack = new THREE.Mesh(this.geoPack, this.matPouch);
-    pack.position.set(0, 0.28, 0.18);
+    pack.position.set(0, 0.28, 0.175);
     pack.castShadow = true;
+    pack.receiveShadow = true;
     upperBody.add(pack);
 
     const antenna = new THREE.Mesh(this.geoAntenna, this.matDarkMetal);
     antenna.position.set(-0.11, 0.56, 0.17);
     upperBody.add(antenna);
 
-    // --- Head & Ops-Core Helmet ---
+    // --- Head & Contoured High-Cut FAST Helmet ---
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.62, 0);
     upperBody.add(headGroup);
@@ -1158,22 +1812,22 @@ export class RemotePlayerManager {
     headGroup.add(helmet);
 
     const visor = new THREE.Mesh(this.geoVisor, this.matVisor);
-    visor.position.set(0, 0.045, -0.102);
+    visor.position.set(0, 0.047, -0.006);
     headGroup.add(visor);
 
     // NVG shroud + dual tubes
     const nvgMount = new THREE.Mesh(this.geoNvgMount, this.matDarkMetal);
-    nvgMount.position.set(0, 0.115, -0.128);
+    nvgMount.position.set(0, 0.115, -0.132);
     headGroup.add(nvgMount);
 
     for (const side of [-1, 1]) {
       const tube = new THREE.Mesh(this.geoNvgTube, this.matDarkMetal);
       tube.rotation.x = Math.PI * 0.5;
-      tube.position.set(side * 0.032, 0.105, -0.165);
+      tube.position.set(side * 0.032, 0.105, -0.168);
       headGroup.add(tube);
 
       const earcup = new THREE.Mesh(this.geoEarcup, this.matArmor);
-      earcup.position.set(side * 0.132, 0.038, 0.008);
+      earcup.position.set(side * 0.13, 0.038, 0.008);
       headGroup.add(earcup);
     }
 
@@ -1182,18 +1836,21 @@ export class RemotePlayerManager {
     armsGroup.position.set(0, 0.36, 0);
     upperBody.add(armsGroup);
 
-    // Two segments per arm (upper arm + forearm); placed every frame by 2-bone IK
+    // Two sculpted organic sleeve segments per arm (upper arm + forearm); placed every frame by 2-bone IK
     const armSegs: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
-      const seg = new THREE.Mesh(this.geoArm, this.matUniform);
+      const isForearm = i === 1 || i === 3;
+      const seg = new THREE.Mesh(isForearm ? this.geoForearm : this.geoUpperArm, this.matUniform);
       tagHitbox(seg, 'limb');
-      // Subtle exposed wrist skin + tactical gloved hand on forearm tips (indices 1 & 3)
-      if (i === 1 || i === 3) {
+      // Subtle exposed wrist skin + sculpted tactical gloved hand on forearm tips (indices 1 & 3)
+      if (isForearm) {
         const wristSkin = new THREE.Mesh(this.geoWristSkin, this.matSkin);
         wristSkin.position.set(0, 0.155, 0);
         seg.add(wristSkin);
         const gloveHand = new THREE.Mesh(this.geoHandGlove, this.matGlove);
         gloveHand.position.set(0, 0.195, 0);
+        gloveHand.castShadow = true;
+        gloveHand.receiveShadow = true;
         seg.add(gloveHand);
       }
       armsGroup.add(seg);

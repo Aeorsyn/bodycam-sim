@@ -435,14 +435,14 @@ const RP_ZOMBIE_HORDE_THEME: RpFactionPaletteSet = {
 };
 
 interface ThemeMaterials {
-  uniform: THREE.MeshStandardMaterial;
-  pants: THREE.MeshStandardMaterial;
-  vest: THREE.MeshStandardMaterial;
-  plate: THREE.MeshStandardMaterial;
+  uniform: THREE.MeshPhysicalMaterial;
+  pants: THREE.MeshPhysicalMaterial;
+  vest: THREE.MeshPhysicalMaterial;
+  plate: THREE.MeshPhysicalMaterial;
   helmet: THREE.MeshStandardMaterial;
-  mask: THREE.MeshStandardMaterial;
-  glove: THREE.MeshStandardMaterial;
-  patch: THREE.MeshStandardMaterial;
+  mask: THREE.MeshPhysicalMaterial;
+  glove: THREE.MeshPhysicalMaterial;
+  patch: THREE.MeshPhysicalMaterial;
   lens: THREE.MeshStandardMaterial;
   skin: THREE.MeshPhysicalMaterial;
   sclera: THREE.MeshStandardMaterial;
@@ -1178,8 +1178,25 @@ function createTacticalTextures(): TacticalTextures {
 }
 
 // ---------------------------------------------------------------------------
-// Shared geometry cache
+// Shared tactical cloth sheen helper & sculpted organic geometry cache
 // ---------------------------------------------------------------------------
+const _clothSheenLift = new THREE.Color(0xd8d6ce);
+
+function setClothSheenColor(baseHex: number, target: THREE.Color, lift = 0.36): void {
+  target.setHex(baseHex).lerp(_clothSheenLift, lift);
+}
+
+interface ClothRing {
+  y: number;
+  rx: number;
+  rz: number;
+  zOff?: number;
+  creaseAmp?: number;
+  creaseFreq?: number;
+  creasePhase?: number;
+  yWave?: number;
+}
+
 class GeoCache {
   private map = new Map<string, THREE.BufferGeometry>();
   box(w: number, h: number, d: number): THREE.BufferGeometry {
@@ -1238,67 +1255,367 @@ class GeoCache {
     }
     return g;
   }
-  /** Extruded SAPI ballistic plate with authentic clipped top corners and chamfered bevels. */
-  sapiPlate(key: string, w: number, h: number, d: number): THREE.BufferGeometry {
-    const k = `sp_${key}`;
+
+  /**
+   * Sculpted multi-ring organic cloth tube builder with elliptical cross-sections,
+   * front/back anatomical offset, and multi-harmonic fabric crease displacement.
+   * Rings must be ordered bottom-to-top (increasing y).
+   */
+  clothTube(
+    key: string,
+    rings: ClothRing[],
+    seg = 18,
+    opts?: { capBottom?: boolean; capTop?: boolean; spiral?: number; vDip?: number }
+  ): THREE.BufferGeometry {
+    const k = `ct_${key}`;
     let g = this.map.get(k);
-    if (!g) {
-      const hw = w * 0.5;
-      const hh = h * 0.5;
-      const cutX = w * 0.24;
-      const cutY = h * 0.26;
-      const shape = new THREE.Shape();
-      shape.moveTo(-hw + 0.012, -hh);
-      shape.lineTo(hw - 0.012, -hh);
-      shape.lineTo(hw, -hh + 0.012);
-      shape.lineTo(hw, hh - cutY);
-      shape.lineTo(hw - cutX, hh);
-      shape.lineTo(-hw + cutX, hh);
-      shape.lineTo(-hw, hh - cutY);
-      shape.lineTo(-hw, -hh + 0.012);
-      shape.closePath();
-      const eg = new THREE.ExtrudeGeometry(shape, {
-        depth: d,
-        bevelEnabled: true,
-        bevelThickness: 0.008,
-        bevelSize: 0.007,
-        bevelSegments: 2,
-      });
-      eg.translate(0, 0, -d * 0.5);
-      eg.computeVertexNormals();
-      g = eg;
-      this.map.set(k, g);
+    if (g) return g;
+
+    const nRings = rings.length;
+    const stride = seg + 1;
+    const yMin = rings[0].y;
+    const yMax = rings[nRings - 1].y;
+    const ySpan = Math.max(1e-4, yMax - yMin);
+    const spiral = opts?.spiral ?? 3.5;
+    const vDip = opts?.vDip ?? 0;
+
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    for (let i = 0; i < nRings; i++) {
+      const r = rings[i];
+      const v = (r.y - yMin) / ySpan;
+      const cAmp = r.creaseAmp ?? 0;
+      const cFreq = r.creaseFreq ?? 5;
+      const cPhase = r.creasePhase ?? i * 0.7;
+      const zOff = r.zOff ?? 0;
+      const yWave = r.yWave ?? 0;
+
+      for (let j = 0; j <= seg; j++) {
+        // Wrap seam vertex j === seg identically to j === 0
+        const theta = j === seg ? 0 : (j / seg) * Math.PI * 2;
+        const sinT = Math.sin(theta);
+        const cosT = Math.cos(theta);
+
+        // Multi-harmonic organic fabric folds (primary + secondary + subtle diagonal drape)
+        const fold1 = Math.sin(theta * cFreq + cPhase + v * spiral);
+        const fold2 = Math.sin(theta * (cFreq + 2) - cPhase * 1.3 + v * spiral * 0.6) * 0.45;
+        const fold3 = Math.cos(theta * 2 + v * 5.2) * 0.25;
+        const disp = cAmp * (fold1 + fold2 + fold3);
+
+        const rx = Math.max(0.002, r.rx + disp);
+        const rz = Math.max(0.002, r.rz + disp);
+        const x = rx * sinT;
+        const z = rz * cosT + zOff;
+        let y = r.y + (yWave !== 0 ? Math.sin(theta * 4 + cPhase) * yWave : 0);
+        if (vDip !== 0 && i === nRings - 1 && cosT > 0.35) {
+          // Subtle front collar V-notch dip
+          y -= Math.pow((cosT - 0.35) / 0.65, 1.6) * vDip;
+        }
+
+        positions.push(x, y, z);
+        uvs.push(j / seg, v);
+      }
     }
+
+    for (let i = 0; i < nRings - 1; i++) {
+      const row0 = i * stride;
+      const row1 = (i + 1) * stride;
+      for (let j = 0; j < seg; j++) {
+        const a = row0 + j;
+        const b = row0 + j + 1;
+        const c = row1 + j + 1;
+        const d = row1 + j;
+        indices.push(a, b, c, a, c, d);
+      }
+    }
+
+    if (opts?.capBottom) {
+      const r0 = rings[0];
+      const bc = positions.length / 3;
+      positions.push(0, r0.y, r0.zOff ?? 0);
+      uvs.push(0.5, 0);
+      for (let j = 0; j < seg; j++) {
+        indices.push(bc, j + 1, j);
+      }
+    }
+
+    if (opts?.capTop) {
+      const rLast = rings[nRings - 1];
+      const base = (nRings - 1) * stride;
+      const tc = positions.length / 3;
+      positions.push(0, rLast.y, rLast.zOff ?? 0);
+      uvs.push(0.5, 1);
+      for (let j = 0; j < seg; j++) {
+        indices.push(tc, base + j, base + j + 1);
+      }
+    }
+
+    g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    g.setIndex(indices);
+    g.computeVertexNormals();
+    this.map.set(k, g);
     return g;
   }
-  /** Sculpted OPS-CORE FAST ballistic helmet shell with high-cut ear arches and rear nape flare. */
+
+  /**
+   * Sculpted pillowed / beveled Cordura cloth pouch, cargo pocket, glove palm, or boot vamp.
+   * Replaces sharp cubic boxes with soft contoured fabric volume and optional surface wrap.
+   */
+  roundedPouch(
+    key: string,
+    w: number,
+    h: number,
+    d: number,
+    puff = 0.34,
+    curveWrap = 0
+  ): THREE.BufferGeometry {
+    const k = `rp_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(w, h, d, 4, 4, 2);
+    const pos = bg.attributes.position;
+    const hw = Math.max(1e-4, w * 0.5);
+    const hh = Math.max(1e-4, h * 0.5);
+    const hd = Math.max(1e-4, d * 0.5);
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const nx = x / hw;
+      const ny = y / hh;
+      const nz = z / hd;
+
+      // Soft superellipsoid corner rounding + slight center fabric pillowing
+      const r2 = nx * nx + ny * ny + nz * nz;
+      const cornerFactor = Math.max(0, r2 - 1.0) / 2.0; // 0 on faces, 1 at corners
+      const shrink = 1.0 - puff * 0.42 * cornerFactor;
+      const swell = 1.0 + puff * 0.12 * Math.max(0, 1.0 - (nx * nx + ny * ny) * 0.5);
+      x *= shrink;
+      y *= shrink;
+      z *= shrink * swell;
+
+      if (curveWrap !== 0) {
+        x += curveWrap * (nz * nz) * hw * 0.45;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /**
+   * Ergonomically curved SAPI ballistic armor plate with authentic clipped top corners,
+   * soft chamfered bevels, and chest/back cylindrical curvature (no flat rigid slab).
+   */
+  curvedSapiPlate(
+    key: string,
+    w: number,
+    h: number,
+    d: number,
+    curveSign: 1 | -1
+  ): THREE.BufferGeometry {
+    const k = `csp_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(w, h, d, 6, 6, 2);
+    const pos = bg.attributes.position;
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const hd = d * 0.5;
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const nx = x / hw;
+      const ny = y / hh;
+      const nz = z / hd;
+
+      // Clipped shooter's-cut upper corners (taper width cleanly above chest midline)
+      if (ny > 0.35) {
+        const t = (ny - 0.35) / 0.65;
+        x *= 1.0 - t * 0.28;
+      }
+      // Slight lower-corner chamfer
+      if (ny < -0.72) {
+        const t = (-0.72 - ny) / 0.28;
+        x *= 1.0 - t * 0.08;
+      }
+      // Chamfered beveled perimeter edge
+      const edgeDist = Math.max(Math.abs(nx), Math.abs(ny));
+      if (edgeDist > 0.72) {
+        const bt = (edgeDist - 0.72) / 0.28;
+        z *= 1.0 - bt * 0.32;
+      }
+      // Ergonomic cylindrical chest/back curvature + subtle upper-chest contour
+      const curveZ = curveSign * (x * x) * 1.45 + curveSign * Math.max(0, ny) * 0.008;
+      z += curveZ + (1.0 - nx * nx * 0.6) * (1.0 - ny * ny * 0.6) * Math.sign(nz) * 0.004;
+
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Rounded, arched padded plate-carrier shoulder strap conforming smoothly over trapezius. */
+  paddedStrap(key: string): THREE.BufferGeometry {
+    const k = `ps_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(0.064, 0.036, 0.23, 3, 2, 10);
+    const pos = bg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const nx = x / 0.032;
+      const ny = y / 0.018;
+      const nz = z / 0.115;
+
+      // Round off strap cross-section into padded Cordura cushion
+      const round = 1.0 - 0.22 * (nx * nx * ny * ny);
+      x *= round;
+      y *= round;
+
+      // Smooth arch over shoulder crest, dipping down into front/rear plate carrier
+      const arch = Math.cos(nz * Math.PI * 0.5) * 0.022 - nz * nz * 0.024;
+      y += arch;
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Curved flank-hugging side cummerbund with beveled edges and subtle MOLLE rib contour. */
+  curvedCummerbund(key: string, side: 1 | -1): THREE.BufferGeometry {
+    const k = `cc_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(0.036, 0.145, 0.225, 2, 6, 8);
+    const pos = bg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const ny = y / 0.0725;
+      const nz = z / 0.1125;
+
+      // Wrap inward toward front & back plates
+      x -= side * (nz * nz) * 0.032;
+      // Subtle tapered waist angle & MOLLE horizontal webbing relief
+      const rib = Math.sin(ny * Math.PI * 3.0) * 0.0022;
+      x += side * rib;
+      // Soft beveled top/bottom edges
+      if (Math.abs(ny) > 0.78) {
+        x *= 0.86;
+      }
+      y *= 1.0 - 0.06 * (nz * nz);
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Unified anatomically sculpted skull, jaw, ear/cheekbone taper, and balaclava cloth contour. */
+  balaclavaHead(key: string): THREE.BufferGeometry {
+    const k = `bh_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const sg = new THREE.SphereGeometry(0.095, 22, 16);
+    const pos = sg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const ny = y / 0.095;
+      const nz = z / 0.095;
+
+      // Cranial oval proportion
+      x *= 0.93;
+      y *= 1.12;
+      z *= 1.03;
+
+      // Tapered anatomical jaw & chin below eye line
+      if (ny < -0.08) {
+        const jt = clamp((-ny - 0.08) / 0.92, 0, 1);
+        x *= 1.0 - jt * 0.34;
+        // Chin projects slightly forward, rear neck tapers in
+        if (nz > -0.1) {
+          z += Math.sin(jt * Math.PI * 0.75) * 0.011;
+        } else {
+          z *= 1.0 - jt * 0.22;
+        }
+        // Subtle organic balaclava fabric folds near lower jaw/neck
+        const fold = Math.sin(Math.atan2(x, z) * 5.0 + ny * 9.0) * 0.0018 * jt;
+        x += Math.sign(x) * fold;
+        z += fold;
+      }
+
+      // Subtle nose bridge & brow ridge contour on front face
+      if (nz > 0.72 && Math.abs(x) < 0.026 && ny > -0.35 && ny < 0.12) {
+        const noseT = Math.cos((x / 0.026) * Math.PI * 0.5) * Math.sin(clamp((0.12 - ny) / 0.47, 0, 1) * Math.PI);
+        z += noseT * 0.012;
+      }
+      // Subtle cheekbone fullness & ear-area taper
+      if (Math.abs(ny) < 0.25 && nz > 0.15 && nz < 0.75) {
+        x *= 1.03;
+      }
+
+      pos.setXYZ(i, x, y, z);
+    }
+    sg.computeVertexNormals();
+    g = sg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Sculpted OPS-CORE FAST ballistic helmet shell with smooth dome curve, high-cut ear arches, and nape flare. */
   fastHelmet(key: string, r: number): THREE.BufferGeometry {
     const k = `fh_${key}`;
     let g = this.map.get(k);
     if (!g) {
-      const sg = new THREE.SphereGeometry(r, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.63);
+      const sg = new THREE.SphereGeometry(r, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.63);
       const pos = sg.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         let x = pos.getX(i);
         let y = pos.getY(i);
         let z = pos.getZ(i);
-        // Cranial oval proportion
+        // Smooth anatomical cranial oval proportion
         x *= 1.02;
+        y *= 1.02;
         z *= 1.12;
         // High-cut ear arch over left & right sides (z near 0, low y)
-        const sideFactor = clamp((Math.abs(x) / r - 0.35) / 0.65, 0, 1);
-        const earWindow = Math.exp(-Math.pow((z / r + 0.04) * 2.1, 2));
-        const rimFactor = clamp((0.028 - y) / 0.075, 0, 1);
-        y += sideFactor * earWindow * rimFactor * 0.042;
-        // Rear occipital nape coverage + subtle flare
-        if (z < -r * 0.35 && y < 0.025) {
-          const backF = clamp((-z / r - 0.35) / 0.75, 0, 1) * clamp((0.025 - y) / 0.06, 0, 1);
+        const sideFactor = smoothstep(0.32, 0.96, Math.abs(x) / r);
+        const earWindow = Math.exp(-Math.pow((z / r + 0.04) * 2.05, 2));
+        const rimFactor = smoothstep(0.032, -0.045, y);
+        y += sideFactor * earWindow * rimFactor * 0.043;
+        // Rear occipital nape coverage + gentle aerodynamic flare
+        if (z < -r * 0.32 && y < 0.028) {
+          const backF = smoothstep(0.32, 1.05, -z / r) * smoothstep(0.028, -0.035, y);
           z -= backF * 0.014;
           y -= backF * 0.01;
         }
         // Subtle front brow visor lip
-        if (z > r * 0.55 && y < 0.03) {
-          const frontF = clamp((z / r - 0.55) / 0.55, 0, 1) * clamp((0.03 - y) / 0.05, 0, 1);
+        if (z > r * 0.52 && y < 0.032) {
+          const frontF = smoothstep(0.52, 1.05, z / r) * smoothstep(0.032, -0.02, y);
           z += frontF * 0.011;
           y += frontF * 0.008;
         }
@@ -1310,6 +1627,86 @@ class GeoCache {
     }
     return g;
   }
+
+  /** Sculpted organic draped shoulder mantle & rear scrim cape for marksman archetype. */
+  drapedMantle(key: string): THREE.BufferGeometry {
+    const k = `dm_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(0.38, 0.045, 0.25, 10, 2, 6);
+    const pos = bg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const nx = x / 0.19;
+      const nz = z / 0.125;
+      // Drape smoothly down over shoulders & back with organic fabric wave ripples
+      y -= nx * nx * 0.042 + Math.max(0, -nz) * 0.022;
+      y += Math.sin(nx * 5.2 + nz * 3.0) * 0.006;
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  drapedCape(key: string): THREE.BufferGeometry {
+    const k = `dc_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(0.30, 0.24, 0.024, 8, 6, 1);
+    const pos = bg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      const y = pos.getY(i);
+      let z = pos.getZ(i);
+      const nx = x / 0.15;
+      const ny = y / 0.12;
+      // Slight flare toward bottom hem + organic hanging cloth waves
+      const hemT = clamp((1 - ny) * 0.5, 0, 1);
+      x *= 1.0 + hemT * 0.12;
+      z -= (1.0 - nx * nx) * 0.016;
+      z += Math.sin(nx * 5.8 + ny * 2.0) * 0.009 * hemT;
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Curved armored shoulder pauldron for breacher archetype. */
+  curvedPauldron(key: string, side: 1 | -1): THREE.BufferGeometry {
+    const k = `cp_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const bg = new THREE.BoxGeometry(0.052, 0.15, 0.145, 2, 5, 6);
+    const pos = bg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const ny = y / 0.075;
+      const nz = z / 0.0725;
+      // Wrap smoothly around deltoid contour
+      x -= side * (nz * nz * 0.026 + Math.max(0, ny) * 0.018);
+      if (Math.abs(ny) > 0.72) {
+        x *= 0.82;
+      }
+      y *= 1.0 - 0.1 * (nz * nz);
+      pos.setXYZ(i, x, y, z);
+    }
+    bg.computeVertexNormals();
+    g = bg;
+    this.map.set(k, g);
+    return g;
+  }
+
   /** Curved open-ended cylindrical arc for wraparound tactical goggles & straps. */
   goggleArc(key: string, r: number, h: number, arcRad: number): THREE.BufferGeometry {
     const k = `ga_${key}`;
@@ -2256,14 +2653,22 @@ export class EnemyManager {
 
   private applyPaletteToEnemy(e: Enemy, pal: Palette): void {
     const tm = e.themeMats;
+    const patchHex = pal.patch ?? DEFAULT_PATCH_COLOR;
     tm.uniform.color.setHex(pal.uniform);
+    setClothSheenColor(pal.uniform, tm.uniform.sheenColor, 0.36);
     tm.pants.color.setHex(pal.pants);
+    setClothSheenColor(pal.pants, tm.pants.sheenColor, 0.34);
     tm.vest.color.setHex(pal.vest);
+    setClothSheenColor(pal.vest, tm.vest.sheenColor, 0.3);
     tm.plate.color.setHex(pal.plate);
+    setClothSheenColor(pal.plate, tm.plate.sheenColor, 0.28);
     tm.helmet.color.setHex(pal.helmet);
     tm.mask.color.setHex(pal.mask);
+    setClothSheenColor(pal.mask, tm.mask.sheenColor, 0.38);
     tm.glove.color.setHex(pal.glove);
-    tm.patch.color.setHex(pal.patch ?? DEFAULT_PATCH_COLOR);
+    setClothSheenColor(pal.glove, tm.glove.sheenColor, 0.28);
+    tm.patch.color.setHex(patchHex);
+    setClothSheenColor(patchHex, tm.patch.sheenColor, 0.32);
     tm.lens.color.setHex(pal.lens);
     tm.lens.emissive.setHex(pal.lens);
     tm.lens.emissiveIntensity =
@@ -2306,28 +2711,64 @@ export class EnemyManager {
       return m;
     };
 
-    const mUniform = mk(pal.uniform, 1.0, 0.0, {
+    const mkCloth = (
+      color: number,
+      rough: number,
+      metal: number,
+      sheen: number,
+      sheenRoughness: number,
+      sheenLift: number,
+      opts?: {
+        map?: THREE.Texture | null;
+        normalMap?: THREE.Texture | null;
+        normalScale?: number;
+        roughnessMap?: THREE.Texture | null;
+        side?: THREE.Side;
+      }
+    ): THREE.MeshPhysicalMaterial => {
+      const ns = opts?.normalScale ?? 0.9;
+      const sheenColor = new THREE.Color();
+      setClothSheenColor(color, sheenColor, sheenLift);
+      const m = new THREE.MeshPhysicalMaterial({
+        color,
+        roughness: rough,
+        metalness: metal,
+        map: opts?.map ?? null,
+        normalMap: opts?.normalMap ?? null,
+        normalScale: new THREE.Vector2(ns, ns),
+        roughnessMap: opts?.roughnessMap ?? null,
+        side: opts?.side ?? THREE.FrontSide,
+        sheen,
+        sheenRoughness,
+        sheenColor,
+      });
+      mats.push(m);
+      return m;
+    };
+
+    // Real woven tactical cloth shading (ripstop uniform, Cordura vest/carrier, balaclava hood)
+    const mUniform = mkCloth(pal.uniform, 1.0, 0.0, 0.52, 0.78, 0.36, {
       map: tex.ripstopMap,
       normalMap: tex.ripstopNormal,
-      normalScale: 0.95,
+      normalScale: 0.98,
       roughnessMap: tex.ripstopRough,
     });
-    const mPants = mk(pal.pants, 1.0, 0.0, {
+    const mPants = mkCloth(pal.pants, 1.0, 0.0, 0.5, 0.8, 0.34, {
       map: tex.ripstopMap,
       normalMap: tex.ripstopNormal,
-      normalScale: 0.95,
+      normalScale: 0.98,
       roughnessMap: tex.ripstopRough,
     });
-    const mVest = mk(pal.vest, 1.0, 0.02, {
+    const mVest = mkCloth(pal.vest, 1.0, 0.02, 0.46, 0.74, 0.3, {
       map: tex.corduraMap,
       normalMap: tex.corduraNormal,
-      normalScale: 1.05,
+      normalScale: 1.08,
       roughnessMap: tex.corduraRough,
     });
-    const mPlate = mk(pal.plate, 0.98, 0.04, {
+    const mPlate = mkCloth(pal.plate, 0.98, 0.04, 0.42, 0.76, 0.28, {
       map: tex.corduraMap,
       normalMap: tex.corduraNormal,
-      normalScale: 1.0,
+      normalScale: 1.02,
       roughnessMap: tex.corduraRough,
     });
     const mHelmet = mk(pal.helmet, 1.0, 0.05, {
@@ -2336,14 +2777,14 @@ export class EnemyManager {
       roughnessMap: tex.helmetRough,
       side: THREE.DoubleSide,
     });
-    const mMask = mk(pal.mask, 1.0, 0.0, {
+    const mMask = mkCloth(pal.mask, 1.0, 0.0, 0.56, 0.84, 0.38, {
       normalMap: tex.ripstopNormal,
-      normalScale: 0.65,
+      normalScale: 0.7,
       roughnessMap: tex.ripstopRough,
     });
-    const mGlove = mk(pal.glove, 0.95, 0.04, {
+    const mGlove = mkCloth(pal.glove, 0.95, 0.04, 0.44, 0.75, 0.28, {
       normalMap: tex.corduraNormal,
-      normalScale: 0.75,
+      normalScale: 0.78,
       roughnessMap: tex.corduraRough,
     });
     const mBoot = mk(0x1b1814, 0.92, 0.04, {
@@ -2385,7 +2826,7 @@ export class EnemyManager {
       normalScale: 0.55,
       roughnessMap: tex.gearRough,
     });
-    const mPatch = mk(pal.patch ?? DEFAULT_PATCH_COLOR, 0.9, 0.0, {
+    const mPatch = mkCloth(pal.patch ?? DEFAULT_PATCH_COLOR, 0.9, 0.0, 0.42, 0.82, 0.32, {
       normalMap: tex.corduraNormal,
       normalScale: 0.7,
     });
@@ -2431,19 +2872,20 @@ export class EnemyManager {
     root.name = `enemy-${index}`;
     const pelvis = grp(root, 0, 0.95, 0);
 
-    // --- pelvis & tactical battle belt ---
+    // --- sculpted trouser pelvis & contoured tactical battle belt ---
     const pelvisMesh = part(
       pelvis,
-      geo.lathe(
-        'pelvis',
+      geo.clothTube(
+        'pelvisCloth',
         [
-          [0.055, -0.11],
-          [0.125, -0.07],
-          [0.146, -0.01],
-          [0.142, 0.05],
-          [0.132, 0.09],
+          { y: -0.115, rx: 0.062, rz: 0.068, creaseAmp: 0.002, creaseFreq: 4 },
+          { y: -0.072, rx: 0.128, rz: 0.132, zOff: -0.006, creaseAmp: 0.004, creaseFreq: 6 },
+          { y: -0.012, rx: 0.148, rz: 0.148, zOff: -0.004, creaseAmp: 0.0042, creaseFreq: 5 },
+          { y: 0.045, rx: 0.143, rz: 0.142, creaseAmp: 0.0035, creaseFreq: 6 },
+          { y: 0.092, rx: 0.132, rz: 0.132, creaseAmp: 0.002, creaseFreq: 5 },
         ],
-        16
+        18,
+        { capBottom: true, spiral: 2.2 }
       ),
       mPants,
       0,
@@ -2455,15 +2897,16 @@ export class EnemyManager {
     // Contoured battle belt + Cobra quick-release buckle
     const beltMesh = part(
       pelvis,
-      geo.lathe(
-        'belt',
+      geo.clothTube(
+        'beltContour',
         [
-          [0.146, 0.025],
-          [0.154, 0.032],
-          [0.154, 0.082],
-          [0.146, 0.088],
+          { y: 0.024, rx: 0.148, rz: 0.148 },
+          { y: 0.034, rx: 0.156, rz: 0.156, creaseAmp: 0.0012, creaseFreq: 8 },
+          { y: 0.078, rx: 0.156, rz: 0.156, creaseAmp: 0.0012, creaseFreq: 8 },
+          { y: 0.088, rx: 0.148, rz: 0.148 },
         ],
-        18
+        20,
+        { spiral: 0 }
       ),
       mVest,
       0,
@@ -2471,32 +2914,36 @@ export class EnemyManager {
       0
     );
     beltMesh.scale.set(1.25, 1, 0.8);
-    part(pelvis, geo.box(0.056, 0.044, 0.018), mMetal, 0, 0.057, 0.125); // Cobra buckle body
+    part(pelvis, geo.roundedPouch('beltBuckle', 0.056, 0.044, 0.018, 0.25), mMetal, 0, 0.057, 0.125);
     part(pelvis, geo.box(0.024, 0.032, 0.022), mBrass, 0, 0.057, 0.126); // buckle latch
-    // Belt gear: right-side polymer holster, left-side dump pouch, rear IFAK med pouch
-    part(pelvis, geo.box(0.055, 0.12, 0.075), mPoly, 0.19, -0.015, 0.025).rotation.z = -0.1;
-    part(pelvis, geo.box(0.055, 0.11, 0.09), mVest, -0.188, -0.01, -0.015).rotation.z = 0.08;
-    part(pelvis, geo.box(0.13, 0.095, 0.06), mVest, 0, 0.045, -0.132); // rear IFAK
+    // Contoured belt gear: right-side polymer holster, left-side dump pouch, rear IFAK med pouch
+    part(pelvis, geo.roundedPouch('holster', 0.055, 0.12, 0.075, 0.32), mPoly, 0.19, -0.015, 0.025).rotation.z = -0.1;
+    part(pelvis, geo.roundedPouch('dumpPouch', 0.058, 0.112, 0.092, 0.42), mVest, -0.188, -0.01, -0.015).rotation.z = 0.08;
+    part(pelvis, geo.roundedPouch('ifakPouch', 0.132, 0.095, 0.062, 0.38), mVest, 0, 0.045, -0.132); // rear IFAK
     part(pelvis, geo.box(0.04, 0.018, 0.064), mPoly, 0, 0.045, -0.133); // IFAK cross strap
 
-    // --- anatomical chest + tactical plate carrier ---
+    // --- sculpted organic combat jacket / shirt torso + contoured plate carrier ---
     const chest = grp(pelvis, 0, 0.05, 0);
-    // Tapered abdomen -> ribcage -> broad upper chest/shoulders (oval cross-section)
+    // Anatomically tapered chest-to-waist silhouette with flared jacket hem below the belt & organic cloth folds
     const torsoMesh = part(
       chest,
-      geo.lathe(
-        'torso',
+      geo.clothTube(
+        'torsoCloth',
         [
-          [0.128, 0.0],
-          [0.136, 0.08],
-          [0.148, 0.18],
-          [0.165, 0.3],
-          [0.174, 0.4],
-          [0.158, 0.47],
-          [0.095, 0.505],
-          [0.068, 0.525],
+          { y: -0.095, rx: 0.146, rz: 0.148, creaseAmp: 0.0052, creaseFreq: 6, yWave: 0.004 }, // gently flared jacket hem
+          { y: -0.048, rx: 0.139, rz: 0.141, creaseAmp: 0.0045, creaseFreq: 6 },
+          { y: 0.006, rx: 0.129, rz: 0.13, creaseAmp: 0.0058, creaseFreq: 7 }, // waist belt cinch gather
+          { y: 0.068, rx: 0.138, rz: 0.141, zOff: 0.002, creaseAmp: 0.005, creaseFreq: 6 }, // waist blouse folds
+          { y: 0.15, rx: 0.148, rz: 0.15, zOff: 0.003, creaseAmp: 0.0038, creaseFreq: 5 },
+          { y: 0.245, rx: 0.162, rz: 0.166, zOff: 0.006, creaseAmp: 0.0032, creaseFreq: 5 }, // ribcage
+          { y: 0.345, rx: 0.175, rz: 0.177, zOff: 0.009, creaseAmp: 0.0028, creaseFreq: 4 }, // broad chest fullness
+          { y: 0.422, rx: 0.178, rz: 0.172, zOff: 0.004, creaseAmp: 0.0026, creaseFreq: 5 }, // upper chest / deltoid line
+          { y: 0.474, rx: 0.154, rz: 0.144, zOff: -0.002, creaseAmp: 0.0022, creaseFreq: 5 }, // trapezius slope
+          { y: 0.508, rx: 0.096, rz: 0.098, creaseAmp: 0.0016, creaseFreq: 5 },
+          { y: 0.528, rx: 0.068, rz: 0.07 },
         ],
-        18
+        22,
+        { capBottom: false, capTop: true, spiral: 2.8 }
       ),
       mUniform,
       0,
@@ -2505,17 +2952,19 @@ export class EnemyManager {
     );
     torsoMesh.scale.set(1.24, 1, 0.78);
 
-    // Combat shirt stand-up collar
+    // Upturned organic combat shirt stand-up collar with front zipper dip & soft rolled folds
     const collar = part(
       chest,
-      geo.lathe(
-        'collar',
+      geo.clothTube(
+        'collarCloth',
         [
-          [0.072, 0.495],
-          [0.068, 0.545],
-          [0.062, 0.55],
+          { y: 0.494, rx: 0.074, rz: 0.076, creaseAmp: 0.0018, creaseFreq: 5 },
+          { y: 0.524, rx: 0.072, rz: 0.074, creaseAmp: 0.0022, creaseFreq: 6 },
+          { y: 0.552, rx: 0.07, rz: 0.072, creaseAmp: 0.002, creaseFreq: 6 },
+          { y: 0.558, rx: 0.064, rz: 0.066 },
         ],
-        14
+        18,
+        { spiral: 1.5, vDip: 0.015 }
       ),
       mUniform,
       0,
@@ -2524,90 +2973,103 @@ export class EnemyManager {
     );
     collar.scale.set(1.06, 1, 1.0);
 
-    // Front & rear SAPI ballistic plates (angled to match chest contour)
-    const frontPlate = part(chest, geo.sapiPlate('sapiF', 0.27, 0.33, 0.036), mPlate, 0, 0.31, 0.122);
+    // Ergonomically curved, chamfered SAPI front & back armor plates hugging chest contour
+    const frontPlate = part(chest, geo.curvedSapiPlate('sapiF', 0.275, 0.33, 0.038, -1), mPlate, 0, 0.31, 0.126);
     frontPlate.rotation.x = -0.06;
-    const backPlate = part(chest, geo.sapiPlate('sapiB', 0.27, 0.33, 0.034), mPlate, 0, 0.31, -0.118);
+    const backPlate = part(chest, geo.curvedSapiPlate('sapiB', 0.275, 0.33, 0.036, 1), mPlate, 0, 0.31, -0.122);
     backPlate.rotation.x = 0.05;
 
-    // Padded shoulder straps + routing clips
+    // Rounded arched padded shoulder straps + routing clips
     for (const sx of [-1, 1]) {
-      const strap = part(chest, geo.box(0.062, 0.042, 0.215), mVest, sx * 0.105, 0.492, 0.0);
+      const strap = part(chest, geo.paddedStrap('shoulderStrap'), mVest, sx * 0.106, 0.492, 0.0);
       strap.rotation.z = -sx * 0.18;
-      part(chest, geo.box(0.068, 0.02, 0.042), mPoly, sx * 0.105, 0.455, 0.105).rotation.x = -0.25;
+      part(chest, geo.roundedPouch('strapClip', 0.068, 0.02, 0.042, 0.26), mPoly, sx * 0.105, 0.455, 0.108).rotation.x = -0.25;
     }
 
-    // Skeletonized / MOLLE side cummerbund wrapping the flanks
+    // Curved ergonomic MOLLE side cummerbund wrapping the flanks + contoured side plate pockets
     for (const sx of [-1, 1]) {
-      const cumb = part(chest, geo.box(0.042, 0.145, 0.215), mVest, sx * 0.18, 0.205, 0.0);
+      const cumb = part(
+        chest,
+        geo.curvedCummerbund(sx < 0 ? 'cumbL' : 'cumbR', sx as 1 | -1),
+        mVest,
+        sx * 0.184,
+        0.205,
+        0.0
+      );
       cumb.rotation.z = sx * 0.06;
-      // Side ballistic plate / utility pocket
-      part(chest, geo.box(0.032, 0.115, 0.11), mPlate, sx * 0.202, 0.205, 0.015);
+      part(
+        chest,
+        geo.roundedPouch('sidePlate', 0.034, 0.115, 0.112, 0.36),
+        mPlate,
+        sx * 0.202,
+        0.205,
+        0.015
+      );
     }
 
-    // Triple rifle magazine pouches on front plate + bungee cords + peeking curved mag tops
+    // Triple contoured rifle magazine pouches on front plate + peeking curved mag tops
     for (let i = -1; i <= 1; i++) {
       const mx = i * 0.082;
-      const pouch = part(chest, geo.box(0.072, 0.135, 0.046), mVest, mx, 0.205, 0.156);
+      const mz = 0.158 - Math.abs(i) * 0.008;
+      const pouch = part(chest, geo.roundedPouch('magPouch', 0.072, 0.135, 0.048, 0.36), mVest, mx, 0.205, mz);
       pouch.rotation.x = -0.06;
-      // Peeking dark rifle magazine top
-      const magTop = part(chest, geo.box(0.054, 0.045, 0.028), mPoly, mx, 0.282, 0.153);
+      pouch.rotation.y = i * 0.14;
+      const magTop = part(chest, geo.roundedPouch('magTop', 0.054, 0.045, 0.028, 0.22), mPoly, mx, 0.282, mz - 0.003);
       magTop.rotation.x = -0.12;
-      // Horizontal MOLLE retention band
-      part(chest, geo.box(0.074, 0.018, 0.05), mPoly, mx, 0.225, 0.158).rotation.x = -0.06;
+      magTop.rotation.y = i * 0.14;
+      const band = part(chest, geo.box(0.074, 0.018, 0.05), mPoly, mx, 0.225, mz + 0.002);
+      band.rotation.x = -0.06;
+      band.rotation.y = i * 0.14;
     }
 
     // Upper chest admin pouch + subdued IR/flag Velcro patch
-    part(chest, geo.box(0.145, 0.078, 0.022), mVest, 0, 0.375, 0.143).rotation.x = -0.06;
-    part(chest, geo.box(0.088, 0.046, 0.008), mPatch, 0, 0.382, 0.154).rotation.x = -0.06;
+    part(chest, geo.roundedPouch('adminPouch', 0.148, 0.078, 0.024, 0.34), mVest, 0, 0.375, 0.145).rotation.x = -0.06;
+    part(chest, geo.box(0.088, 0.046, 0.008), mPatch, 0, 0.382, 0.157).rotation.x = -0.06;
 
     // PRC-152 tactical radio pouch on rear-left flank + thin whip antenna + chest PTT mic
-    part(chest, geo.box(0.058, 0.145, 0.048), mPoly, -0.175, 0.29, -0.085).rotation.y = 0.25;
+    part(chest, geo.roundedPouch('radioPouch', 0.058, 0.145, 0.05, 0.32), mPoly, -0.176, 0.29, -0.085).rotation.y = 0.25;
     const ant = part(chest, geo.cyl(0.0028, 0.0042, 0.34, 6), mMetal, -0.168, 0.525, -0.092);
     ant.rotation.x = -0.12;
     ant.rotation.z = 0.06;
-    part(chest, geo.box(0.036, 0.048, 0.024), mPoly, -0.112, 0.425, 0.138); // PTT clip
+    part(chest, geo.roundedPouch('pttMic', 0.036, 0.048, 0.024, 0.28), mPoly, -0.112, 0.425, 0.138);
 
-    // Rear compact assault / hydration pack + drag handle
-    part(chest, geo.box(0.21, 0.26, 0.072), mVest, 0, 0.305, -0.162).rotation.x = 0.05;
-    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.36, -0.165); // compression strap
-    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.24, -0.165);
+    // Rear compact assault / hydration pack (soft pillowed Cordura profile) + drag handle
+    part(chest, geo.roundedPouch('assaultPack', 0.215, 0.265, 0.076, 0.4), mVest, 0, 0.305, -0.164).rotation.x = 0.05;
+    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.36, -0.166); // compression strap
+    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.24, -0.166);
     part(chest, geo.box(0.1, 0.018, 0.026), mPoly, 0, 0.462, -0.132); // drag handle
 
-    // --- neck + contoured head + OPS-CORE FAST helmet ---
+    // --- sculpted neck gaiter + contoured anatomical head + OPS-CORE FAST helmet ---
     const neck = grp(chest, 0, 0.52, 0);
-    part(neck, geo.cyl(0.048, 0.058, 0.11, 12), mMask, 0, 0.04, 0); // balaclava gaiter neck
-    // Subtle biological skin collar/throat seam peeking between combat shirt collar and gaiter
-    part(neck, geo.cyl(0.052, 0.056, 0.022, 12), mSkin, 0, 0.022, 0.002);
-    const head = grp(neck, 0, 0.125, 0);
-
-    // Contoured cranium + tapered jaw/chin wrapped in matte balaclava
-    const skull = part(head, geo.sphere(0.092, 16, 12), mMask, 0, 0.012, -0.004);
-    skull.scale.set(0.94, 1.06, 1.04);
-    const jaw = part(
-      head,
-      geo.lathe(
-        'jaw',
+    // Organic scrunched balaclava neck gaiter with soft fabric folds
+    part(
+      neck,
+      geo.clothTube(
+        'gaiterCloth',
         [
-          [0.036, -0.098],
-          [0.062, -0.068],
-          [0.078, -0.025],
-          [0.084, 0.012],
+          { y: -0.012, rx: 0.06, rz: 0.062, creaseAmp: 0.0028, creaseFreq: 5 },
+          { y: 0.025, rx: 0.054, rz: 0.056, creaseAmp: 0.0032, creaseFreq: 6 },
+          { y: 0.062, rx: 0.052, rz: 0.054, creaseAmp: 0.0026, creaseFreq: 5 },
+          { y: 0.098, rx: 0.049, rz: 0.051, creaseAmp: 0.0018, creaseFreq: 4 },
         ],
-        14
+        16,
+        { spiral: 1.8 }
       ),
       mMask,
       0,
-      -0.006,
-      0.01
+      0,
+      0
     );
-    jaw.scale.set(0.9, 1, 1.0);
-    // Subtle nose bridge & exposed warm skin eye/brow cutout behind goggles
-    part(head, geo.box(0.026, 0.038, 0.022), mMask, 0, -0.018, 0.088).rotation.x = -0.18;
+    // Subtle biological skin collar/throat seam peeking between combat shirt collar and gaiter
+    part(neck, geo.cyl(0.053, 0.057, 0.02, 12), mSkin, 0, 0.022, 0.002);
+    const head = grp(neck, 0, 0.125, 0);
+
+    // Unified anatomically sculpted skull, ear/cheekbone taper, jaw & balaclava cloth contour
+    part(head, geo.balaclavaHead('balaclavaHead'), mMask, 0, 0.006, 0.0);
+    // Exposed warm skin eye/brow cutout behind goggles + subtle nose bridge
     const eyeStrip = part(head, geo.goggleArc('eyeSkin', 0.092, 0.038, 1.32), mSkin, 0, 0.006, 0.006);
     eyeStrip.rotation.y = 0;
-    // Subtle warm skin upper nose bridge & cheekbone highlights inside balaclava cutout
-    part(head, geo.box(0.014, 0.022, 0.016), mSkin, 0, 0.004, 0.089);
+    part(head, geo.roundedPouch('noseSkin', 0.014, 0.022, 0.016, 0.42), mSkin, 0, 0.004, 0.089);
 
     // Expressive anatomical eyes behind tactical goggles with organic blinking eyelids & brow ridges
     const makeEye = (sx: number): { lid: THREE.Mesh; brow: THREE.Mesh } => {
@@ -2650,7 +3112,7 @@ export class EnemyManager {
     // OPS-CORE FAST high-cut ballistic helmet
     part(head, geo.fastHelmet('fastShell', 0.108), mHelmet, 0, 0.022, -0.004);
     // Front Wilcox NVG mount shroud
-    part(head, geo.box(0.052, 0.056, 0.024), mMetal, 0, 0.068, 0.112).rotation.x = -0.22;
+    part(head, geo.roundedPouch('nvgShroud', 0.052, 0.056, 0.024, 0.24), mMetal, 0, 0.068, 0.112).rotation.x = -0.22;
     part(head, geo.box(0.032, 0.034, 0.028), mPoly, 0, 0.068, 0.118).rotation.x = -0.22;
     // Optional stowed dual-tube NVG mount on alternating operators
     if (pal.stowedNvg) {
@@ -2666,8 +3128,8 @@ export class EnemyManager {
       rail.rotation.y = sx * 0.08;
       rail.rotation.x = -0.06;
     }
-    // Rear counterweight battery pack + top-rear IR strobe
-    part(head, geo.box(0.088, 0.046, 0.032), mVest, 0, 0.02, -0.118).rotation.x = 0.16;
+    // Rear counterweight battery pouch + top-rear IR strobe
+    part(head, geo.roundedPouch('counterweight', 0.088, 0.046, 0.034, 0.36), mVest, 0, 0.02, -0.118).rotation.x = 0.16;
     part(head, geo.box(0.034, 0.018, 0.048), mPoly, 0, 0.125, -0.032);
     // Peltor ComTac ear-pro headset cups nestled in the high-cut ear arches + boom mic
     for (const sx of [-1, 1]) {
@@ -2682,43 +3144,51 @@ export class EnemyManager {
     micArm.rotation.z = -0.45;
     part(head, geo.sphere(0.009, 6, 6), mRubber, -0.046, -0.052, 0.082);
 
-    // Archetype-specific subtle tactical silhouette accents
+    // Archetype-specific contoured silhouette accents
     if (archetype === 'breacher') {
-      // Heavy ballistic face visor shield + reinforced throat guard + armored shoulder pauldrons
+      // Heavy ballistic face visor shield + contoured throat guard + curved armored shoulder pauldrons
       part(head, geo.goggleArc('breachVisorFrame', 0.114, 0.078, 2.05), mPlate, 0, -0.004, 0.012);
       const bvLens = part(head, geo.goggleArc('breachVisorLens', 0.117, 0.062, 1.88), mLens, 0, -0.004, 0.015);
       bvLens.castShadow = false;
-      part(chest, geo.box(0.19, 0.075, 0.055), mPlate, 0, 0.465, 0.118).rotation.x = -0.22; // throat guard
+      part(chest, geo.roundedPouch('throatGuard', 0.19, 0.075, 0.052, 0.36), mPlate, 0, 0.465, 0.118).rotation.x = -0.22;
       for (const sx of [-1, 1]) {
-        const pauldron = part(chest, geo.box(0.068, 0.145, 0.14), mPlate, sx * 0.235, 0.42, 0);
-        pauldron.rotation.z = -sx * 0.18;
+        const pauldron = part(
+          chest,
+          geo.curvedPauldron(sx < 0 ? 'pauldronL' : 'pauldronR', sx as 1 | -1),
+          mPlate,
+          sx * 0.236,
+          0.42,
+          0
+        );
+        pauldron.rotation.z = -sx * 0.16;
       }
     } else if (archetype === 'marksman') {
-      // Olive/tan overwatch scrim hood drape + shoulder mantle
+      // Olive/tan overwatch scrim hood drape + sculpted organic shoulder mantle & rear cape
       const hoodCrown = part(head, geo.fastHelmet('marksmanHood', 0.115), mUniform, 0, 0.028, -0.01);
       hoodCrown.scale.set(1.04, 1.03, 1.06);
-      part(chest, geo.box(0.36, 0.055, 0.24), mUniform, 0, 0.495, -0.035).rotation.x = 0.08;
-      part(chest, geo.box(0.29, 0.21, 0.035), mUniform, 0, 0.37, -0.175).rotation.x = 0.12;
+      part(chest, geo.drapedMantle('marksmanMantle'), mUniform, 0, 0.502, -0.032).rotation.x = 0.06;
+      part(chest, geo.drapedCape('marksmanCape'), mUniform, 0, 0.365, -0.178).rotation.x = 0.12;
     }
 
-    // --- arms (rounded deltoids, tapered sleeves, elbow pads, gloved hands) ---
+    // --- organic fabric sleeves (rounded deltoids, elbow bunching, gathered cuffs, sculpted gloved hands) ---
     const makeArm = (side: number) => {
       const sh = grp(chest, side * 0.21, 0.44, 0);
-      // Deltoid / shoulder cap
-      const delt = part(sh, geo.sphere(0.066, 12, 10), mUniform, 0, -0.01, 0);
-      delt.scale.set(0.95, 1.06, 0.96);
-      // Tapered upper arm
+      // Sculpted upper sleeve with integrated rounded deltoid cap & elbow bunching wrinkles
       part(
         sh,
-        geo.lathe(
-          'uarm',
+        geo.clothTube(
+          'uarmCloth',
           [
-            [0.042, -L_UARM],
-            [0.048, -L_UARM * 0.65],
-            [0.055, -L_UARM * 0.3],
-            [0.056, -0.02],
+            { y: -L_UARM, rx: 0.045, rz: 0.046, creaseAmp: 0.0042, creaseFreq: 6 }, // elbow gather
+            { y: -L_UARM * 0.8, rx: 0.051, rz: 0.052, creaseAmp: 0.0048, creaseFreq: 5 }, // elbow fold bunching
+            { y: -L_UARM * 0.54, rx: 0.05, rz: 0.053, creaseAmp: 0.0032, creaseFreq: 4 }, // bicep drape
+            { y: -L_UARM * 0.24, rx: 0.057, rz: 0.059, creaseAmp: 0.0028, creaseFreq: 4 }, // upper bicep
+            { y: -0.018, rx: 0.064, rz: 0.065, creaseAmp: 0.0022, creaseFreq: 5 }, // deltoid swell
+            { y: 0.02, rx: 0.052, rz: 0.053 }, // rounded deltoid cap
+            { y: 0.044, rx: 0.022, rz: 0.022 },
           ],
-          12
+          16,
+          { capTop: true, spiral: 3.6 }
         ),
         mUniform,
         0,
@@ -2726,135 +3196,165 @@ export class EnemyManager {
         0
       );
       // Shoulder sleeve Velcro patch
-      part(sh, geo.box(0.01, 0.058, 0.048), mPatch, side * 0.054, -0.095, 0);
+      part(sh, geo.roundedPouch('sleevePatch', 0.012, 0.058, 0.048, 0.24), mPatch, side * 0.056, -0.095, 0);
 
       const el = grp(sh, 0, -L_UARM, 0);
-      // Elbow joint + contoured hard-shell tactical elbow pad
-      part(el, geo.sphere(0.043, 10, 8), mUniform, 0, 0, 0);
+      // Elbow cloth joint blend + contoured hard-shell tactical elbow pad
+      part(el, geo.sphere(0.044, 10, 8), mUniform, 0, 0, 0);
       const epad = part(el, geo.sphere(0.044, 10, 8), mPoly, side * 0.008, -0.005, -0.024);
       epad.scale.set(0.84, 1.08, 0.62);
 
-      // Tapered forearm
+      // Sculpted forearm sleeve with elbow bend wrinkles & gathered/bloused wrist cuff
       part(
         el,
-        geo.lathe(
-          'farm',
+        geo.clothTube(
+          'farmCloth',
           [
-            [0.031, -L_FARM],
-            [0.037, -L_FARM * 0.55],
-            [0.044, -L_FARM * 0.2],
-            [0.042, 0.0],
+            { y: -L_FARM + 0.016, rx: 0.033, rz: 0.034, creaseAmp: 0.002, creaseFreq: 6 }, // cinched wrist cuff edge
+            { y: -L_FARM + 0.036, rx: 0.04, rz: 0.041, creaseAmp: 0.0044, creaseFreq: 6 }, // gathered cuff blouse
+            { y: -L_FARM * 0.62, rx: 0.038, rz: 0.04, creaseAmp: 0.003, creaseFreq: 5 }, // tapered forearm
+            { y: -L_FARM * 0.28, rx: 0.046, rz: 0.048, creaseAmp: 0.0034, creaseFreq: 5 }, // forearm fullness
+            { y: -0.022, rx: 0.046, rz: 0.047, creaseAmp: 0.0044, creaseFreq: 6 }, // elbow crease folds
+            { y: 0.012, rx: 0.041, rz: 0.042 },
           ],
-          12
+          16,
+          { spiral: 3.2 }
         ),
         mUniform,
         0,
         0,
         0
       );
-      // Subtle exposed skin wrist band between combat shirt cuff and tactical glove
-      part(el, geo.cyl(0.032, 0.031, 0.024, 10), mSkin, 0, -L_FARM + 0.008, 0);
+      // Exposed biological skin wrist transitioning naturally from gathered cuff into gloved hand
+      part(el, geo.cyl(0.031, 0.03, 0.024, 10), mSkin, 0, -L_FARM + 0.008, 0);
       // Tactical wristwatch on left wrist
       if (side < 0) {
-        part(el, geo.cyl(0.035, 0.035, 0.022, 10), mRubber, 0, -L_FARM + 0.03, 0);
+        part(el, geo.cyl(0.035, 0.035, 0.02, 10), mRubber, 0, -L_FARM + 0.028, 0);
       }
 
       const wr = grp(el, 0, -L_FARM, 0);
-      // Sculpted tactical gloved hand (palm, knuckle guard, thumb, curled grip fingers)
-      part(wr, geo.box(0.064, 0.072, 0.036), mGlove, 0, -0.036, 0);
-      part(wr, geo.box(0.066, 0.018, 0.02), mPoly, 0, -0.052, -0.012); // carbon knuckle guard
-      const thumb = part(wr, geo.box(0.022, 0.045, 0.022), mGlove, -side * 0.032, -0.04, 0.018);
+      // Sculpted ergonomic gloved hand (contoured palm, molded knuckle guard, anatomical thumb, curled grip fingers)
+      part(wr, geo.roundedPouch('glovePalm', 0.062, 0.072, 0.034, 0.42), mGlove, 0, -0.036, 0);
+      part(wr, geo.roundedPouch('knuckleGuard', 0.064, 0.018, 0.02, 0.45), mPoly, 0, -0.052, -0.012);
+      const thumb = part(wr, geo.capsule(0.011, 0.024), mGlove, -side * 0.031, -0.04, 0.018);
       thumb.rotation.z = side * 0.45;
       thumb.rotation.x = -0.3;
-      const fingers = part(wr, geo.box(0.062, 0.036, 0.038), mGlove, 0, -0.076, 0.014);
+      const fingers = part(wr, geo.roundedPouch('gloveFingers', 0.058, 0.036, 0.036, 0.44), mGlove, 0, -0.074, 0.014);
       fingers.rotation.x = -0.45;
       return { sh, el, wr };
     };
     const armL = makeArm(-1);
     const armR = makeArm(1);
 
-    // --- legs (tapered thighs, cargo pockets, hard-shell knee pads, calves, combat boots) ---
+    // --- organic combat trousers (tapered thighs, knee creases, cargo pockets, bloused cuffs, contoured boots) ---
     const makeLeg = (side: number) => {
       const hip = grp(pelvis, side * 0.098, -0.05, 0);
-      // Hip/glute cap
+      // Hip/glute cloth join
       const hipCap = part(hip, geo.sphere(0.084, 12, 8), mPants, 0, -0.01, 0);
       hipCap.scale.set(0.98, 0.9, 1.05);
-      // Anatomically tapered thigh
+      // Sculpted organic combat trouser thigh with quad/hamstring drape & supra-knee fold creases
       const thigh = part(
         hip,
-        geo.lathe(
-          'thigh',
+        geo.clothTube(
+          'thighCloth',
           [
-            [0.06, -L_THIGH],
-            [0.068, -L_THIGH * 0.65],
-            [0.08, -L_THIGH * 0.3],
-            [0.086, -0.02],
+            { y: -L_THIGH, rx: 0.061, rz: 0.064, creaseAmp: 0.0044, creaseFreq: 6 }, // knee-top crease
+            { y: -L_THIGH * 0.8, rx: 0.069, rz: 0.073, creaseAmp: 0.0054, creaseFreq: 6 }, // knee-fold bunching
+            { y: -L_THIGH * 0.54, rx: 0.076, rz: 0.083, zOff: 0.004, creaseAmp: 0.0038, creaseFreq: 5 }, // mid-thigh drape
+            { y: -L_THIGH * 0.24, rx: 0.084, rz: 0.09, zOff: 0.002, creaseAmp: 0.003, creaseFreq: 5 }, // upper thigh
+            { y: 0.012, rx: 0.081, rz: 0.085 },
           ],
-          14
+          18,
+          { capTop: true, spiral: 3.0 }
         ),
         mPants,
         0,
         0,
         0
       );
-      thigh.scale.set(0.96, 1, 1.06);
+      thigh.scale.set(0.97, 1, 1.03);
 
-      // Angled cargo trouser pockets on both outer thighs
-      const cargo = part(hip, geo.box(0.032, 0.145, 0.115), mPants, side * 0.074, -0.195, 0.008);
+      // Sculpted rounded/tapered cargo trouser pockets conforming to outer thighs
+      const cargo = part(
+        hip,
+        geo.roundedPouch(side < 0 ? 'cargoL' : 'cargoR', 0.036, 0.145, 0.118, 0.4, -side),
+        mPants,
+        side * 0.075,
+        -0.195,
+        0.008
+      );
       cargo.rotation.z = -side * 0.05;
       if (side > 0) {
-        // Right-thigh drop-leg subload pouch + horizontal thigh retention straps
-        part(hip, geo.box(0.042, 0.13, 0.095), mVest, 0.094, -0.185, 0.015);
-        part(hip, geo.cyl(0.081, 0.081, 0.02, 12), mPoly, 0, -0.15, 0).scale.set(1.0, 1, 1.08);
-        part(hip, geo.cyl(0.075, 0.075, 0.02, 12), mPoly, 0, -0.23, 0).scale.set(1.0, 1, 1.08);
+        // Right-thigh contoured drop-leg subload pouch + horizontal thigh retention straps
+        part(hip, geo.roundedPouch('dropPouch', 0.044, 0.132, 0.096, 0.36), mVest, 0.095, -0.185, 0.015);
+        part(hip, geo.cyl(0.081, 0.081, 0.02, 14), mPoly, 0, -0.15, 0).scale.set(1.0, 1, 1.08);
+        part(hip, geo.cyl(0.075, 0.075, 0.02, 14), mPoly, 0, -0.23, 0).scale.set(1.0, 1, 1.08);
       }
 
       const knee = grp(hip, 0, -L_THIGH, 0);
-      part(knee, geo.sphere(0.06, 10, 8), mPants, 0, 0, 0);
-      // Hard-shell tactical knee pad (curved cap + backing + rear straps)
+      part(knee, geo.sphere(0.061, 12, 8), mPants, 0, 0, 0);
+      // Hard-shell tactical knee pad (curved cap + rear straps)
       const kShell = part(knee, geo.sphere(0.056, 12, 8), mPoly, 0, 0.0, 0.048);
       kShell.scale.set(0.92, 1.12, 0.52);
-      part(knee, geo.cyl(0.061, 0.061, 0.016, 12), mVest, 0, 0.026, -0.004);
-      part(knee, geo.cyl(0.059, 0.059, 0.016, 12), mVest, 0, -0.026, -0.004);
+      part(knee, geo.cyl(0.061, 0.061, 0.016, 14), mVest, 0, 0.026, -0.004);
+      part(knee, geo.cyl(0.059, 0.059, 0.016, 14), mVest, 0, -0.026, -0.004);
 
-      // Anatomically tapered calf / shin with bloused trouser cuff above the boot
+      // Sculpted combat trouser calf with behind-knee creases & organic bloused ankle cuff over boot
       const shin = part(
         knee,
-        geo.lathe(
-          'shin',
+        geo.clothTube(
+          'calfCloth',
           [
-            [0.045, -L_SHIN],
-            [0.054, -L_SHIN + 0.045], // bloused cuff fold
-            [0.049, -L_SHIN + 0.09],
-            [0.062, -L_SHIN * 0.42], // calf swell
-            [0.061, -L_SHIN * 0.22],
-            [0.057, 0.0],
+            { y: -L_SHIN + 0.012, rx: 0.047, rz: 0.049, creaseAmp: 0.0024, creaseFreq: 6 }, // tucked boot rim
+            { y: -L_SHIN + 0.042, rx: 0.059, rz: 0.061, creaseAmp: 0.0058, creaseFreq: 7, yWave: 0.003 }, // bloused ankle cuff fold
+            { y: -L_SHIN + 0.088, rx: 0.051, rz: 0.054, creaseAmp: 0.0046, creaseFreq: 6 }, // lower shin gather
+            { y: -L_SHIN * 0.44, rx: 0.063, rz: 0.068, zOff: -0.005, creaseAmp: 0.0032, creaseFreq: 5 }, // calf swell
+            { y: -L_SHIN * 0.18, rx: 0.062, rz: 0.066, creaseAmp: 0.0045, creaseFreq: 6 }, // behind-knee crease
+            { y: 0.012, rx: 0.058, rz: 0.06 },
           ],
-          14
+          18,
+          { spiral: 3.1 }
         ),
         mPants,
         0,
         0,
         0
       );
-      shin.scale.set(0.95, 1, 1.04);
+      shin.scale.set(0.96, 1, 1.03);
 
-      // Sculpted lace-up tactical combat boot (sole bottom at ankle - 0.08 = world y 0.00)
+      // Contoured lace-up tactical combat boot (sole bottom at ankle - 0.08 = world y 0.00)
       const ankle = grp(knee, 0, -L_SHIN, 0);
-      part(ankle, geo.cyl(0.048, 0.053, 0.1, 12), mBoot, 0, 0.008, -0.004); // boot shaft
-      const vamp = part(ankle, geo.box(0.09, 0.06, 0.145), mBoot, 0, -0.032, 0.062); // sloped instep
+      part(
+        ankle,
+        geo.clothTube(
+          'bootShaft',
+          [
+            { y: -0.044, rx: 0.052, rz: 0.056, zOff: -0.004 },
+            { y: -0.005, rx: 0.049, rz: 0.052, zOff: -0.004 },
+            { y: 0.042, rx: 0.051, rz: 0.053, zOff: -0.005 }, // padded ankle collar
+            { y: 0.058, rx: 0.047, rz: 0.049, zOff: -0.005 },
+          ],
+          14,
+          { spiral: 0 }
+        ),
+        mBoot,
+        0,
+        0,
+        0
+      );
+      const vamp = part(ankle, geo.roundedPouch('bootVamp', 0.088, 0.058, 0.148, 0.42), mBoot, 0, -0.032, 0.062);
       vamp.rotation.x = 0.14;
       // Raised lace ridges across instep
       for (let li = 0; li < 4; li++) {
-        part(ankle, geo.box(0.046, 0.008, 0.012), mPoly, 0, -0.002 - li * 0.012, 0.046 + li * 0.022);
+        part(ankle, geo.box(0.044, 0.007, 0.011), mPoly, 0, -0.002 - li * 0.012, 0.046 + li * 0.022);
       }
       // Rounded armored toe cap
       const toe = part(ankle, geo.sphere(0.047, 10, 8), mBoot, 0, -0.042, 0.132);
       toe.scale.set(0.96, 0.66, 1.18);
-      // Molded heel counter
-      part(ankle, geo.box(0.088, 0.058, 0.062), mBoot, 0, -0.036, -0.028);
-      // Chunky lugged rubber outsole (bottom at -0.080 -> grounded at y = 0)
-      part(ankle, geo.box(0.102, 0.026, 0.268), mRubber, 0, -0.067, 0.058);
+      // Molded ergonomic heel counter
+      part(ankle, geo.roundedPouch('bootHeel', 0.086, 0.058, 0.066, 0.36), mBoot, 0, -0.036, -0.028);
+      // Beveled lugged rubber outsole (bottom at -0.080 -> grounded at y = 0)
+      part(ankle, geo.roundedPouch('bootSole', 0.102, 0.026, 0.268, 0.22), mRubber, 0, -0.067, 0.058);
       return { hip, knee, ankle };
     };
     const legL = makeLeg(-1);
