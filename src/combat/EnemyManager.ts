@@ -8,6 +8,10 @@ import type {
 } from '../types/bodycam';
 import type { NetBotState } from '../types/multiplayer';
 import type { PdRankId, RpFaction, RpModeId, TattooStyleId } from '../types/rp';
+import {
+  applyClothingFabricShader,
+  applySkinSubsurfaceShader,
+} from '../world/CharacterShaders';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -1081,6 +1085,93 @@ function createTacticalTextures(): TacticalTextures {
     rhCtx.fillRect(0, p, RS, 1);
   }
 
+  // Double-needle stitched panel seams & pocket welt outlines (albedo + height + roughness)
+  const drawStitchedSeam = (x0: number, y0: number, x1: number, y1: number, horiz: boolean) => {
+    rsCtx.strokeStyle = 'rgba(0,0,0,0.22)';
+    rsCtx.lineWidth = 2.0;
+    rsCtx.beginPath();
+    rsCtx.moveTo(x0, y0);
+    rsCtx.lineTo(x1, y1);
+    rsCtx.stroke();
+
+    rhCtx.strokeStyle = 'rgba(42,42,42,0.55)';
+    rhCtx.lineWidth = 2.5;
+    rhCtx.beginPath();
+    rhCtx.moveTo(x0, y0);
+    rhCtx.lineTo(x1, y1);
+    rhCtx.stroke();
+
+    // Raised seam allowance ridges + twin dashed top-stitching
+    const ox = horiz ? 0 : 4;
+    const oy = horiz ? 4 : 0;
+    rhCtx.strokeStyle = 'rgba(218,218,218,0.34)';
+    rhCtx.lineWidth = 1.6;
+    for (const sgn of [-1, 1]) {
+      rhCtx.beginPath();
+      rhCtx.moveTo(x0 + ox * sgn, y0 + oy * sgn);
+      rhCtx.lineTo(x1 + ox * sgn, y1 + oy * sgn);
+      rhCtx.stroke();
+    }
+
+    rsCtx.save();
+    rhCtx.save();
+    rrCtx.save();
+    rsCtx.setLineDash([4, 4]);
+    rhCtx.setLineDash([4, 4]);
+    rrCtx.setLineDash([4, 4]);
+    rsCtx.strokeStyle = 'rgba(240,242,235,0.16)';
+    rhCtx.strokeStyle = 'rgba(242,242,242,0.45)';
+    rrCtx.strokeStyle = 'rgba(185,185,185,0.42)';
+    rsCtx.lineWidth = 1.0;
+    rhCtx.lineWidth = 1.2;
+    rrCtx.lineWidth = 1.2;
+    for (const sgn of [-1, 1]) {
+      for (const ctx of [rsCtx, rhCtx, rrCtx]) {
+        ctx.beginPath();
+        ctx.moveTo(x0 + ox * sgn, y0 + oy * sgn);
+        ctx.lineTo(x1 + ox * sgn, y1 + oy * sgn);
+        ctx.stroke();
+      }
+    }
+    rsCtx.restore();
+    rhCtx.restore();
+    rrCtx.restore();
+  };
+
+  drawStitchedSeam(0, RS * 0.25, RS, RS * 0.25, true);
+  drawStitchedSeam(0, RS * 0.75, RS, RS * 0.75, true);
+  drawStitchedSeam(RS * 0.5, 0, RS * 0.5, RS, false);
+
+  // Reinforced knee/elbow/pocket Cordura weave patch zones
+  for (const [px, py, pw, ph] of [
+    [RS * 0.08, RS * 0.34, RS * 0.34, RS * 0.30],
+    [RS * 0.58, RS * 0.34, RS * 0.34, RS * 0.30],
+  ]) {
+    rsCtx.fillStyle = 'rgba(0,0,0,0.065)';
+    rsCtx.fillRect(px, py, pw, ph);
+    rrCtx.fillStyle = 'rgba(202,202,202,0.28)';
+    rrCtx.fillRect(px, py, pw, ph);
+    rhCtx.fillStyle = 'rgba(176,176,176,0.22)';
+    for (let y = py; y < py + ph; y += 6) {
+      rhCtx.fillRect(px, y, pw, 2);
+    }
+    drawStitchedSeam(px, py, px + pw, py, true);
+    drawStitchedSeam(px, py + ph, px + pw, py + ph, true);
+  }
+
+  // Subtle lower cuff/hem grime gradient at bottom edge of fabric tile
+  const hemGrad = rsCtx.createLinearGradient(0, RS * 0.84, 0, RS);
+  hemGrad.addColorStop(0, 'rgba(32,28,24,0)');
+  hemGrad.addColorStop(1, 'rgba(32,28,24,0.16)');
+  rsCtx.fillStyle = hemGrad;
+  rsCtx.fillRect(0, RS * 0.84, RS, RS * 0.16);
+
+  const hemRoughGrad = rrCtx.createLinearGradient(0, RS * 0.84, 0, RS);
+  hemRoughGrad.addColorStop(0, 'rgba(180,180,180,0)');
+  hemRoughGrad.addColorStop(1, 'rgba(165,165,165,0.25)');
+  rrCtx.fillStyle = hemRoughGrad;
+  rrCtx.fillRect(0, RS * 0.84, RS, RS * 0.16);
+
   // 2. Cordura 1000D ballistic nylon (256x256 albedo + height->normal + roughness)
   const CS = 256;
   const cordColC = document.createElement('canvas');
@@ -1208,8 +1299,8 @@ function createTacticalTextures(): TacticalTextures {
     grCtx.stroke();
   }
 
-  // 5. Biological human skin (256x256 warm dermal albedo + fine pores normal + subsurface-like roughness variation)
-  const SS = 256;
+  // 5. Biological human skin (512x512 anatomical dermal albedo + fine pores Scharr normal + T-zone oil roughness)
+  const SS = 512;
   const skinColC = document.createElement('canvas');
   skinColC.width = SS;
   skinColC.height = SS;
@@ -1217,27 +1308,69 @@ function createTacticalTextures(): TacticalTextures {
   scCtx.fillStyle = '#e5ccb8';
   scCtx.fillRect(0, 0, SS, SS);
 
-  // Subtle subsurface-like capillary blush & tonal variation (cheeks/brow/neck warmth)
-  for (let i = 0; i < 42; i++) {
+  // Anatomical facial/dermal tonal bands (subtle brow warmth, cheekbone vascular flush, faint under-eye & jawline shadow)
+  const browWarm = scCtx.createLinearGradient(0, 0, 0, SS * 0.34);
+  browWarm.addColorStop(0, 'rgba(196, 134, 108, 0.14)');
+  browWarm.addColorStop(1, 'rgba(229, 204, 184, 0)');
+  scCtx.fillStyle = browWarm;
+  scCtx.fillRect(0, 0, SS, SS * 0.34);
+
+  // Subtle under-eye cool-violet/vascular undertone band
+  const underEye = scCtx.createLinearGradient(0, SS * 0.36, 0, SS * 0.52);
+  underEye.addColorStop(0, 'rgba(148, 122, 128, 0)');
+  underEye.addColorStop(0.5, 'rgba(142, 114, 122, 0.11)');
+  underEye.addColorStop(1, 'rgba(148, 122, 128, 0)');
+  scCtx.fillStyle = underEye;
+  scCtx.fillRect(0, SS * 0.36, SS, SS * 0.16);
+
+  // Subtle cheekbone / nose-bridge capillary flush
+  for (const [cx, cy, rx, ry] of [
+    [SS * 0.28, SS * 0.52, SS * 0.18, SS * 0.11],
+    [SS * 0.72, SS * 0.52, SS * 0.18, SS * 0.11],
+    [SS * 0.50, SS * 0.48, SS * 0.11, SS * 0.16],
+  ]) {
+    const cg = scCtx.createRadialGradient(cx, cy, 4, cx, cy, Math.max(rx, ry));
+    cg.addColorStop(0, 'rgba(212, 120, 102, 0.16)');
+    cg.addColorStop(1, 'rgba(212, 120, 102, 0)');
+    scCtx.fillStyle = cg;
+    scCtx.beginPath();
+    scCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    scCtx.fill();
+  }
+
+  // Subtle jawline & lower-face faint stubble tone
+  const jawGrad = scCtx.createLinearGradient(0, SS * 0.68, 0, SS);
+  jawGrad.addColorStop(0, 'rgba(92, 74, 66, 0)');
+  jawGrad.addColorStop(1, 'rgba(84, 68, 60, 0.15)');
+  scCtx.fillStyle = jawGrad;
+  scCtx.fillRect(0, SS * 0.68, SS, SS * 0.32);
+
+  // Organic subsurface capillary blush & natural vascular mottling
+  for (let i = 0; i < 64; i++) {
     const cx = rnd() * SS;
     const cy = rnd() * SS;
-    const rx = 18 + rnd() * 44;
-    const ry = 14 + rnd() * 34;
+    const rx = 28 + rnd() * 76;
+    const ry = 22 + rnd() * 58;
     const warm = i % 3 !== 0;
-    const g = scCtx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
-    g.addColorStop(0, warm ? 'rgba(208, 134, 114, 0.16)' : 'rgba(182, 148, 126, 0.13)');
+    const g = scCtx.createRadialGradient(cx, cy, 3, cx, cy, Math.max(rx, ry));
+    g.addColorStop(0, warm ? 'rgba(208, 134, 114, 0.14)' : 'rgba(178, 144, 124, 0.12)');
     g.addColorStop(1, 'rgba(229, 204, 184, 0)');
     scCtx.fillStyle = g;
     scCtx.beginPath();
     scCtx.ellipse(cx, cy, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
     scCtx.fill();
   }
-  // Fine dermal pigment & micro-pore mottling
-  for (let i = 0; i < 3800; i++) {
+  // Fine dermal pigment, micro-pore mottling & faint lower-jaw stubble follicles
+  for (let i = 0; i < 11000; i++) {
     const x = (rnd() * SS) | 0;
     const y = (rnd() * SS) | 0;
-    scCtx.fillStyle = rnd() > 0.45 ? 'rgba(145, 92, 74, 0.09)' : 'rgba(255, 232, 214, 0.08)';
-    scCtx.fillRect(x, y, 2, 2);
+    if (y > SS * 0.72 && rnd() < 0.28) {
+      scCtx.fillStyle = 'rgba(66, 52, 46, 0.14)';
+      scCtx.fillRect(x, y, 1.5, 2);
+    } else {
+      scCtx.fillStyle = rnd() > 0.45 ? 'rgba(145, 92, 74, 0.085)' : 'rgba(255, 232, 214, 0.075)';
+      scCtx.fillRect(x, y, 2, 2);
+    }
   }
 
   const skinHeightC = document.createElement('canvas');
@@ -1254,35 +1387,49 @@ function createTacticalTextures(): TacticalTextures {
   srCtx.fillStyle = '#a6a6a6'; // ~0.65 natural skin roughness
   srCtx.fillRect(0, 0, SS, SS);
 
-  // Subtle natural skin oil sheen zones (brow/cheekbones slightly smoother)
-  for (let i = 0; i < 24; i++) {
+  // Subtle natural skin oil sheen zones (brow/nose-bridge/cheekbones slightly smoother)
+  for (const [cx, cy, rad] of [
+    [SS * 0.5, SS * 0.24, SS * 0.24],
+    [SS * 0.5, SS * 0.48, SS * 0.14],
+    [SS * 0.28, SS * 0.52, SS * 0.15],
+    [SS * 0.72, SS * 0.52, SS * 0.15],
+  ]) {
+    const tg = srCtx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+    tg.addColorStop(0, 'rgba(116,116,116,0.34)');
+    tg.addColorStop(1, 'rgba(166,166,166,0)');
+    srCtx.fillStyle = tg;
+    srCtx.beginPath();
+    srCtx.arc(cx, cy, rad, 0, Math.PI * 2);
+    srCtx.fill();
+  }
+  for (let i = 0; i < 36; i++) {
     const cx = rnd() * SS;
     const cy = rnd() * SS;
-    const rad = 16 + rnd() * 36;
-    const g = srCtx.createRadialGradient(cx, cy, 2, cx, cy, rad);
-    g.addColorStop(0, i % 2 === 0 ? 'rgba(128,128,128,0.34)' : 'rgba(186,186,186,0.28)');
+    const rad = 24 + rnd() * 58;
+    const g = srCtx.createRadialGradient(cx, cy, 3, cx, cy, rad);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(128,128,128,0.30)' : 'rgba(188,188,188,0.26)');
     g.addColorStop(1, 'rgba(166,166,166,0)');
     srCtx.fillStyle = g;
     srCtx.beginPath();
     srCtx.arc(cx, cy, rad, 0, Math.PI * 2);
     srCtx.fill();
   }
-  // Micro dermal pores & fine skin creases
-  for (let i = 0; i < 6500; i++) {
+  // Micro dermal pores & fine anatomical skin creases (512x512 detail)
+  for (let i = 0; i < 16000; i++) {
     const x = (rnd() * SS) | 0;
     const y = (rnd() * SS) | 0;
-    const v = rnd() > 0.35 ? 114 + ((rnd() * 30) | 0) : 82 + ((rnd() * 24) | 0);
+    const v = rnd() > 0.35 ? 114 + ((rnd() * 32) | 0) : 78 + ((rnd() * 26) | 0);
     shCtx.fillStyle = `rgb(${v},${v},${v})`;
-    shCtx.fillRect(x, y, 1.5, 1.5);
+    shCtx.fillRect(x, y, 2, 2);
   }
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 32; i++) {
     const x = rnd() * SS;
     const y = rnd() * SS;
-    shCtx.strokeStyle = 'rgba(92,92,92,0.22)';
-    shCtx.lineWidth = 1;
+    shCtx.strokeStyle = 'rgba(88,88,88,0.22)';
+    shCtx.lineWidth = 1.4;
     shCtx.beginPath();
     shCtx.moveTo(x, y);
-    shCtx.quadraticCurveTo(x + (rnd() - 0.5) * 32, y + 6, x + (rnd() - 0.5) * 56, y + (rnd() - 0.5) * 14);
+    shCtx.quadraticCurveTo(x + (rnd() - 0.5) * 64, y + 12, x + (rnd() - 0.5) * 112, y + (rnd() - 0.5) * 28);
     shCtx.stroke();
   }
 
@@ -1297,7 +1444,7 @@ function createTacticalTextures(): TacticalTextures {
   const gearNormal = heightToNormal(gearHeightC, 1.2, 2.5, 2.5);
   const gearRough = makeTex(gearRoughC, 2.5, 2.5, false);
   const skinMap = makeTex(skinColC, 1.6, 1.6, true);
-  const skinNormal = heightToNormal(skinHeightC, 0.9, 2.0, 2.0);
+  const skinNormal = heightToNormal(skinHeightC, 0.95, 2.0, 2.0);
   const skinRough = makeTex(skinRoughC, 1.6, 1.6, false);
 
   const makeTattooSkinTex = (style: Exclude<TattooStyleId, 'none'>): THREE.CanvasTexture => {
@@ -1307,6 +1454,7 @@ function createTacticalTextures(): TacticalTextures {
     const tctx = tc.getContext('2d')!;
     tctx.drawImage(skinColC, 0, 0);
 
+    const k = SS / 256;
     const inkMain = 'rgba(18, 24, 30, 0.84)';
     const inkSoft = 'rgba(24, 34, 42, 0.42)';
     const inkFine = 'rgba(14, 19, 24, 0.72)';
@@ -1315,17 +1463,17 @@ function createTacticalTextures(): TacticalTextures {
       // Crisp blackwork double bands & geometric chevrons for wrist/neck
       for (const by of [SS * 0.3, SS * 0.7]) {
         tctx.fillStyle = inkSoft;
-        tctx.fillRect(0, by - 7, SS, 14);
+        tctx.fillRect(0, by - 7 * k, SS, 14 * k);
         tctx.fillStyle = inkMain;
-        tctx.fillRect(0, by - 4, SS, 3.5);
-        tctx.fillRect(0, by + 2.5, SS, 2.2);
+        tctx.fillRect(0, by - 4 * k, SS, 3.5 * k);
+        tctx.fillRect(0, by + 2.5 * k, SS, 2.2 * k);
         tctx.strokeStyle = inkFine;
-        tctx.lineWidth = 1.6;
+        tctx.lineWidth = 1.6 * k;
         tctx.beginPath();
-        for (let x = 0; x <= SS; x += 16) {
-          tctx.moveTo(x, by - 9);
-          tctx.lineTo(x + 8, by - 16);
-          tctx.lineTo(x + 16, by - 9);
+        for (let x = 0; x <= SS; x += 16 * k) {
+          tctx.moveTo(x, by - 9 * k);
+          tctx.lineTo(x + 8 * k, by - 16 * k);
+          tctx.lineTo(x + 16 * k, by - 9 * k);
         }
         tctx.stroke();
       }
@@ -1336,21 +1484,21 @@ function createTacticalTextures(): TacticalTextures {
       for (let row = 0; row < 4; row++) {
         const yBase = SS * (0.16 + row * 0.22);
         tctx.fillStyle = inkMain;
-        for (let x = 0; x < SS; x += 32) {
+        for (let x = 0; x < SS; x += 32 * k) {
           tctx.beginPath();
           tctx.moveTo(x, yBase);
-          tctx.quadraticCurveTo(x + 11, yBase - 14, x + 26, yBase - 5);
-          tctx.quadraticCurveTo(x + 16, yBase + 3, x + 32, yBase + 10);
-          tctx.quadraticCurveTo(x + 13, yBase + 13, x, yBase);
+          tctx.quadraticCurveTo(x + 11 * k, yBase - 14 * k, x + 26 * k, yBase - 5 * k);
+          tctx.quadraticCurveTo(x + 16 * k, yBase + 3 * k, x + 32 * k, yBase + 10 * k);
+          tctx.quadraticCurveTo(x + 13 * k, yBase + 13 * k, x, yBase);
           tctx.closePath();
           tctx.fill();
         }
         tctx.fillStyle = inkFine;
-        for (let x = 0; x < SS; x += 12) {
+        for (let x = 0; x < SS; x += 12 * k) {
           tctx.beginPath();
-          tctx.moveTo(x, yBase + 13);
-          tctx.lineTo(x + 6, yBase + 20);
-          tctx.lineTo(x + 12, yBase + 13);
+          tctx.moveTo(x, yBase + 13 * k);
+          tctx.lineTo(x + 6 * k, yBase + 20 * k);
+          tctx.lineTo(x + 12 * k, yBase + 13 * k);
           tctx.closePath();
           tctx.fill();
         }
@@ -1360,17 +1508,17 @@ function createTacticalTextures(): TacticalTextures {
       tctx.fillStyle = 'rgba(18, 24, 30, 0.56)';
       tctx.fillRect(0, 0, SS, SS);
       tctx.strokeStyle = inkMain;
-      tctx.lineWidth = 5;
+      tctx.lineWidth = 5 * k;
       for (let i = -2; i < 10; i++) {
         const y = (i / 8) * SS;
         tctx.beginPath();
         tctx.moveTo(0, y);
-        tctx.bezierCurveTo(SS * 0.33, y - 20, SS * 0.66, y + 20, SS, y);
+        tctx.bezierCurveTo(SS * 0.33, y - 20 * k, SS * 0.66, y + 20 * k, SS, y);
         tctx.stroke();
       }
       tctx.strokeStyle = 'rgba(12, 16, 20, 0.86)';
-      tctx.lineWidth = 1.4;
-      const step = 14;
+      tctx.lineWidth = 1.4 * k;
+      const step = 14 * k;
       for (let row = 0; row < SS / step + 2; row++) {
         const off = (row % 2) * (step * 0.5);
         for (let col = -1; col < SS / step + 2; col++) {
@@ -1385,7 +1533,7 @@ function createTacticalTextures(): TacticalTextures {
         [SS * 0.72, SS * 0.68],
       ]) {
         tctx.beginPath();
-        tctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        tctx.arc(cx, cy, 12 * k, 0, Math.PI * 2);
         tctx.fill();
       }
     }
@@ -3353,24 +3501,28 @@ export class EnemyManager {
       normalScale: 0.98,
       roughnessMap: tex.ripstopRough,
     });
+    applyClothingFabricShader(mUniform, { weaveScale: 62, creaseDarken: 0.28, hemDamp: 0.22 });
     const mPants = mkCloth(pal.pants, 1.0, 0.0, 0.5, 0.8, 0.34, {
       map: tex.ripstopMap,
       normalMap: tex.ripstopNormal,
       normalScale: 0.98,
       roughnessMap: tex.ripstopRough,
     });
+    applyClothingFabricShader(mPants, { weaveScale: 60, creaseDarken: 0.30, hemDamp: 0.42 });
     const mVest = mkCloth(pal.vest, 1.0, 0.02, 0.46, 0.74, 0.3, {
       map: tex.corduraMap,
       normalMap: tex.corduraNormal,
       normalScale: 1.08,
       roughnessMap: tex.corduraRough,
     });
+    applyClothingFabricShader(mVest, { weaveScale: 48, creaseDarken: 0.24, hemDamp: 0.14 });
     const mPlate = mkCloth(pal.plate, 0.98, 0.04, 0.42, 0.76, 0.28, {
       map: tex.corduraMap,
       normalMap: tex.corduraNormal,
       normalScale: 1.02,
       roughnessMap: tex.corduraRough,
     });
+    applyClothingFabricShader(mPlate, { weaveScale: 46, creaseDarken: 0.22, hemDamp: 0.12 });
     const mHelmet = mk(pal.helmet, 1.0, 0.05, {
       normalMap: tex.helmetNormal,
       normalScale: 0.72,
@@ -3382,18 +3534,20 @@ export class EnemyManager {
       normalScale: 0.7,
       roughnessMap: tex.ripstopRough,
     });
+    applyClothingFabricShader(mMask, { weaveScale: 72, creaseDarken: 0.22, hemDamp: 0.08 });
     const mGlove = mkCloth(pal.glove, 0.95, 0.04, 0.44, 0.75, 0.28, {
       normalMap: tex.corduraNormal,
       normalScale: 0.78,
       roughnessMap: tex.corduraRough,
     });
+    applyClothingFabricShader(mGlove, { weaveScale: 64, creaseDarken: 0.20, hemDamp: 0.10 });
     const mBoot = mk(0x1b1814, 0.92, 0.04, {
       normalMap: tex.corduraNormal,
       normalScale: 0.85,
       roughnessMap: tex.corduraRough,
     });
     const mRubber = mk(0x111112, 0.9, 0.02);
-    // Varied natural human skin tones with subtle subsurface-like dermal sheen & pore detail
+    // Varied natural human skin tones with pre-integrated warm SSS & dermal micro-pore detail
     const skinTones = [0xd4a486, 0xc28f6e, 0xa87658, 0x845a42];
     const skinHex = skinTones[index % skinTones.length];
     const mSkin = new THREE.MeshPhysicalMaterial({
@@ -3402,17 +3556,19 @@ export class EnemyManager {
       metalness: 0.0,
       map: tex.skinMap,
       normalMap: tex.skinNormal,
-      normalScale: new THREE.Vector2(0.42, 0.42),
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughnessMap: tex.skinRough,
       sheen: 0.38,
       sheenRoughness: 0.65,
       sheenColor: new THREE.Color(0xdc8872),
     });
+    applySkinSubsurfaceShader(mSkin, { sssStrength: 0.74, poreScale: 44 });
     mats.push(mSkin);
     const mSkinInk = mSkin.clone();
     const initTattoo: TattooStyleId = pal.tattoo ?? 'none';
     mSkinInk.map = tex.skinTattooMaps[initTattoo] ?? tex.skinMap;
     mSkinInk.userData.activeTattoo = initTattoo;
+    applySkinSubsurfaceShader(mSkinInk, { sssStrength: 0.70, poreScale: 44 });
     mats.push(mSkinInk);
     const mSclera = mk(0xe6e0d8, 0.16, 0.02);
     const irisTones = [0x4c3522, 0x3b4d38, 0x3a4b5c, 0x2b1f16];

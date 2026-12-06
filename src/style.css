@@ -2273,6 +2273,171 @@ body,
   }
 }
 
+/* Bottom-Center Live Audio Caption / Reactive NPC Dialogue Subtitle Feed */
+.bc-dialogue-feed {
+  position: absolute;
+  bottom: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: max-content;
+  max-width: min(580px, calc(100vw - 340px));
+  pointer-events: none;
+  z-index: 39;
+}
+
+.bc-dialogue-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  max-width: 100%;
+  padding: 5px 12px;
+  border-radius: 3px;
+  background: rgba(6, 9, 14, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-left: 3px solid #f5b84c;
+  backdrop-filter: blur(5px);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.48);
+  font-size: 11.5px;
+  line-height: 1.35;
+  letter-spacing: 0.04em;
+  color: rgba(242, 247, 251, 0.96);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.45s ease, transform 0.35s ease;
+  animation: bc-dialogue-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes bc-dialogue-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.bc-dialogue-line.bc-fade {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.bc-dialogue-speaker {
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bc-dialogue-text {
+  color: rgba(240, 246, 250, 0.94);
+  word-break: break-word;
+}
+
+/* Tone-coded left borders & speaker accents */
+.bc-dialogue-line.bc-dialogue-civilian {
+  border-left-color: #f5b84c;
+}
+.bc-dialogue-line.bc-dialogue-civilian .bc-dialogue-speaker {
+  color: #ffd98a;
+}
+
+.bc-dialogue-line.bc-dialogue-police {
+  border-left-color: #4da8ff;
+}
+.bc-dialogue-line.bc-dialogue-police .bc-dialogue-speaker {
+  color: #9fd4ff;
+}
+
+.bc-dialogue-line.bc-dialogue-criminal {
+  border-left-color: #ff5a52;
+}
+.bc-dialogue-line.bc-dialogue-criminal .bc-dialogue-speaker {
+  color: #ffb0ab;
+}
+
+.bc-dialogue-line.bc-dialogue-guard {
+  border-left-color: #ff9338;
+}
+.bc-dialogue-line.bc-dialogue-guard .bc-dialogue-speaker {
+  color: #ffc68c;
+}
+
+.bc-dialogue-line.bc-dialogue-tactical {
+  border-left-color: #46e2f5;
+}
+.bc-dialogue-line.bc-dialogue-tactical .bc-dialogue-speaker {
+  color: #a6f4ff;
+}
+
+.bc-dialogue-line.bc-dialogue-zombie_alert {
+  border-left-color: #e0243c;
+}
+.bc-dialogue-line.bc-dialogue-zombie_alert .bc-dialogue-speaker {
+  color: #ff8fa0;
+}
+
+/* Compact NPC Voice TTS Toggle Button in Controls & Input Window */
+.bc-controls-audio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bc-voice-toggle-btn {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 2px;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  background: rgba(70, 226, 245, 0.16);
+  border: 1px solid rgba(110, 228, 250, 0.65);
+  color: #d6f9ff;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.bc-voice-toggle-btn:hover {
+  background: rgba(70, 226, 245, 0.28);
+  border-color: rgba(150, 240, 255, 0.9);
+}
+
+.bc-voice-toggle-btn.bc-voice-off {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: rgba(196, 210, 220, 0.72);
+}
+
+.bc-voice-toggle-btn.bc-voice-off:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(235, 243, 248, 0.92);
+}
+
+@media (max-width: 960px), (pointer: coarse) {
+  .bc-dialogue-feed {
+    bottom: max(16px, env(safe-area-inset-bottom));
+    max-width: calc(100vw - 28px);
+  }
+  .bc-dialogue-line {
+    font-size: 9.5px;
+    padding: 4px 8px;
+    gap: 5px;
+  }
+}
+
+
 
 
 

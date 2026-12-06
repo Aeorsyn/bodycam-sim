@@ -7,6 +7,10 @@ import {
   type OutfitStyleId,
   type TattooStyleId,
 } from '../types/rp';
+import {
+  applyClothingFabricShader,
+  applySkinSubsurfaceShader,
+} from '../world/CharacterShaders';
 
 export type PrisonInmateStyle = 'orange_white_tee' | 'orange_tank' | 'orange_shirtless';
 
@@ -222,9 +226,70 @@ function randRange(a: number, b: number): number {
   return a + Math.random() * (b - a);
 }
 
+/** Tileable 3x3 Scharr heightfield -> OpenGL tangent-space normalMap */
+function heightToNormalRemote(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  repeatX: number,
+  repeatY: number
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const src = heightCanvas.getContext('2d')!.getImageData(0, 0, w, h).data;
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const outCtx = out.getContext('2d')!;
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+  const wMask = w - 1;
+  const hMask = h - 1;
+  const scale = strength / (32 * 255);
+
+  for (let y = 0; y < h; y++) {
+    const ym = ((y - 1) & hMask) * w;
+    const y0 = y * w;
+    const yp = ((y + 1) & hMask) * w;
+    for (let x = 0; x < w; x++) {
+      const xm = (x - 1) & wMask;
+      const xp = (x + 1) & wMask;
+      const tl = src[(ym + xm) << 2];
+      const tc = src[(ym + x) << 2];
+      const tr = src[(ym + xp) << 2];
+      const ml = src[(y0 + xm) << 2];
+      const mr = src[(y0 + xp) << 2];
+      const bl = src[(yp + xm) << 2];
+      const bc = src[(yp + x) << 2];
+      const br = src[(yp + xp) << 2];
+
+      const gx = (3 * (tr - tl) + 10 * (mr - ml) + 3 * (br - bl)) * scale;
+      const gy = (3 * (bl - tl) + 10 * (bc - tc) + 3 * (br - tr)) * scale;
+      const nx = -gx;
+      const ny = gy;
+      const nz = 1.0;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      const idx = (y0 + x) << 2;
+      dst[idx] = Math.max(0, Math.min(255, ((nx * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+      dst[idx + 1] = Math.max(0, Math.min(255, ((ny * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+      dst[idx + 2] = Math.max(0, Math.min(255, ((nz * inv * 0.5 + 0.5) * 255 + 0.5) | 0));
+      dst[idx + 3] = 255;
+    }
+  }
+  outCtx.putImageData(outImg, 0, 0);
+  const tex = new THREE.CanvasTexture(out);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 8;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createBioSkinTextures(): {
   map: THREE.CanvasTexture | null;
   tattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
+  normal: THREE.CanvasTexture | null;
   rough: THREE.CanvasTexture | null;
   puff: THREE.CanvasTexture | null;
 } {
@@ -237,6 +302,7 @@ function createBioSkinTextures(): {
         tribal_sleeve: null,
         syndicate_full: null,
       },
+      normal: null,
       rough: null,
       puff: null,
     };
@@ -247,32 +313,75 @@ function createBioSkinTextures(): {
     return s / 4294967296;
   };
 
-  const S = 128;
+  const S = 512;
   const colC = document.createElement('canvas');
   colC.width = S;
   colC.height = S;
   const cc = colC.getContext('2d')!;
   cc.fillStyle = '#d4a688';
   cc.fillRect(0, 0, S, S);
-  for (let i = 0; i < 24; i++) {
+
+  // Anatomical facial/dermal tonal bands (brow warmth, under-eye vascular tone, cheekbone flush, jawline shadow)
+  const browWarm = cc.createLinearGradient(0, 0, 0, S * 0.34);
+  browWarm.addColorStop(0, 'rgba(196, 134, 108, 0.14)');
+  browWarm.addColorStop(1, 'rgba(212, 166, 136, 0)');
+  cc.fillStyle = browWarm;
+  cc.fillRect(0, 0, S, S * 0.34);
+
+  const underEye = cc.createLinearGradient(0, S * 0.36, 0, S * 0.52);
+  underEye.addColorStop(0, 'rgba(148, 122, 128, 0)');
+  underEye.addColorStop(0.5, 'rgba(142, 114, 122, 0.11)');
+  underEye.addColorStop(1, 'rgba(148, 122, 128, 0)');
+  cc.fillStyle = underEye;
+  cc.fillRect(0, S * 0.36, S, S * 0.16);
+
+  for (const [cx, cy, rx, ry] of [
+    [S * 0.28, S * 0.52, S * 0.18, S * 0.11],
+    [S * 0.72, S * 0.52, S * 0.18, S * 0.11],
+    [S * 0.50, S * 0.48, S * 0.11, S * 0.16],
+  ]) {
+    const cg = cc.createRadialGradient(cx, cy, 4, cx, cy, Math.max(rx, ry));
+    cg.addColorStop(0, 'rgba(212, 120, 102, 0.16)');
+    cg.addColorStop(1, 'rgba(212, 120, 102, 0)');
+    cc.fillStyle = cg;
+    cc.beginPath();
+    cc.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    cc.fill();
+  }
+
+  const jawGrad = cc.createLinearGradient(0, S * 0.68, 0, S);
+  jawGrad.addColorStop(0, 'rgba(92, 74, 66, 0)');
+  jawGrad.addColorStop(1, 'rgba(84, 68, 60, 0.15)');
+  cc.fillStyle = jawGrad;
+  cc.fillRect(0, S * 0.68, S, S * 0.32);
+
+  for (let i = 0; i < 64; i++) {
     const x = rnd() * S;
     const y = rnd() * S;
-    const r = 10 + rnd() * 24;
-    const g = cc.createRadialGradient(x, y, 1, x, y, r);
-    g.addColorStop(0, i % 2 === 0 ? 'rgba(205, 128, 108, 0.16)' : 'rgba(176, 138, 114, 0.13)');
+    const r = 28 + rnd() * 72;
+    const g = cc.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(205, 128, 108, 0.14)' : 'rgba(176, 138, 114, 0.12)');
     g.addColorStop(1, 'rgba(212, 166, 136, 0)');
     cc.fillStyle = g;
     cc.beginPath();
     cc.arc(x, y, r, 0, Math.PI * 2);
     cc.fill();
   }
-  for (let i = 0; i < 1400; i++) {
-    cc.fillStyle = rnd() > 0.45 ? 'rgba(142, 90, 72, 0.08)' : 'rgba(252, 228, 210, 0.07)';
-    cc.fillRect((rnd() * S) | 0, (rnd() * S) | 0, 2, 2);
+  for (let i = 0; i < 11000; i++) {
+    const x = (rnd() * S) | 0;
+    const y = (rnd() * S) | 0;
+    if (y > S * 0.72 && rnd() < 0.28) {
+      cc.fillStyle = 'rgba(66, 52, 46, 0.14)';
+      cc.fillRect(x, y, 1.5, 2);
+    } else {
+      cc.fillStyle = rnd() > 0.45 ? 'rgba(142, 90, 72, 0.08)' : 'rgba(252, 228, 210, 0.07)';
+      cc.fillRect(x, y, 2, 2);
+    }
   }
   const map = new THREE.CanvasTexture(colC);
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = 8;
   map.colorSpace = THREE.SRGBColorSpace;
 
   const makeRemoteTattoo = (style: Exclude<TattooStyleId, 'none'>): THREE.CanvasTexture => {
@@ -281,16 +390,17 @@ function createBioSkinTextures(): {
     tc.height = S;
     const tctx = tc.getContext('2d')!;
     tctx.drawImage(colC, 0, 0);
+    const k = S / 128;
     const inkMain = 'rgba(18, 24, 30, 0.85)';
     const inkSoft = 'rgba(24, 34, 42, 0.44)';
 
     if (style === 'wrist_ink') {
       for (const by of [S * 0.32, S * 0.68]) {
         tctx.fillStyle = inkSoft;
-        tctx.fillRect(0, by - 5, S, 10);
+        tctx.fillRect(0, by - 5 * k, S, 10 * k);
         tctx.fillStyle = inkMain;
-        tctx.fillRect(0, by - 2.5, S, 3);
-        tctx.fillRect(0, by + 2, S, 1.8);
+        tctx.fillRect(0, by - 2.5 * k, S, 3 * k);
+        tctx.fillRect(0, by + 2 * k, S, 1.8 * k);
       }
     } else if (style === 'tribal_sleeve') {
       tctx.fillStyle = inkSoft;
@@ -298,11 +408,11 @@ function createBioSkinTextures(): {
       tctx.fillStyle = inkMain;
       for (let row = 0; row < 3; row++) {
         const yb = S * (0.22 + row * 0.28);
-        for (let x = 0; x < S; x += 24) {
+        for (let x = 0; x < S; x += 24 * k) {
           tctx.beginPath();
           tctx.moveTo(x, yb);
-          tctx.quadraticCurveTo(x + 9, yb - 10, x + 20, yb - 4);
-          tctx.quadraticCurveTo(x + 12, yb + 4, x + 24, yb + 9);
+          tctx.quadraticCurveTo(x + 9 * k, yb - 10 * k, x + 20 * k, yb - 4 * k);
+          tctx.quadraticCurveTo(x + 12 * k, yb + 4 * k, x + 24 * k, yb + 9 * k);
           tctx.closePath();
           tctx.fill();
         }
@@ -311,23 +421,24 @@ function createBioSkinTextures(): {
       tctx.fillStyle = 'rgba(18, 24, 30, 0.58)';
       tctx.fillRect(0, 0, S, S);
       tctx.strokeStyle = inkMain;
-      tctx.lineWidth = 3.5;
+      tctx.lineWidth = 3.5 * k;
       for (let i = -1; i < 6; i++) {
         const y = (i / 5) * S;
         tctx.beginPath();
         tctx.moveTo(0, y);
-        tctx.bezierCurveTo(S * 0.35, y - 14, S * 0.65, y + 14, S, y);
+        tctx.bezierCurveTo(S * 0.35, y - 14 * k, S * 0.65, y + 14 * k, S, y);
         tctx.stroke();
       }
       tctx.fillStyle = 'rgba(136, 28, 32, 0.68)';
       tctx.beginPath();
-      tctx.arc(S * 0.5, S * 0.5, 10, 0, Math.PI * 2);
+      tctx.arc(S * 0.5, S * 0.5, 10 * k, 0, Math.PI * 2);
       tctx.fill();
     }
 
     const tTex = new THREE.CanvasTexture(tc);
     tTex.wrapS = THREE.RepeatWrapping;
     tTex.wrapT = THREE.RepeatWrapping;
+    tTex.anisotropy = 8;
     tTex.colorSpace = THREE.SRGBColorSpace;
     return tTex;
   };
@@ -339,18 +450,58 @@ function createBioSkinTextures(): {
     syndicate_full: makeRemoteTattoo('syndicate_full'),
   };
 
+  // 512x512 dermal pore heightfield -> Scharr normalMap
+  const hC = document.createElement('canvas');
+  hC.width = S;
+  hC.height = S;
+  const hc = hC.getContext('2d')!;
+  hc.fillStyle = '#808080';
+  hc.fillRect(0, 0, S, S);
+  for (let i = 0; i < 16000; i++) {
+    const x = (rnd() * S) | 0;
+    const y = (rnd() * S) | 0;
+    const v = rnd() > 0.35 ? 114 + ((rnd() * 32) | 0) : 78 + ((rnd() * 26) | 0);
+    hc.fillStyle = `rgb(${v},${v},${v})`;
+    hc.fillRect(x, y, 2, 2);
+  }
+  for (let i = 0; i < 30; i++) {
+    const x = rnd() * S;
+    const y = rnd() * S;
+    hc.strokeStyle = 'rgba(88,88,88,0.22)';
+    hc.lineWidth = 1.4;
+    hc.beginPath();
+    hc.moveTo(x, y);
+    hc.quadraticCurveTo(x + (rnd() - 0.5) * 64, y + 12, x + (rnd() - 0.5) * 112, y + (rnd() - 0.5) * 28);
+    hc.stroke();
+  }
+  const normal = heightToNormalRemote(hC, 0.95, 1.8, 1.8);
+
   const rC = document.createElement('canvas');
   rC.width = S;
   rC.height = S;
   const rc = rC.getContext('2d')!;
   rc.fillStyle = '#a8a8a8';
   rc.fillRect(0, 0, S, S);
-  for (let i = 0; i < 16; i++) {
+  for (const [cx, cy, rad] of [
+    [S * 0.5, S * 0.24, S * 0.24],
+    [S * 0.5, S * 0.48, S * 0.14],
+    [S * 0.28, S * 0.52, S * 0.15],
+    [S * 0.72, S * 0.52, S * 0.15],
+  ]) {
+    const tg = rc.createRadialGradient(cx, cy, 4, cx, cy, rad);
+    tg.addColorStop(0, 'rgba(116,116,116,0.34)');
+    tg.addColorStop(1, 'rgba(168,168,168,0)');
+    rc.fillStyle = tg;
+    rc.beginPath();
+    rc.arc(cx, cy, rad, 0, Math.PI * 2);
+    rc.fill();
+  }
+  for (let i = 0; i < 32; i++) {
     const x = rnd() * S;
     const y = rnd() * S;
-    const r = 10 + rnd() * 22;
-    const g = rc.createRadialGradient(x, y, 1, x, y, r);
-    g.addColorStop(0, i % 2 === 0 ? 'rgba(130,130,130,0.34)' : 'rgba(186,186,186,0.28)');
+    const r = 24 + rnd() * 58;
+    const g = rc.createRadialGradient(x, y, 2, x, y, r);
+    g.addColorStop(0, i % 2 === 0 ? 'rgba(130,130,130,0.30)' : 'rgba(186,186,186,0.26)');
     g.addColorStop(1, 'rgba(168,168,168,0)');
     rc.fillStyle = g;
     rc.beginPath();
@@ -360,6 +511,7 @@ function createBioSkinTextures(): {
   const rough = new THREE.CanvasTexture(rC);
   rough.wrapS = THREE.RepeatWrapping;
   rough.wrapT = THREE.RepeatWrapping;
+  rough.anisotropy = 8;
 
   const pC = document.createElement('canvas');
   pC.width = 64;
@@ -373,16 +525,24 @@ function createBioSkinTextures(): {
   pc.fillRect(0, 0, 64, 64);
   const puff = new THREE.CanvasTexture(pC);
 
-  return { map, tattooMaps, rough, puff };
+  return { map, tattooMaps, normal, rough, puff };
 }
 
 function createTacticalClothTextures(): {
   clothMap: THREE.CanvasTexture | null;
+  clothNormal: THREE.CanvasTexture | null;
   clothRough: THREE.CanvasTexture | null;
+  corduraNormal: THREE.CanvasTexture | null;
   corduraRough: THREE.CanvasTexture | null;
 } {
   if (typeof document === 'undefined') {
-    return { clothMap: null, clothRough: null, corduraRough: null };
+    return {
+      clothMap: null,
+      clothNormal: null,
+      clothRough: null,
+      corduraNormal: null,
+      corduraRough: null,
+    };
   }
   let s = 0x51a7c3;
   const rnd = () => {
@@ -390,8 +550,8 @@ function createTacticalClothTextures(): {
     return s / 4294967296;
   };
 
-  const S = 128;
-  // Ripstop olive-slate combat cloth diffuse map
+  const S = 512;
+  // Ripstop olive-slate combat cloth 512x512 diffuse, height->normal & roughness maps
   const cC = document.createElement('canvas');
   cC.width = S;
   cC.height = S;
@@ -399,15 +559,16 @@ function createTacticalClothTextures(): {
   cc.fillStyle = '#363c38';
   cc.fillRect(0, 0, S, S);
   const tones = ['#2e3430', '#3d443f', '#31373a', '#394037'];
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 56; i++) {
     const x = rnd() * S;
     const y = rnd() * S;
-    const rx = 14 + rnd() * 28;
-    const ry = 10 + rnd() * 22;
+    const rx = 24 + rnd() * 64;
+    const ry = 16 + rnd() * 44;
     cc.fillStyle = tones[i % tones.length];
-    cc.globalAlpha = 0.24 + rnd() * 0.14;
+    cc.globalAlpha = 0.2 + rnd() * 0.16;
     for (let ox = -S; ox <= S; ox += S) {
       for (let oy = -S; oy <= S; oy += S) {
+        if (x + ox + rx < 0 || x + ox - rx > S || y + oy + ry < 0 || y + oy - ry > S) continue;
         cc.beginPath();
         cc.ellipse(x + ox, y + oy, rx, ry, rnd() * Math.PI, 0, Math.PI * 2);
         cc.fill();
@@ -415,75 +576,172 @@ function createTacticalClothTextures(): {
     }
   }
   cc.globalAlpha = 1;
-  // Ripstop reinforcement grid
-  for (let p = 0; p < S; p += 8) {
-    cc.fillStyle = 'rgba(255,255,255,0.045)';
-    cc.fillRect(p, 0, 1, S);
-    cc.fillRect(0, p, S, 1);
-    cc.fillStyle = 'rgba(0,0,0,0.10)';
-    cc.fillRect(p + 1, 0, 1, S);
-    cc.fillRect(0, p + 1, S, 1);
-  }
-  for (let i = 0; i < 900; i++) {
-    cc.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.06)';
-    cc.fillRect((rnd() * S) | 0, (rnd() * S) | 0, 2, 1);
-  }
-  const clothMap = new THREE.CanvasTexture(cC);
-  clothMap.wrapS = THREE.RepeatWrapping;
-  clothMap.wrapT = THREE.RepeatWrapping;
-  clothMap.repeat.set(3, 3);
-  clothMap.colorSpace = THREE.SRGBColorSpace;
 
-  // Woven ripstop roughness map
+  const hC = document.createElement('canvas');
+  hC.width = S;
+  hC.height = S;
+  const hc = hC.getContext('2d')!;
+  hc.fillStyle = '#808080';
+  hc.fillRect(0, 0, S, S);
+
   const rC = document.createElement('canvas');
   rC.width = S;
   rC.height = S;
   const rc = rC.getContext('2d')!;
-  rc.fillStyle = '#dcdcdc';
+  rc.fillStyle = '#e4e4e4';
   rc.fillRect(0, 0, S, S);
-  for (let p = 0; p < S; p += 8) {
-    rc.fillStyle = 'rgba(245,245,245,0.45)';
-    rc.fillRect(p, 0, 1, S);
-    rc.fillRect(0, p, S, 1);
-    rc.fillStyle = 'rgba(175,175,175,0.35)';
-    rc.fillRect(p + 1, 0, 1, S);
-    rc.fillRect(0, p + 1, S, 1);
+
+  // Ripstop reinforcement grid + twill weave
+  const step = 12;
+  for (let p = 0; p < S; p += step) {
+    cc.fillStyle = 'rgba(0,0,0,0.085)';
+    cc.fillRect(p, 0, 1, S);
+    cc.fillRect(0, p, S, 1);
+    cc.fillStyle = 'rgba(255,255,255,0.055)';
+    cc.fillRect(p + 1, 0, 1, S);
+    cc.fillRect(0, p + 1, S, 1);
+
+    hc.fillStyle = 'rgba(255,255,255,0.34)';
+    hc.fillRect(p, 0, 2, S);
+    hc.fillRect(0, p, S, 2);
+    hc.fillStyle = 'rgba(0,0,0,0.22)';
+    hc.fillRect(p + step - 1, 0, 1, S);
+    hc.fillRect(0, p + step - 1, S, 1);
+
+    rc.fillStyle = 'rgba(195,195,195,0.35)';
+    rc.fillRect(p, 0, 2, S);
+    rc.fillRect(0, p, S, 2);
   }
-  for (let i = -S; i < S * 2; i += 24) {
-    rc.strokeStyle = 'rgba(195,195,195,0.28)';
-    rc.lineWidth = 5;
-    rc.beginPath();
-    rc.moveTo(i, 0);
-    rc.lineTo(i - S * 0.4, S);
-    rc.stroke();
+  hc.fillStyle = 'rgba(255,255,255,0.12)';
+  for (let y = 0; y < S; y += 3) hc.fillRect(0, y, S, 1);
+  hc.fillStyle = 'rgba(0,0,0,0.09)';
+  for (let x = 0; x < S; x += 3) hc.fillRect(x, 0, 1, S);
+
+  for (let i = 0; i < 4800; i++) {
+    cc.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.055)';
+    cc.fillRect((rnd() * S) | 0, (rnd() * S) | 0, 2, 1);
   }
+
+  // Double-needle stitched panel seams & pocket stitching
+  const drawSeam = (x0: number, y0: number, x1: number, y1: number, horiz: boolean) => {
+    cc.strokeStyle = 'rgba(0,0,0,0.20)';
+    cc.lineWidth = 2.0;
+    cc.beginPath();
+    cc.moveTo(x0, y0);
+    cc.lineTo(x1, y1);
+    cc.stroke();
+
+    hc.strokeStyle = 'rgba(42,42,42,0.52)';
+    hc.lineWidth = 2.4;
+    hc.beginPath();
+    hc.moveTo(x0, y0);
+    hc.lineTo(x1, y1);
+    hc.stroke();
+
+    const ox = horiz ? 0 : 4;
+    const oy = horiz ? 4 : 0;
+    cc.save();
+    hc.save();
+    rc.save();
+    cc.setLineDash([4, 4]);
+    hc.setLineDash([4, 4]);
+    rc.setLineDash([4, 4]);
+    cc.strokeStyle = 'rgba(240,242,236,0.16)';
+    hc.strokeStyle = 'rgba(240,240,240,0.44)';
+    rc.strokeStyle = 'rgba(185,185,185,0.40)';
+    cc.lineWidth = 1.0;
+    hc.lineWidth = 1.2;
+    rc.lineWidth = 1.2;
+    for (const sgn of [-1, 1]) {
+      for (const ctx of [cc, hc, rc]) {
+        ctx.beginPath();
+        ctx.moveTo(x0 + ox * sgn, y0 + oy * sgn);
+        ctx.lineTo(x1 + ox * sgn, y1 + oy * sgn);
+        ctx.stroke();
+      }
+    }
+    cc.restore();
+    hc.restore();
+    rc.restore();
+  };
+
+  drawSeam(0, S * 0.25, S, S * 0.25, true);
+  drawSeam(0, S * 0.75, S, S * 0.75, true);
+  drawSeam(S * 0.5, 0, S * 0.5, S, false);
+
+  // Reinforced knee/elbow/pocket weave patches
+  for (const [px, py, pw, ph] of [
+    [S * 0.08, S * 0.34, S * 0.34, S * 0.30],
+    [S * 0.58, S * 0.34, S * 0.34, S * 0.30],
+  ]) {
+    cc.fillStyle = 'rgba(0,0,0,0.06)';
+    cc.fillRect(px, py, pw, ph);
+    rc.fillStyle = 'rgba(202,202,202,0.28)';
+    rc.fillRect(px, py, pw, ph);
+    hc.fillStyle = 'rgba(176,176,176,0.22)';
+    for (let y = py; y < py + ph; y += 6) hc.fillRect(px, y, pw, 2);
+    drawSeam(px, py, px + pw, py, true);
+    drawSeam(px, py + ph, px + pw, py + ph, true);
+  }
+
+  // Subtle lower cuff/hem grime gradient
+  const hemG = cc.createLinearGradient(0, S * 0.84, 0, S);
+  hemG.addColorStop(0, 'rgba(32,28,24,0)');
+  hemG.addColorStop(1, 'rgba(32,28,24,0.16)');
+  cc.fillStyle = hemG;
+  cc.fillRect(0, S * 0.84, S, S * 0.16);
+
+  const clothMap = new THREE.CanvasTexture(cC);
+  clothMap.wrapS = THREE.RepeatWrapping;
+  clothMap.wrapT = THREE.RepeatWrapping;
+  clothMap.repeat.set(2.4, 2.4);
+  clothMap.anisotropy = 8;
+  clothMap.colorSpace = THREE.SRGBColorSpace;
+
+  const clothNormal = heightToNormalRemote(hC, 2.1, 2.4, 2.4);
+
   const clothRough = new THREE.CanvasTexture(rC);
   clothRough.wrapS = THREE.RepeatWrapping;
   clothRough.wrapT = THREE.RepeatWrapping;
-  clothRough.repeat.set(3, 3);
+  clothRough.repeat.set(2.4, 2.4);
+  clothRough.anisotropy = 8;
 
-  // 1000D Cordura basketweave roughness map for plate carrier & pouches
+  // 1000D Cordura basketweave height->normal & roughness maps (256x256)
+  const CS = 256;
   const kC = document.createElement('canvas');
-  kC.width = S;
-  kC.height = S;
+  kC.width = CS;
+  kC.height = CS;
   const kc = kC.getContext('2d')!;
   kc.fillStyle = '#d4d4d4';
-  kc.fillRect(0, 0, S, S);
-  for (let y = 0; y < S; y += 4) {
-    for (let x = 0; x < S; x += 4) {
-      const alt = ((x + y) / 4) % 2 === 0;
+  kc.fillRect(0, 0, CS, CS);
+
+  const khC = document.createElement('canvas');
+  khC.width = CS;
+  khC.height = CS;
+  const khc = khC.getContext('2d')!;
+  khc.fillStyle = '#787878';
+  khc.fillRect(0, 0, CS, CS);
+
+  for (let y = 0; y < CS; y += 4) {
+    for (let x = 0; x < CS; x += 4) {
+      const alt = ((x + y) >> 2) & 1;
       kc.fillStyle = alt ? '#e8e8e8' : '#b8b8b8';
       kc.fillRect(x, y, 2, 2);
       kc.fillStyle = alt ? '#bcbcbc' : '#e0e0e0';
       kc.fillRect(x + 2, y + 2, 2, 2);
+
+      khc.fillStyle = alt ? 'rgba(232,232,232,0.34)' : 'rgba(38,38,38,0.28)';
+      khc.fillRect(x, y, 3, 2);
     }
   }
+  const corduraNormal = heightToNormalRemote(khC, 2.4, 3.0, 3.0);
   const corduraRough = new THREE.CanvasTexture(kC);
   corduraRough.wrapS = THREE.RepeatWrapping;
   corduraRough.wrapT = THREE.RepeatWrapping;
-  corduraRough.repeat.set(4, 4);
+  corduraRough.repeat.set(3.0, 3.0);
+  corduraRough.anisotropy = 8;
 
-  return { clothMap, clothRough, corduraRough };
+  return { clothMap, clothNormal, clothRough, corduraNormal, corduraRough };
 }
 
 interface OrganicLatheOpts {
@@ -1027,10 +1285,13 @@ export class RemotePlayerManager {
   private readonly matHitbox: THREE.MeshBasicMaterial;
   private readonly texSkinMap: THREE.CanvasTexture | null;
   private readonly texSkinTattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
+  private readonly texSkinNormal: THREE.CanvasTexture | null;
   private readonly texSkinRough: THREE.CanvasTexture | null;
   private readonly texPuff: THREE.CanvasTexture | null;
   private readonly texClothMap: THREE.CanvasTexture | null;
+  private readonly texClothNormal: THREE.CanvasTexture | null;
   private readonly texClothRough: THREE.CanvasTexture | null;
+  private readonly texCorduraNormal: THREE.CanvasTexture | null;
   private readonly texCorduraRough: THREE.CanvasTexture | null;
 
   // Shared geometries
@@ -1097,18 +1358,23 @@ export class RemotePlayerManager {
     const bioTex = createBioSkinTextures();
     this.texSkinMap = bioTex.map;
     this.texSkinTattooMaps = bioTex.tattooMaps;
+    this.texSkinNormal = bioTex.normal;
     this.texSkinRough = bioTex.rough;
     this.texPuff = bioTex.puff;
 
     const clothTex = createTacticalClothTextures();
     this.texClothMap = clothTex.clothMap;
+    this.texClothNormal = clothTex.clothNormal;
     this.texClothRough = clothTex.clothRough;
+    this.texCorduraNormal = clothTex.corduraNormal;
     this.texCorduraRough = clothTex.corduraRough;
 
-    // Tactical operator woven fabric & gear materials (MeshPhysicalMaterial cloth sheen)
+    // Tactical operator woven fabric & gear materials (MeshPhysicalMaterial cloth sheen + hyper-detail shaders)
     this.matUniform = new THREE.MeshPhysicalMaterial({
       color: this.texClothMap ? 0xffffff : 0x353b37,
       map: this.texClothMap,
+      normalMap: this.texClothNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
       roughnessMap: this.texClothRough,
       roughness: 0.92,
       metalness: 0.0,
@@ -1116,8 +1382,11 @@ export class RemotePlayerManager {
       sheenRoughness: 0.7,
       sheenColor: new THREE.Color(0x748279),
     });
+    applyClothingFabricShader(this.matUniform, { weaveScale: 62, creaseDarken: 0.28, hemDamp: 0.24 });
     this.matArmor = new THREE.MeshPhysicalMaterial({
       color: 0x292e2b,
+      normalMap: this.texCorduraNormal,
+      normalScale: new THREE.Vector2(1.02, 1.02),
       roughnessMap: this.texCorduraRough,
       roughness: 0.86,
       metalness: 0.04,
@@ -1125,8 +1394,11 @@ export class RemotePlayerManager {
       sheenRoughness: 0.76,
       sheenColor: new THREE.Color(0x58625a),
     });
+    applyClothingFabricShader(this.matArmor, { weaveScale: 48, creaseDarken: 0.24, hemDamp: 0.14 });
     this.matPouch = new THREE.MeshPhysicalMaterial({
       color: 0x3f463a,
+      normalMap: this.texCorduraNormal,
+      normalScale: new THREE.Vector2(0.96, 0.96),
       roughnessMap: this.texCorduraRough,
       roughness: 0.88,
       metalness: 0.02,
@@ -1134,6 +1406,7 @@ export class RemotePlayerManager {
       sheenRoughness: 0.74,
       sheenColor: new THREE.Color(0x6e7866),
     });
+    applyClothingFabricShader(this.matPouch, { weaveScale: 46, creaseDarken: 0.22, hemDamp: 0.12 });
     this.matHelmet = new THREE.MeshStandardMaterial({ color: 0x2a2f2b, roughness: 0.62, metalness: 0.22 });
     this.matVisor = new THREE.MeshStandardMaterial({
       color: 0x16222e,
@@ -1147,34 +1420,45 @@ export class RemotePlayerManager {
     this.matBoots = new THREE.MeshStandardMaterial({ color: 0x1e1d1b, roughness: 0.85, metalness: 0.1 });
     this.matSkinMask = new THREE.MeshPhysicalMaterial({
       color: 0x212326,
+      normalMap: this.texClothNormal,
+      normalScale: new THREE.Vector2(0.68, 0.68),
+      roughnessMap: this.texClothRough,
       roughness: 0.92,
       metalness: 0.0,
       sheen: 0.58,
       sheenRoughness: 0.66,
       sheenColor: new THREE.Color(0x545960),
     });
+    applyClothingFabricShader(this.matSkinMask, { weaveScale: 72, creaseDarken: 0.22, hemDamp: 0.08 });
     this.matSkin = new THREE.MeshPhysicalMaterial({
       color: 0xcf9e7f,
       roughness: 0.68,
       metalness: 0.0,
       map: this.texSkinMap,
+      normalMap: this.texSkinNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughnessMap: this.texSkinRough,
       sheen: 0.36,
       sheenRoughness: 0.64,
       sheenColor: new THREE.Color(0xdc8872),
     });
+    applySkinSubsurfaceShader(this.matSkin, { sssStrength: 0.74, poreScale: 44 });
     this.matSclera = new THREE.MeshStandardMaterial({ color: 0xe6e0d8, roughness: 0.16, metalness: 0.02 });
     this.matIris = new THREE.MeshStandardMaterial({ color: 0x3d4b58, roughness: 0.18, metalness: 0.06 });
     this.matPupil = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.08, metalness: 0.1 });
     this.matBrow = new THREE.MeshStandardMaterial({ color: 0x261c16, roughness: 0.92, metalness: 0.0 });
     this.matGlove = new THREE.MeshPhysicalMaterial({
       color: 0x1f2220,
+      normalMap: this.texCorduraNormal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: this.texCorduraRough,
       roughness: 0.84,
       metalness: 0.02,
       sheen: 0.44,
       sheenRoughness: 0.68,
       sheenColor: new THREE.Color(0x4e5450),
     });
+    applyClothingFabricShader(this.matGlove, { weaveScale: 64, creaseDarken: 0.20, hemDamp: 0.10 });
 
     this.matMuzzleFlash = new THREE.MeshBasicMaterial({
       color: 0xffcc55,
@@ -2111,10 +2395,13 @@ export class RemotePlayerManager {
     this.texSkinTattooMaps.wrist_ink?.dispose();
     this.texSkinTattooMaps.tribal_sleeve?.dispose();
     this.texSkinTattooMaps.syndicate_full?.dispose();
+    this.texSkinNormal?.dispose();
     this.texSkinRough?.dispose();
     this.texPuff?.dispose();
     this.texClothMap?.dispose();
+    this.texClothNormal?.dispose();
     this.texClothRough?.dispose();
+    this.texCorduraNormal?.dispose();
     this.texCorduraRough?.dispose();
 
     this.geoTorso.dispose();
@@ -2180,6 +2467,13 @@ export class RemotePlayerManager {
       glove: this.matGlove.clone(),
       skinInk: this.matSkin.clone(),
     };
+    // Re-attach GPU character shaders to cloned per-avatar materials (clone() does not copy onBeforeCompile)
+    applyClothingFabricShader(avatarMats.uniform, { weaveScale: 62, creaseDarken: 0.28, hemDamp: 0.22 });
+    applyClothingFabricShader(avatarMats.pants, { weaveScale: 60, creaseDarken: 0.30, hemDamp: 0.42 });
+    applyClothingFabricShader(avatarMats.armor, { weaveScale: 48, creaseDarken: 0.24, hemDamp: 0.14 });
+    applyClothingFabricShader(avatarMats.pouch, { weaveScale: 46, creaseDarken: 0.22, hemDamp: 0.12 });
+    applyClothingFabricShader(avatarMats.glove, { weaveScale: 64, creaseDarken: 0.20, hemDamp: 0.10 });
+    applySkinSubsurfaceShader(avatarMats.skinInk, { sssStrength: 0.72, poreScale: 44 });
 
     const addHitbox = (
       parent: THREE.Object3D,

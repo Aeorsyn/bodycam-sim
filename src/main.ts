@@ -35,6 +35,7 @@ import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
 import { GunsmithSystem } from './combat/GunsmithSystem';
+import { NpcDialogueSystem } from './combat/NpcDialogueSystem';
 import { OrdnanceSystem } from './combat/OrdnanceSystem';
 import { RpModeManager } from './combat/RpModeManager';
 import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
@@ -235,6 +236,7 @@ function bootstrap(): void {
         osd.updateRpState(rpState);
       }
       enemies.reset();
+      dialogue.reset();
       osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     }
   );
@@ -242,6 +244,23 @@ function bootstrap(): void {
   osd.setMatchConfig(enemies.getMaxBots(), lobbyFriendlyFire);
   osd.setPlayerHealth(playerCombat.health);
   osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
+
+  // Reactive NPC Dialogue & Live Caption System
+  const dialogue = new NpcDialogueSystem((ev) => osd.pushDialogueLine(ev));
+  osd.setVoiceEnabled(dialogue.isVoiceEnabled());
+  osd.setVoiceToggleCallback((enabled) => {
+    dialogue.setVoiceEnabled(enabled);
+  });
+
+  let weaponsStripped = false;
+  let prevAiming = false;
+  let prevFocusAds = false;
+  const triggerWeaponDrawnReaction = (distMeters = 8): void => {
+    if (playerCombat.dead || weaponsStripped) return;
+    if (activeRpMode === 'cops_robbers' && (!rpMode || !rpMode.isPoliceHostile())) {
+      dialogue.trigger('weapon_drawn', undefined, distMeters);
+    }
+  };
 
   // Tactical Roleplay Mode Engine (Tactical Clear, Cops & Robbers, SWAT vs SWAT, Soldier vs Soldier, Zombie Horde)
   rpMode = new RpModeManager(scene, {
@@ -251,15 +270,18 @@ function bootstrap(): void {
     },
     onLootGrab: () => {
       audio.playLootGrab();
+      dialogue.trigger('robbery_caught', undefined, 6);
     },
     onExtractSuccess: () => {
       audio.playExtractSuccess();
     },
     onAlarmTrigger: () => {
       audio.playAlarmPulse();
+      dialogue.trigger('robbery_caught', undefined, 10);
     },
     onWaveStart: (wave) => {
       audio.playWaveHorn();
+      dialogue.trigger('zombie_panic', undefined, 10);
       enemies.setZombieMode(true, wave);
       const waveBots = Math.min(14, 7 + wave * 2);
       enemies.setMaxBots(waveBots);
@@ -278,6 +300,7 @@ function bootstrap(): void {
     },
     onPrisonStateChange: (inPrison, sentenceSec) => {
       enemies.setCityRoleVisuals?.({ prisonGuardsActive: inPrison });
+      dialogue.trigger('prison_taunt', 'PRISON GUARD', 8);
       if (inPrison) {
         osd.pushKillFeed(`ARRESTED // DREADPORT CORRECTIONAL (${Math.ceil(sentenceSec)}s)`);
       } else {
@@ -291,6 +314,8 @@ function bootstrap(): void {
       osd.setGunsmithOpen(true);
     },
     onWeaponsStrippedChange: (stripped, outfit) => {
+      const wasStripped = weaponsStripped;
+      weaponsStripped = stripped;
       weaponRig.setStripped(stripped);
       if (stripped) {
         const strippedOutfit =
@@ -304,6 +329,9 @@ function bootstrap(): void {
         });
       } else {
         applyOperatorCustomization(getActiveWeaponMaterials(), activeCustomization);
+        if (wasStripped) {
+          triggerWeaponDrawnReaction(7);
+        }
       }
     },
   });
@@ -334,10 +362,16 @@ function bootstrap(): void {
   };
 
   enemies.setZombieAudioCallbacks?.({
-    onGroan: (d) => audio.playZombieGroan(d),
+    onGroan: (d) => {
+      audio.playZombieGroan(d);
+      if (d < 8) {
+        dialogue.trigger('zombie_panic', undefined, d);
+      }
+    },
     onAttack: () => {
       audio.playZombieAttack();
       concussAmount = Math.max(concussAmount, 0.32);
+      dialogue.trigger('zombie_panic', undefined, 5);
     },
   });
 
@@ -413,6 +447,9 @@ function bootstrap(): void {
       rpMode.setArcPath(arc);
       activeRpFaction = arc === 'pd' ? 'blue' : 'red';
       syncPeacefulPolice();
+      if (arc === 'criminal') {
+        dialogue.trigger('police_challenge', 'METRO PD', 14);
+      }
       osd.updateRpState(rpMode.getHudState());
     },
     onSelectPrisonOutfit: (outfit: PrisonOutfitId) => {
@@ -447,6 +484,9 @@ function bootstrap(): void {
       if (playerCombat.dead) return;
       weaponRig.toggleFocusAds();
       audio.playOpticClick();
+      if (weaponRig.getAdsRenderState().focusAdsActive) {
+        triggerWeaponDrawnReaction(9);
+      }
     },
     onCycleOptic: () => {
       if (playerCombat.dead) return;
@@ -464,6 +504,9 @@ function bootstrap(): void {
   const ordnance = new OrdnanceSystem(scene, {
     onPinPull: () => {
       audio.playPinPull();
+      if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('flash_stun', undefined, 10);
+      }
     },
     onBounce: (intensity) => {
       audio.playGrenadeBounce(intensity);
@@ -484,6 +527,9 @@ function bootstrap(): void {
         distance: dist,
       });
       enemies.notifyGunshot(pos, 48);
+      if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('flash_stun', undefined, dist);
+      }
 
       const mpStatusNow = mp?.getStatus();
       if (!mpStatusNow || mpStatusNow.role !== 'client') {
@@ -531,6 +577,9 @@ function bootstrap(): void {
 
       const blinded = enemies.applyFlashbang(pos, 15, level.colliders);
       if (blinded > 0) {
+        if (activeRpMode !== 'zombie_horde') {
+          dialogue.trigger('flash_stun', undefined, dist);
+        }
         osd.pushKillFeed(
           `FLASHBANG: ${blinded} HOSTILE${blinded === 1 ? '' : 'S'} BLINDED`
         );
@@ -538,6 +587,9 @@ function bootstrap(): void {
     },
     onC4Plant: () => {
       audio.playC4Plant();
+      if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('flash_stun', undefined, 10);
+      }
     },
     onC4Clacker: () => {
       audio.playC4Clacker();
@@ -558,6 +610,9 @@ function bootstrap(): void {
         distance: dist,
       });
       enemies.notifyGunshot(pos, 56);
+      if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('flash_stun', undefined, dist);
+      }
 
       const mpStatusNow = mp?.getStatus();
       if (!mpStatusNow || mpStatusNow.role !== 'client') {
@@ -651,6 +706,7 @@ function bootstrap(): void {
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
     ordnance.reset();
+    dialogue.reset();
     if (activeRpMode === 'zombie_horde' && rpMode) {
       rpMode.reset();
       const rpState = rpMode.getHudState();
@@ -695,6 +751,7 @@ function bootstrap(): void {
     controller.resetPosition(level.spawnPosition, level.spawnYaw);
     weaponRig.reset();
     ordnance.reset();
+    dialogue.reset();
     enemies.setLevel(level);
     enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
     rpMode?.configure(activeRpMode, activeRpFaction, mapId);
@@ -895,6 +952,9 @@ function bootstrap(): void {
         if (!e.repeat) {
           weaponRig.toggleFocusAds();
           audio.playOpticClick();
+          if (weaponRig.getAdsRenderState().focusAdsActive) {
+            triggerWeaponDrawnReaction(9);
+          }
         }
         break;
       case 'KeyT':
@@ -923,9 +983,11 @@ function bootstrap(): void {
         break;
       case 'Digit1':
         weaponRig.switchWeapon('pistol');
+        triggerWeaponDrawnReaction(8);
         break;
       case 'Digit2':
         weaponRig.switchWeapon('carbine');
+        triggerWeaponDrawnReaction(8);
         break;
       default:
         break;
@@ -1495,6 +1557,7 @@ function bootstrap(): void {
             const nextWeapon =
               weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
             weaponRig.switchWeapon(nextWeapon);
+            triggerWeaponDrawnReaction(8);
           }
         }
       }
@@ -1528,6 +1591,7 @@ function bootstrap(): void {
         const nextWeapon =
           weaponRig.getState().weaponType === 'pistol' ? 'carbine' : 'pistol';
         weaponRig.switchWeapon(nextWeapon);
+        triggerWeaponDrawnReaction(8);
       }
     } else if (prevTouchFire) {
       prevTouchFire = false;
@@ -1545,6 +1609,14 @@ function bootstrap(): void {
     const currentWeaponState = weaponRig.getState();
     const preAdsState = weaponRig.getAdsRenderState();
     const isFiringIntent = canOperateWeapon && weaponRig.isFiringIntent();
+
+    // Reactive civilian / peaceful PD dialogue on aiming or Focus ADS rising edge
+    const focusAdsNow = canOperateWeapon && preAdsState.focusAdsActive;
+    if ((isAiming && !prevAiming) || (focusAdsNow && !prevFocusAds)) {
+      triggerWeaponDrawnReaction(9);
+    }
+    prevAiming = isAiming;
+    prevFocusAds = focusAdsNow;
 
     // Merge PS5 + Touch analog/stick inputs cleanly for BodycamController
     let controllerGamepad: GamepadSnapshot | null = gp;
@@ -1645,6 +1717,9 @@ function bootstrap(): void {
       if (rpMode && activeRpMode === 'cops_robbers' && !rpMode.isPoliceHostile()) {
         rpMode.provokePolice('SHOTS FIRED');
         syncPeacefulPolice();
+        dialogue.trigger('police_challenge', 'METRO PD', 12);
+      } else if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('combat_callout', undefined, 14);
       }
     }
     if (weaponResult.dryFireEvent) {
@@ -1679,6 +1754,9 @@ function bootstrap(): void {
     );
     if (enemyUpdate.shoutLines.length > 0 && !playerCombat.dead) {
       audio.playEnemyShout(shoutCounter++);
+      if (activeRpMode !== 'zombie_horde') {
+        dialogue.trigger('combat_callout', undefined, 14);
+      }
     }
 
     // Broadcast local player & host-authoritative bot states over WebRTC
@@ -1758,6 +1836,9 @@ function bootstrap(): void {
             audio.playFleshHit(hit.zone, false);
             audio.playHitMarker(isHead);
             osd.showHitMarker(isHead, false);
+            if (activeRpMode !== 'zombie_horde') {
+              dialogue.trigger('hit_pain', undefined, hit.distance);
+            }
           } else {
             const res = enemies.applyHit(hit);
             if (res) {
@@ -1769,6 +1850,9 @@ function bootstrap(): void {
               audio.playFleshHit(fleshZone, res.killed);
               audio.playHitMarker(isHead);
               osd.showHitMarker(isHead, res.killed);
+              if (!res.killed && activeRpMode !== 'zombie_horde') {
+                dialogue.trigger('hit_pain', undefined, hit.distance);
+              }
               if (res.killed) {
                 localKills += 1;
                 rpMode?.recordBotKill();
@@ -1840,6 +1924,9 @@ function bootstrap(): void {
     // 6c. Step Roleplay Mode Engine (loot proximity, extraction, rotating siren strobes, radio comms)
     rpMode?.update(dt, elapsed, camera.position);
     const rpHud = rpMode?.getHudState();
+
+    // 6d. Step Reactive NPC Dialogue cooldowns
+    dialogue.update(dt);
 
     // 7. Update environment (flickering fluorescents, dust motes, target hinges, impact decals)
     level.update(dt, elapsed);

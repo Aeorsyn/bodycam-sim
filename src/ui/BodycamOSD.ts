@@ -38,6 +38,7 @@ import {
 } from '../types/rp';
 import type { AmmoTypeId, GunPartSlot, ItemRarity } from '../types/weapons';
 import type { GunsmithSystem } from '../combat/GunsmithSystem';
+import type { DialogueLineEvent } from '../combat/NpcDialogueSystem';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -805,6 +806,10 @@ export class BodycamOSD {
   private readonly prisonBannerEl: HTMLDivElement;
   private readonly rpInteractEl: HTMLDivElement;
   private readonly rpRadioFeedEl: HTMLDivElement;
+  private readonly dialogueFeedEl: HTMLDivElement;
+  private voiceTtsEnabled = true;
+  private voiceToggleBtn: HTMLButtonElement | null = null;
+  private onVoiceToggleCb: ((enabled: boolean) => void) | null = null;
   private activeRpMode: RpModeId = 'tactical_clear';
   private activeRpFaction: RpFaction = 'blue';
   private rpModeButtons: Array<{ mode: RpModeId; btn: HTMLButtonElement }> = [];
@@ -1279,6 +1284,11 @@ export class BodycamOSD {
       this.ordDetBtn,
     );
 
+    // 3c. Bottom-Center Live Audio Caption / Reactive NPC Dialogue Feed
+    this.dialogueFeedEl = document.createElement('div');
+    this.dialogueFeedEl.className = 'bc-dialogue-feed';
+    this.dialogueFeedEl.setAttribute('aria-live', 'polite');
+
     // 4. Cinematic Pre-Game Title Screen (shown first on launch over live 3D feed)
     this.titleScreenEl = this.buildTitleScreen();
 
@@ -1294,6 +1304,7 @@ export class BodycamOSD {
       this.rpStripEl,
       this.killFeedEl,
       tacStrip,
+      this.dialogueFeedEl,
       this.bloomEl,
       this.hitEl,
       this.dmgWrap,
@@ -1719,6 +1730,43 @@ export class BodycamOSD {
     }
     window.setTimeout(() => el.classList.add('bc-fade'), 5500);
     window.setTimeout(() => el.remove(), 6200);
+  }
+
+  public pushDialogueLine(ev: DialogueLineEvent): void {
+    if (this.disposed) return;
+    const el = document.createElement('div');
+    el.className = `bc-dialogue-line bc-dialogue-${ev.tone}`;
+
+    const speakerEl = document.createElement('span');
+    speakerEl.className = 'bc-dialogue-speaker';
+    speakerEl.textContent = `[${ev.speaker}]`;
+
+    const textEl = document.createElement('span');
+    textEl.className = 'bc-dialogue-text';
+    textEl.textContent = `"${ev.text}"`;
+
+    el.append(speakerEl, textEl);
+    this.dialogueFeedEl.appendChild(el);
+    while (this.dialogueFeedEl.children.length > 2) {
+      this.dialogueFeedEl.firstElementChild?.remove();
+    }
+
+    const durationMs = Math.max(1200, Math.round((ev.durationSec || 3.0) * 1000));
+    window.setTimeout(() => el.classList.add('bc-fade'), durationMs);
+    window.setTimeout(() => el.remove(), durationMs + 500);
+  }
+
+  public setVoiceToggleCallback(cb: (enabled: boolean) => void): void {
+    this.onVoiceToggleCb = cb;
+  }
+
+  public setVoiceEnabled(enabled: boolean): void {
+    this.voiceTtsEnabled = Boolean(enabled);
+    if (this.voiceToggleBtn) {
+      this.voiceToggleBtn.textContent = `NPC VOICE TTS: ${this.voiceTtsEnabled ? 'ON' : 'OFF'}`;
+      this.voiceToggleBtn.classList.toggle('bc-voice-off', !this.voiceTtsEnabled);
+      this.voiceToggleBtn.setAttribute('aria-pressed', String(this.voiceTtsEnabled));
+    }
   }
 
   private syncMapModePill(): void {
@@ -3402,6 +3450,27 @@ export class BodycamOSD {
 
     const inputSelector = this.createInputModeSelector();
 
+    const audioRow = document.createElement('div');
+    audioRow.className = 'bc-controls-audio-row';
+    const audioLbl = document.createElement('span');
+    audioLbl.className = 'bc-briefing-selector-label';
+    audioLbl.style.marginBottom = '0';
+    audioLbl.textContent = 'REACTIVE NPC SPEECH // LIVE CAPTIONS & TTS';
+
+    const voiceToggleBtn = document.createElement('button');
+    voiceToggleBtn.type = 'button';
+    voiceToggleBtn.className = 'bc-voice-toggle-btn';
+    voiceToggleBtn.textContent = `NPC VOICE TTS: ${this.voiceTtsEnabled ? 'ON' : 'OFF'}`;
+    voiceToggleBtn.classList.toggle('bc-voice-off', !this.voiceTtsEnabled);
+    voiceToggleBtn.setAttribute('aria-pressed', String(this.voiceTtsEnabled));
+    voiceToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setVoiceEnabled(!this.voiceTtsEnabled);
+      this.onVoiceToggleCb?.(this.voiceTtsEnabled);
+    });
+    this.voiceToggleBtn = voiceToggleBtn;
+    audioRow.append(audioLbl, voiceToggleBtn);
+
     const kbLbl = document.createElement('div');
     kbLbl.className = 'bc-briefing-selector-label';
     kbLbl.textContent = 'ACTIVE KEYBINDS';
@@ -3415,7 +3484,7 @@ export class BodycamOSD {
     controlsFooter.className = 'bc-window-footer';
     controlsFooter.append(this.makeDeployButton('DEPLOY / RESUME'));
 
-    controlsWin.append(inputHeader, inputSelector, kbLbl, keybinds, controlsFooter);
+    controlsWin.append(inputHeader, inputSelector, audioRow, kbLbl, keybinds, controlsFooter);
     this.menuWindowEls.set('controls', controlsWin);
 
     card.append(header, rpWin, zombieWin, combatWin, mpWin, controlsWin);
