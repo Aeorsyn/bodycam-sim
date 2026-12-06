@@ -1854,6 +1854,425 @@ body,
   }
 }
 
+/* =========================================================================
+   Uncluttered Mode Hub (Title Screen) & Dedicated Mode-Specific Setup Windows
+   ========================================================================= */
+.bc-mode-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.bc-mode-dest-btn {
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  padding: 12px 13px;
+  border-radius: 3px;
+  background: rgba(14, 20, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 3px solid rgba(200, 224, 240, 0.72);
+  color: #f2f7fb;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease, box-shadow 0.14s ease;
+}
+
+.bc-mode-dest-btn:hover {
+  background: rgba(24, 34, 46, 0.92);
+  border-color: rgba(255, 255, 255, 0.36);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  transform: translateY(-1px);
+}
+
+.bc-mode-dest-btn:active {
+  transform: translateY(0);
+}
+
+.bc-mode-dest-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.bc-mode-dest-title {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #f6fafd;
+}
+
+.bc-mode-dest-arrow {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(180, 214, 238, 0.82);
+}
+
+.bc-mode-dest-sub {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  color: rgba(176, 198, 214, 0.78);
+  line-height: 1.3;
+}
+
+.bc-dest-rp {
+  border-left-color: #38bdf8;
+  background: linear-gradient(135deg, rgba(24, 86, 152, 0.28) 0%, rgba(14, 20, 28, 0.82) 100%);
+}
+.bc-dest-rp:hover {
+  border-color: rgba(96, 196, 255, 0.78);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+}
+
+.bc-dest-zombie {
+  border-left-color: #84cc16;
+  background: linear-gradient(135deg, rgba(64, 112, 24, 0.28) 0%, rgba(14, 20, 28, 0.82) 100%);
+}
+.bc-dest-zombie:hover {
+  border-color: rgba(154, 230, 68, 0.76);
+  box-shadow: 0 0 18px rgba(132, 204, 22, 0.22);
+}
+
+.bc-dest-combat {
+  border-left-color: #f59e0b;
+  background: linear-gradient(135deg, rgba(168, 92, 18, 0.26) 0%, rgba(14, 20, 28, 0.82) 100%);
+}
+.bc-dest-combat:hover {
+  border-color: rgba(251, 191, 36, 0.76);
+  box-shadow: 0 0 18px rgba(245, 158, 11, 0.22);
+}
+
+.bc-dest-mp {
+  border-left-color: #a855f7;
+  background: linear-gradient(135deg, rgba(108, 46, 168, 0.26) 0%, rgba(14, 20, 28, 0.82) 100%);
+}
+.bc-dest-mp:hover {
+  border-color: rgba(192, 132, 252, 0.76);
+  box-shadow: 0 0 18px rgba(168, 85, 247, 0.22);
+}
+
+.bc-title-footer {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bc-title-footer-btn {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(224, 236, 246, 0.9);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.bc-title-footer-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  border-color: rgba(255, 255, 255, 0.36);
+  color: #ffffff;
+}
+
+.bc-title-footer-armory {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(114, 212, 255, 0.44);
+  color: #d8f4ff;
+}
+
+.bc-title-footer-armory:hover {
+  background: rgba(56, 189, 248, 0.26);
+  border-color: rgba(145, 224, 255, 0.82);
+}
+
+/* Dedicated Setup Window Shell */
+.bc-window-card {
+  width: min(680px, calc(100vw - 28px));
+  max-width: 680px;
+  padding: 16px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bc-window-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.bc-window-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bc-back-hub-btn {
+  padding: 6px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.bc-window-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.bc-window-kicker {
+  font-size: 9px;
+  margin-bottom: 0;
+  opacity: 0.78;
+}
+
+.bc-window-title {
+  font-size: 15px;
+  line-height: 1.15;
+  margin: 0;
+  letter-spacing: 0.13em;
+}
+
+.bc-window-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bc-header-tool-btn {
+  padding: 6px 9px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+}
+
+.bc-header-tool-btn.bc-active {
+  background: rgba(114, 206, 255, 0.22);
+  border-color: rgba(145, 220, 255, 0.85);
+  color: #effaff;
+}
+
+.bc-header-deploy-btn {
+  padding: 6px 12px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  white-space: nowrap;
+}
+
+/* Dedicated Mode Windows — strictly ONE visible at a time */
+.bc-menu-window {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bc-menu-window.bc-window-active {
+  display: flex;
+}
+
+/* Open-World RP Sub-Tabs */
+.bc-rp-subtabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 3px;
+}
+
+.bc-subtab-btn {
+  cursor: pointer;
+  padding: 7px 10px;
+  border-radius: 2px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: rgba(196, 214, 228, 0.78);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.bc-subtab-btn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #eef6fc;
+}
+
+.bc-subtab-btn.bc-active {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(120, 214, 255, 0.78);
+  color: #ffffff;
+}
+
+.bc-rp-subtab-panel {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bc-rp-subtab-panel.bc-subtab-active {
+  display: flex;
+}
+
+/* Zombie Horde Window Banner */
+.bc-zombie-window-banner {
+  padding: 8px 11px;
+  border-radius: 3px;
+  background: rgba(96, 168, 32, 0.14);
+  border: 1px solid rgba(154, 230, 68, 0.42);
+  color: #d9f99d;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  line-height: 1.35;
+}
+
+/* Controls & Input Window */
+.bc-controls-input-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bc-keybinds-window {
+  margin-top: 0;
+  padding-top: 8px;
+}
+
+/* Shared Window Footer */
+.bc-window-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bc-window-footer .bc-btn-primary {
+  flex: 1;
+  padding: 10px 14px;
+  font-size: 11.5px;
+}
+
+.bc-armory-cta-btn {
+  padding: 10px 12px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+}
+
+/* Responsive & Mobile Landscape Polish */
+@media (max-width: 960px), (pointer: coarse) {
+  .bc-title-panel {
+    width: min(600px, calc(100vw - 24px));
+  }
+  .bc-mode-dest-btn {
+    padding: 9px 11px;
+  }
+  .bc-mode-dest-title {
+    font-size: 11px;
+  }
+  .bc-mode-dest-sub {
+    font-size: 8.5px;
+  }
+  .bc-window-card {
+    width: min(640px, calc(100vw - 18px));
+    padding: 12px 13px;
+    gap: 8px;
+  }
+  .bc-window-header {
+    gap: 7px;
+    padding-bottom: 8px;
+  }
+  .bc-window-title {
+    font-size: 13px;
+  }
+  .bc-title-footer {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .bc-title-footer-btn {
+    padding: 7px 6px;
+    font-size: 9px;
+    gap: 4px;
+  }
+  .bc-title-footer-btn .bc-hid-badge {
+    display: none;
+  }
+}
+
+@media (max-height: 540px) {
+  .bc-title-screen {
+    padding: 10px 16px;
+    align-items: center;
+  }
+  .bc-title-panel {
+    padding: 12px 16px;
+    gap: 8px;
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+  }
+  .bc-title-logo {
+    font-size: 26px;
+  }
+  .bc-mode-hub-grid {
+    gap: 6px;
+  }
+  .bc-mode-dest-btn {
+    padding: 8px 10px;
+  }
+  .bc-window-card {
+    max-height: calc(100vh - 14px);
+    padding: 10px 12px;
+    gap: 7px;
+  }
+  .bc-window-footer .bc-btn-primary,
+  .bc-armory-cta-btn {
+    padding: 8px 10px;
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 520px) {
+  .bc-mode-hub-grid {
+    grid-template-columns: 1fr;
+  }
+  .bc-window-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 
 
 

@@ -673,6 +673,39 @@ const RARITY_LABELS: Record<ItemRarity, string> = {
   legendary: 'LEGENDARY',
 };
 
+export type MenuWindowId = 'rp' | 'zombie' | 'combat' | 'multiplayer' | 'controls';
+
+const MENU_WINDOW_META: Record<MenuWindowId, { kicker: string; title: string }> = {
+  rp: {
+    kicker: 'OPEN-WORLD RP // DREADPORT CITY',
+    title: 'COPS & ROBBERS // RP SETUP',
+  },
+  zombie: {
+    kicker: 'SURVIVAL PROTOCOL // INFECTED OUTBREAK',
+    title: 'ZOMBIE HORDE // DEPLOYMENT',
+  },
+  combat: {
+    kicker: 'TACTICAL OPERATIONS // CQB & FORCE-ON-FORCE',
+    title: 'TACTICAL COMBAT // LOADOUT',
+  },
+  multiplayer: {
+    kicker: 'WEBRTC SQUAD LINK // CO-OP & PVP',
+    title: 'ONLINE MULTIPLAYER // LOBBY',
+  },
+  controls: {
+    kicker: 'INPUT & HARDWARE // KB+M • PS5 • TOUCH',
+    title: 'CONTROLS & KEYBINDS',
+  },
+};
+
+const COMBAT_MODE_ORDER: readonly RpModeId[] = [
+  'tactical_clear',
+  'swat_vs_swat',
+  'soldier_vs_soldier',
+];
+
+const ZOMBIE_MAP_ORDER: readonly MapId[] = ['forest', 'city', 'hotel', 'warehouse'];
+
 export class BodycamOSD {
   private readonly container: HTMLElement;
   private readonly onSettingsChange: (updated: BodycamSettings) => void;
@@ -727,6 +760,17 @@ export class BodycamOSD {
   private readonly titleScreenEl: HTMLDivElement;
   private titleTimeEl: HTMLSpanElement | null = null;
   private onTitleScreen = true;
+  private activeMenuWindow: MenuWindowId = 'rp';
+  private activeRpSubTab: 'setup' | 'empire' = 'setup';
+  private hasDeployedOnce = false;
+  private menuWindowEls = new Map<MenuWindowId, HTMLDivElement>();
+  private menuKickerEl: HTMLDivElement | null = null;
+  private menuTitleEl: HTMLHeadingElement | null = null;
+  private menuControlsBtn: HTMLButtonElement | null = null;
+  private deployButtons: HTMLButtonElement[] = [];
+  private rpSubTabButtons: Array<{ tab: 'setup' | 'empire'; btn: HTMLButtonElement }> = [];
+  private rpSetupTabEl: HTMLDivElement | null = null;
+  private rpEmpireTabEl: HTMLDivElement | null = null;
   private adaptiveTriggersConnected = false;
   private webHidSupported = true;
   private hidStatusBadges: HTMLSpanElement[] = [];
@@ -734,6 +778,9 @@ export class BodycamOSD {
   private playstyleButtons: Array<{ pref: PlaystylePreference; btn: HTMLButtonElement }> = [];
   private onTitleEnterCb: (() => void) | null = null;
   private onQuickPlayCityRpCb: (() => void) | null = null;
+  private onSelectModeDestinationCb:
+    | ((dest: 'rp' | 'zombie' | 'combat' | 'multiplayer') => void)
+    | null = null;
   private onPairAdaptiveTriggersCb: (() => Promise<boolean> | void) | null = null;
   private onPlaystyleChangeCb: ((pref: PlaystylePreference) => void) | null = null;
 
@@ -853,8 +900,8 @@ export class BodycamOSD {
   private mpRoomBannerEl: HTMLDivElement | null = null;
   private mpRoomCodeEl: HTMLSpanElement | null = null;
   private mpCopyBtn: HTMLButtonElement | null = null;
-  private botCountSlider: HTMLInputElement | null = null;
-  private botCountValEl: HTMLSpanElement | null = null;
+  private botCountSliders: HTMLInputElement[] = [];
+  private botCountValEls: HTMLSpanElement[] = [];
   private pvpCheckbox: HTMLInputElement | null = null;
   private defaultCallsign = `OP-${String(Math.floor(1 + Math.random() * 99)).padStart(2, '0')}`;
   private maxBots = 8;
@@ -1325,10 +1372,90 @@ export class BodycamOSD {
     return this.onTitleScreen;
   }
 
+  public showTitleScreen(): void {
+    if (this.disposed) return;
+    this.onTitleScreen = true;
+    this.drawerOpen = false;
+    this.pointerLocked = false;
+    if (document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // ignore
+      }
+    }
+    this.syncOverlayVisibility();
+  }
+
+  public getWindowForActiveMode(): MenuWindowId {
+    if (this.activeRpMode === 'cops_robbers') return 'rp';
+    if (this.activeRpMode === 'zombie_horde') return 'zombie';
+    return 'combat';
+  }
+
+  public getActiveMenuWindow(): MenuWindowId {
+    return this.activeMenuWindow;
+  }
+
+  public openMenuWindow(win: MenuWindowId): void {
+    if (this.disposed) return;
+    this.activeMenuWindow = win;
+    this.onTitleScreen = false;
+    this.drawerOpen = false;
+    const meta = MENU_WINDOW_META[win];
+    if (this.menuKickerEl) this.menuKickerEl.textContent = meta.kicker;
+    if (this.menuTitleEl) this.menuTitleEl.textContent = meta.title;
+    if (this.menuControlsBtn) {
+      this.menuControlsBtn.classList.toggle('bc-active', win === 'controls');
+    }
+    this.menuWindowEls.forEach((el, id) => {
+      el.classList.toggle('bc-window-active', id === win);
+    });
+    this.syncDeployButtonLabels();
+    this.syncOverlayVisibility();
+  }
+
+  public openActiveModeWindow(): void {
+    this.openMenuWindow(this.getWindowForActiveMode());
+  }
+
+  private setRpSubTab(tab: 'setup' | 'empire'): void {
+    this.activeRpSubTab = tab;
+    for (const entry of this.rpSubTabButtons) {
+      entry.btn.classList.toggle('bc-active', entry.tab === tab);
+    }
+    if (this.rpSetupTabEl) {
+      this.rpSetupTabEl.classList.toggle('bc-subtab-active', tab === 'setup');
+    }
+    if (this.rpEmpireTabEl) {
+      this.rpEmpireTabEl.classList.toggle('bc-subtab-active', tab === 'empire');
+    }
+  }
+
+  private syncDeployButtonLabels(): void {
+    const label = this.hasDeployedOnce ? 'RESUME' : 'DEPLOY';
+    for (const btn of this.deployButtons) {
+      btn.textContent = btn.dataset.fullLabel
+        ? this.hasDeployedOnce
+          ? 'RESUME FEED'
+          : btn.dataset.fullLabel
+        : label;
+    }
+  }
+
+  private selectModeDestination(dest: 'rp' | 'zombie' | 'combat' | 'multiplayer'): void {
+    if (this.disposed) return;
+    this.onSelectModeDestinationCb?.(dest);
+    if (dest === 'rp') {
+      this.setRpSubTab('setup');
+    }
+    this.openMenuWindow(dest);
+  }
+
   public dismissTitleScreen(enterFeed = false): void {
     if (this.disposed || !this.onTitleScreen) return;
     this.onTitleScreen = false;
-    this.syncOverlayVisibility();
+    this.openMenuWindow(this.getWindowForActiveMode());
     this.onTitleEnterCb?.();
     if (enterFeed) {
       this.requestFeedLock();
@@ -1338,11 +1465,13 @@ export class BodycamOSD {
   public setTitleCallbacks(callbacks: {
     onEnter?: () => void;
     onQuickPlayCityRp?: () => void;
+    onSelectModeDestination?: (dest: 'rp' | 'zombie' | 'combat' | 'multiplayer') => void;
     onPairAdaptiveTriggers?: () => Promise<boolean> | void;
     onPlaystyleChange?: (pref: PlaystylePreference) => void;
   }): void {
     this.onTitleEnterCb = callbacks.onEnter ?? null;
     this.onQuickPlayCityRpCb = callbacks.onQuickPlayCityRp ?? null;
+    this.onSelectModeDestinationCb = callbacks.onSelectModeDestination ?? null;
     this.onPairAdaptiveTriggersCb = callbacks.onPairAdaptiveTriggers ?? null;
     this.onPlaystyleChangeCb = callbacks.onPlaystyleChange ?? null;
   }
@@ -1644,11 +1773,11 @@ export class BodycamOSD {
     if (this.disposed) return;
     this.maxBots = Math.max(0, Math.min(14, Math.round(maxBots)));
     this.friendlyFire = Boolean(friendlyFire);
-    if (this.botCountSlider) {
-      this.botCountSlider.value = String(this.maxBots);
+    for (const slider of this.botCountSliders) {
+      slider.value = String(this.maxBots);
     }
-    if (this.botCountValEl) {
-      this.botCountValEl.textContent = String(this.maxBots);
+    for (const valEl of this.botCountValEls) {
+      valEl.textContent = String(this.maxBots);
     }
     if (this.pvpCheckbox) {
       this.pvpCheckbox.checked = this.friendlyFire;
@@ -1698,7 +1827,9 @@ export class BodycamOSD {
     }
 
     // Host controls map/lighting/bots/PvP; clients follow host config
-    if (this.botCountSlider) this.botCountSlider.disabled = isClient;
+    for (const slider of this.botCountSliders) {
+      slider.disabled = isClient;
+    }
     if (this.pvpCheckbox) this.pvpCheckbox.disabled = isClient;
     for (const entry of this.mapButtons) {
       entry.btn.disabled = isClient;
@@ -1890,13 +2021,21 @@ export class BodycamOSD {
 
   public setPointerLocked(locked: boolean): void {
     if (this.disposed) return;
+    const wasLocked = this.pointerLocked;
     this.pointerLocked = locked;
-    if (locked && this.onTitleScreen) {
-      this.onTitleScreen = false;
+    if (locked) {
+      this.hasDeployedOnce = true;
+      if (this.onTitleScreen) {
+        this.onTitleScreen = false;
+      }
+      if (this.drawerOpen) {
+        this.drawerOpen = false;
+      }
+    } else if (wasLocked && !this.onTitleScreen) {
+      this.openMenuWindow(this.getWindowForActiveMode());
+      return;
     }
-    if (locked && this.drawerOpen) {
-      this.drawerOpen = false;
-    }
+    this.syncDeployButtonLabels();
     this.syncOverlayVisibility();
   }
 
@@ -1952,6 +2091,8 @@ export class BodycamOSD {
     this.onTitleScreen = false;
     this.drawerOpen = false;
     this.pointerLocked = true;
+    this.hasDeployedOnce = true;
+    this.syncDeployButtonLabels();
     this.syncOverlayVisibility();
     window.dispatchEvent(new CustomEvent('bc-deploy-feed'));
     const target =
@@ -2071,7 +2212,7 @@ export class BodycamOSD {
     return wrap;
   }
 
-  private createMapSelector(showLabel: boolean): HTMLDivElement {
+  private createMapSelector(showLabel: boolean, order: readonly MapId[] = MAP_ORDER): HTMLDivElement {
     const wrap = document.createElement('div');
     wrap.className = 'bc-briefing-selector-block';
 
@@ -2085,7 +2226,7 @@ export class BodycamOSD {
     const group = document.createElement('div');
     group.className = 'bc-map-group';
 
-    for (const mapId of MAP_ORDER) {
+    for (const mapId of order) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `bc-preset-btn${this.activeMap === mapId ? ' bc-active' : ''}`;
@@ -2137,21 +2278,26 @@ export class BodycamOSD {
     return wrap;
   }
 
-  private createRpModeSelector(showLabel: boolean): HTMLDivElement {
+  private createRpModeSelector(
+    showLabel: boolean,
+    modes: readonly RpModeId[] = RP_MODE_ORDER,
+    labelText = 'MODE',
+  ): HTMLDivElement {
     const wrap = document.createElement('div');
     wrap.className = 'bc-briefing-selector-block';
 
     if (showLabel) {
       const lbl = document.createElement('div');
       lbl.className = 'bc-briefing-selector-label';
-      lbl.textContent = 'RP MODE';
+      lbl.textContent = labelText;
       wrap.appendChild(lbl);
     }
 
     const group = document.createElement('div');
-    group.className = 'bc-rp-mode-group';
+    group.className =
+      modes.length === 3 ? 'bc-rp-mode-group bc-rp-mode-3col' : 'bc-rp-mode-group';
 
-    for (const mode of RP_MODE_ORDER) {
+    for (const mode of modes) {
       const btn = document.createElement('button');
       btn.type = 'button';
       const zombieCls = mode === 'zombie_horde' ? ' bc-rp-zombie-btn' : '';
@@ -2174,6 +2320,39 @@ export class BodycamOSD {
 
     wrap.appendChild(group);
     return wrap;
+  }
+
+  private createBotCountSliderControl(): HTMLDivElement {
+    const sliderWrap = document.createElement('div');
+    sliderWrap.className = 'bc-bot-slider-wrap';
+
+    const sliderHead = document.createElement('div');
+    sliderHead.className = 'bc-bot-slider-head';
+    const botLbl = document.createElement('span');
+    botLbl.textContent = 'HOSTILE BOTS';
+    const botVal = document.createElement('span');
+    botVal.className = 'bc-control-val';
+    botVal.textContent = String(this.maxBots);
+    this.botCountValEls.push(botVal);
+    sliderHead.append(botLbl, botVal);
+
+    const botSlider = document.createElement('input');
+    botSlider.type = 'range';
+    botSlider.className = 'bc-slider';
+    botSlider.min = '0';
+    botSlider.max = '14';
+    botSlider.step = '1';
+    botSlider.value = String(this.maxBots);
+    botSlider.addEventListener('input', () => {
+      const count = parseInt(botSlider.value, 10);
+      this.maxBots = count;
+      for (const s of this.botCountSliders) s.value = String(count);
+      for (const v of this.botCountValEls) v.textContent = String(count);
+      this.onBotCountChangeCb?.(count);
+    });
+    this.botCountSliders.push(botSlider);
+    sliderWrap.append(sliderHead, botSlider);
+    return sliderWrap;
   }
 
   private createRpFactionSelector(showLabel: boolean): HTMLDivElement {
@@ -2408,34 +2587,7 @@ export class BodycamOSD {
     const matchRow = document.createElement('div');
     matchRow.className = 'bc-match-controls';
 
-    const sliderWrap = document.createElement('div');
-    sliderWrap.className = 'bc-bot-slider-wrap';
-
-    const sliderHead = document.createElement('div');
-    sliderHead.className = 'bc-bot-slider-head';
-    const botLbl = document.createElement('span');
-    botLbl.textContent = 'HOSTILE BOTS';
-    const botVal = document.createElement('span');
-    botVal.className = 'bc-control-val';
-    botVal.textContent = String(this.maxBots);
-    this.botCountValEl = botVal;
-    sliderHead.append(botLbl, botVal);
-
-    const botSlider = document.createElement('input');
-    botSlider.type = 'range';
-    botSlider.className = 'bc-slider';
-    botSlider.min = '0';
-    botSlider.max = '14';
-    botSlider.step = '1';
-    botSlider.value = String(this.maxBots);
-    botSlider.addEventListener('input', () => {
-      const count = parseInt(botSlider.value, 10);
-      this.maxBots = count;
-      botVal.textContent = String(count);
-      this.onBotCountChangeCb?.(count);
-    });
-    this.botCountSlider = botSlider;
-    sliderWrap.append(sliderHead, botSlider);
+    const sliderWrap = this.createBotCountSliderControl();
 
     const pvpLabel = document.createElement('label');
     pvpLabel.className = 'bc-pvp-toggle';
@@ -2456,7 +2608,7 @@ export class BodycamOSD {
     const playstyleBar = this.createPlaystyleBar('MATCHMAKING PLAYSTYLE');
     playstyleBar.style.marginTop = '8px';
 
-    panel.append(header, row1, banner, row2, matchRow, playstyleBar);
+    panel.append(header, playstyleBar, row1, banner, row2, matchRow);
     return panel;
   }
 
@@ -2528,34 +2680,90 @@ export class BodycamOSD {
 
     logoWrap.append(logo, tagline);
 
-    // Primary Actions
-    const actions = document.createElement('div');
-    actions.className = 'bc-title-actions';
+    // Compact Playstyle Matchmaking pill bar
+    const playstyle = this.createPlaystyleBar('PLAYSTYLE MATCHMAKING');
 
-    const enterBtn = document.createElement('button');
-    enterBtn.type = 'button';
-    enterBtn.className = 'bc-title-btn-enter';
-    enterBtn.innerHTML = '<span>ENTER DREADCAM</span><span>→</span>';
-    enterBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.dismissTitleScreen(false);
-    });
+    // 4 Clean Mode Destination Buttons
+    const destGrid = document.createElement('div');
+    destGrid.className = 'bc-mode-hub-grid';
 
-    const quickPlayBtn = document.createElement('button');
-    quickPlayBtn.type = 'button';
-    quickPlayBtn.className = 'bc-title-btn-quick';
-    quickPlayBtn.innerHTML = '<span>QUICK PLAY: DREADPORT CITY RP</span><span>COPS &amp; ROBBERS</span>';
-    quickPlayBtn.addEventListener('click', (e) => {
+    const destinations: Array<{
+      id: 'rp' | 'zombie' | 'combat' | 'multiplayer';
+      title: string;
+      sub: string;
+      cls: string;
+    }> = [
+      {
+        id: 'rp',
+        title: 'OPEN-WORLD RP',
+        sub: 'COPS & ROBBERS • DREADPORT CITY',
+        cls: 'bc-dest-rp',
+      },
+      {
+        id: 'zombie',
+        title: 'ZOMBIE HORDE',
+        sub: 'WAVE SURVIVAL • BLACKWOOD FOREST',
+        cls: 'bc-dest-zombie',
+      },
+      {
+        id: 'combat',
+        title: 'TACTICAL COMBAT',
+        sub: 'CLEAR • SWAT vs SWAT • SOLDIERS',
+        cls: 'bc-dest-combat',
+      },
+      {
+        id: 'multiplayer',
+        title: 'ONLINE MULTIPLAYER',
+        sub: 'HOST / JOIN SQUAD • CO-OP & PVP',
+        cls: 'bc-dest-mp',
+      },
+    ];
+
+    for (const dest of destinations) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-mode-dest-btn ${dest.cls}`;
+
+      const topRow = document.createElement('div');
+      topRow.className = 'bc-mode-dest-top';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'bc-mode-dest-title';
+      titleSpan.textContent = dest.title;
+      const arrow = document.createElement('span');
+      arrow.className = 'bc-mode-dest-arrow';
+      arrow.textContent = '→';
+      topRow.append(titleSpan, arrow);
+
+      const subSpan = document.createElement('div');
+      subSpan.className = 'bc-mode-dest-sub';
+      subSpan.textContent = dest.sub;
+
+      btn.append(topRow, subSpan);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.selectModeDestination(dest.id);
+      });
+      destGrid.appendChild(btn);
+    }
+
+    // Compact Footer Buttons: GUNSMITH, PS5 TRIGGERS, CONTROLS
+    const footer = document.createElement('div');
+    footer.className = 'bc-title-footer';
+
+    const gunsmithBtn = document.createElement('button');
+    gunsmithBtn.type = 'button';
+    gunsmithBtn.className = 'bc-title-footer-btn bc-title-footer-armory';
+    gunsmithBtn.textContent = 'GUNSMITH';
+    gunsmithBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.onQuickPlayCityRpCb?.();
-      this.dismissTitleScreen(true);
+      this.setGunsmithOpen(true);
     });
 
     const pairBtn = document.createElement('button');
     pairBtn.type = 'button';
-    pairBtn.className = 'bc-title-btn-hid';
+    pairBtn.className = 'bc-title-footer-btn';
     const pairLabel = document.createElement('span');
-    pairLabel.textContent = 'PAIR PS5 ADAPTIVE TRIGGERS';
+    pairLabel.textContent = 'PS5 TRIGGERS';
     const hidBadge = document.createElement('span');
     hidBadge.className = 'bc-hid-badge';
     hidBadge.textContent = 'PAIR VIA WEBHID';
@@ -2566,12 +2774,18 @@ export class BodycamOSD {
       void this.onPairAdaptiveTriggersCb?.();
     });
 
-    actions.append(enterBtn, quickPlayBtn, pairBtn);
+    const controlsBtn = document.createElement('button');
+    controlsBtn.type = 'button';
+    controlsBtn.className = 'bc-title-footer-btn';
+    controlsBtn.textContent = 'CONTROLS';
+    controlsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openMenuWindow('controls');
+    });
 
-    // Compact Arc Raiders-style Playstyle Matchmaking pill bar
-    const playstyle = this.createPlaystyleBar('PLAYSTYLE MATCHMAKING');
+    footer.append(gunsmithBtn, pairBtn, controlsBtn);
 
-    panel.append(telemetry, logoWrap, actions, playstyle);
+    panel.append(telemetry, logoWrap, playstyle, destGrid, footer);
     screen.appendChild(panel);
     return screen;
   }
@@ -2677,17 +2891,60 @@ export class BodycamOSD {
     return panel;
   }
 
-  private createRpCareerPanel(): HTMLDivElement {
+  private createRpArcAndPrisonControls(): {
+    arcBlock: HTMLDivElement;
+    prisonBlock: HTMLDivElement;
+  } {
+    // Arc Path Selector (Civilian Peaceful / Criminal Arc / Metro PD)
+    const arcBlock = document.createElement('div');
+    arcBlock.className = 'bc-briefing-selector-block';
+    const arcLbl = document.createElement('div');
+    arcLbl.className = 'bc-briefing-selector-label';
+    arcLbl.textContent = 'RP ARC PATH // CAMERA BRAND & PD ROE';
+    const arcRow = document.createElement('div');
+    arcRow.className = 'bc-arc-row';
+    for (const opt of ARC_PATH_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn bc-arc-btn ${opt.cls}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectArcPathCb?.(opt.id);
+      });
+      this.arcPathButtons.push({ id: opt.id, btn });
+      arcRow.appendChild(btn);
+    }
+    arcBlock.append(arcLbl, arcRow);
+
+    // Prison Outfit Selector
+    const prisonBlock = document.createElement('div');
+    prisonBlock.className = 'bc-briefing-selector-block';
+    const prisonLbl = document.createElement('div');
+    prisonLbl.className = 'bc-briefing-selector-label';
+    prisonLbl.textContent = 'CORRECTIONAL INMATE OUTFIT';
+    const prisonGrid = document.createElement('div');
+    prisonGrid.className = 'bc-asset-grid bc-asset-grid-3';
+    for (const opt of PRISON_OUTFIT_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${opt.id === 'orange_white_tee' ? ' bc-active' : ''}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectPrisonOutfitCb?.(opt.id);
+      });
+      this.prisonOutfitButtons.push({ id: opt.id, btn });
+      prisonGrid.appendChild(btn);
+    }
+    prisonBlock.append(prisonLbl, prisonGrid);
+
+    return { arcBlock, prisonBlock };
+  }
+
+  private createRpEmpirePanel(): HTMLDivElement {
     const panel = document.createElement('div');
     panel.className = 'bc-rp-hub-panel';
-
-    const header = document.createElement('div');
-    header.className = 'bc-rp-hub-header';
-    const lbl = document.createElement('div');
-    lbl.className = 'bc-briefing-selector-label';
-    lbl.style.marginBottom = '0';
-    lbl.textContent = 'DREADPORT RP CAREER // CRIMINAL EMPIRE & PD DIVISION';
-    header.appendChild(lbl);
 
     // Criminal Empire view
     const crimWrap = document.createElement('div');
@@ -2697,6 +2954,11 @@ export class BodycamOSD {
     stats.className = 'bc-career-stats';
     stats.textContent = 'WANTED: ☆☆☆☆☆ • CASH: $0 • CRIMES: 0';
     this.careerStatsEl = stats;
+
+    const crimLbl = document.createElement('div');
+    crimLbl.className = 'bc-asset-section-label';
+    crimLbl.style.marginTop = '0';
+    crimLbl.textContent = 'SYNDICATE, BUSINESSES & CORPORATION';
 
     const actions = document.createElement('div');
     actions.className = 'bc-career-actions';
@@ -2736,7 +2998,7 @@ export class BodycamOSD {
     this.careerCorpBtn = corpBtn;
     actions.appendChild(corpBtn);
 
-    crimWrap.append(stats, actions);
+    crimWrap.append(stats, crimLbl, actions);
 
     // Police Career view
     const pdWrap = document.createElement('div');
@@ -2746,6 +3008,11 @@ export class BodycamOSD {
     pdStats.className = 'bc-career-stats';
     pdStats.textContent = 'PD DIVISION: STREET PATROL • XP: 0';
     this.pdRankStatsEl = pdStats;
+
+    const pdLbl = document.createElement('div');
+    pdLbl.className = 'bc-asset-section-label';
+    pdLbl.style.marginTop = '0';
+    pdLbl.textContent = 'METRO PD DIVISION';
 
     const pdGrid = document.createElement('div');
     pdGrid.className = 'bc-pd-ranks-grid';
@@ -2763,45 +3030,7 @@ export class BodycamOSD {
       pdGrid.appendChild(btn);
     }
 
-    pdWrap.append(pdStats, pdGrid);
-
-    // Arc Path Selector (Civilian Peaceful / Criminal Arc / Metro PD)
-    const arcLbl = document.createElement('div');
-    arcLbl.className = 'bc-asset-section-label';
-    arcLbl.textContent = 'RP ARC PATH // CAMERA BRAND & PD ROE';
-    const arcRow = document.createElement('div');
-    arcRow.className = 'bc-arc-row';
-    for (const opt of ARC_PATH_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `bc-preset-btn bc-arc-btn ${opt.cls}`;
-      btn.textContent = opt.label;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.onSelectArcPathCb?.(opt.id);
-      });
-      this.arcPathButtons.push({ id: opt.id, btn });
-      arcRow.appendChild(btn);
-    }
-
-    // Prison Outfit Selector
-    const prisonLbl = document.createElement('div');
-    prisonLbl.className = 'bc-asset-section-label';
-    prisonLbl.textContent = 'CORRECTIONAL INMATE OUTFIT';
-    const prisonGrid = document.createElement('div');
-    prisonGrid.className = 'bc-asset-grid bc-asset-grid-3';
-    for (const opt of PRISON_OUTFIT_OPTIONS) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `bc-preset-btn${opt.id === 'orange_white_tee' ? ' bc-active' : ''}`;
-      btn.textContent = opt.label;
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.onSelectPrisonOutfitCb?.(opt.id);
-      });
-      this.prisonOutfitButtons.push({ id: opt.id, btn });
-      prisonGrid.appendChild(btn);
-    }
+    pdWrap.append(pdStats, pdLbl, pdGrid);
 
     // Properties & Safehouses
     const propLbl = document.createElement('div');
@@ -2841,7 +3070,7 @@ export class BodycamOSD {
       vehGrid.appendChild(btn);
     }
 
-    panel.append(header, arcLbl, arcRow, crimWrap, pdWrap, prisonLbl, prisonGrid, propLbl, propGrid, vehLbl, vehGrid);
+    panel.append(crimWrap, pdWrap, propLbl, propGrid, vehLbl, vehGrid);
     return panel;
   }
 
@@ -2935,81 +3164,261 @@ export class BodycamOSD {
     }
   }
 
+  private makeDeployButton(fullLabel: string, compact = false): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = compact ? 'bc-btn-primary bc-header-deploy-btn' : 'bc-btn-primary';
+    if (!compact) {
+      btn.dataset.fullLabel = fullLabel;
+    }
+    btn.textContent = compact ? (this.hasDeployedOnce ? 'RESUME' : 'DEPLOY') : fullLabel;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.requestFeedLock();
+    });
+    this.deployButtons.push(btn);
+    return btn;
+  }
+
   private buildPauseOverlay(): HTMLDivElement {
     const overlay = document.createElement('div');
     overlay.className = 'bc-pause-overlay';
     overlay.addEventListener('mousedown', (e) => e.stopPropagation());
 
     const card = document.createElement('div');
-    card.className = 'bc-briefing-card';
+    card.className = 'bc-briefing-card bc-window-card';
 
+    // Shared Compact Window Header Bar
+    const header = document.createElement('div');
+    header.className = 'bc-window-header';
+
+    const headerLeft = document.createElement('div');
+    headerLeft.className = 'bc-window-header-left';
+
+    const backHubBtn = document.createElement('button');
+    backHubBtn.type = 'button';
+    backHubBtn.className = 'bc-btn-secondary bc-back-hub-btn';
+    backHubBtn.textContent = '← MODE HUB';
+    backHubBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.showTitleScreen();
+    });
+
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'bc-window-title-group';
     const kicker = document.createElement('div');
-    kicker.className = 'bc-briefing-kicker';
-    kicker.textContent = 'DREADCAM // AXON-CLASS CHEST-MOUNTED CMOS FEED';
+    kicker.className = 'bc-briefing-kicker bc-window-kicker';
+    kicker.textContent = MENU_WINDOW_META[this.activeMenuWindow].kicker;
+    this.menuKickerEl = kicker;
 
     const title = document.createElement('h1');
-    title.className = 'bc-briefing-title';
-    title.textContent = 'DREADCAM // TACTICAL BODYCAM SIM';
+    title.className = 'bc-briefing-title bc-window-title';
+    title.textContent = MENU_WINDOW_META[this.activeMenuWindow].title;
+    this.menuTitleEl = title;
+    titleGroup.append(kicker, title);
 
-    const mapSelector = this.createMapSelector(true);
-    const lightingSelector = this.createLightingSelector(true);
-    const rpModeSelector = this.createRpModeSelector(true);
-    const rpFactionSelector = this.createRpFactionSelector(true);
-    const careerPanel = this.createRpCareerPanel();
-    const customPanel = this.createCustomizationPanel();
-    const inputSelector = this.createInputModeSelector();
-    const mpPanel = this.createMultiplayerPanel();
+    headerLeft.append(backHubBtn, titleGroup);
 
-    const keybinds = document.createElement('div');
-    keybinds.className = 'bc-keybinds';
-    this.keybindsEl = keybinds;
-    this.renderKeybinds();
-
-    const actions = document.createElement('div');
-    actions.className = 'bc-briefing-actions bc-briefing-actions-top';
-
-    const deployBtn = document.createElement('button');
-    deployBtn.type = 'button';
-    deployBtn.className = 'bc-btn-primary';
-    deployBtn.textContent = 'DEPLOY / RESUME FEED';
-    deployBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.requestFeedLock();
-    });
+    const headerActions = document.createElement('div');
+    headerActions.className = 'bc-window-header-actions';
 
     const gunsmithBtn = document.createElement('button');
     gunsmithBtn.type = 'button';
-    gunsmithBtn.className = 'bc-btn-secondary';
-    gunsmithBtn.textContent = 'GUNSMITH WORKBENCH';
+    gunsmithBtn.className = 'bc-btn-secondary bc-header-tool-btn';
+    gunsmithBtn.textContent = 'GUNSMITH';
     gunsmithBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.setGunsmithOpen(true);
     });
 
-    const settingsBtn = document.createElement('button');
-    settingsBtn.type = 'button';
-    settingsBtn.className = 'bc-btn-secondary';
-    settingsBtn.textContent = 'OPTICS [TAB]';
-    settingsBtn.addEventListener('click', (e) => {
+    const controlsBtn = document.createElement('button');
+    controlsBtn.type = 'button';
+    controlsBtn.className = 'bc-btn-secondary bc-header-tool-btn';
+    controlsBtn.textContent = 'CONTROLS';
+    controlsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this.activeMenuWindow === 'controls') {
+        this.openMenuWindow(this.getWindowForActiveMode());
+      } else {
+        this.openMenuWindow('controls');
+      }
+    });
+    this.menuControlsBtn = controlsBtn;
+
+    const opticsBtn = document.createElement('button');
+    opticsBtn.type = 'button';
+    opticsBtn.className = 'bc-btn-secondary bc-header-tool-btn';
+    opticsBtn.textContent = 'OPTICS [TAB]';
+    opticsBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleSettingsDrawer(true);
     });
 
-    actions.append(deployBtn, gunsmithBtn, settingsBtn);
-    card.append(
-      kicker,
-      title,
-      mapSelector,
-      lightingSelector,
-      rpModeSelector,
-      rpFactionSelector,
-      actions,
-      careerPanel,
-      customPanel,
-      inputSelector,
-      mpPanel,
-      keybinds,
+    const headerDeployBtn = this.makeDeployButton('DEPLOY', true);
+
+    headerActions.append(gunsmithBtn, controlsBtn, opticsBtn, headerDeployBtn);
+    header.append(headerLeft, headerActions);
+
+    // =========================================================================
+    // Window A — Open-World RP Window (2 neat sub-tabs: SETUP & LOOK | EMPIRE & CAREER)
+    // =========================================================================
+    const rpWin = document.createElement('div');
+    rpWin.className = 'bc-menu-window bc-window-active';
+
+    const rpTabBar = document.createElement('div');
+    rpTabBar.className = 'bc-rp-subtabs';
+
+    const rpTabs: Array<{ id: 'setup' | 'empire'; label: string }> = [
+      { id: 'setup', label: 'SETUP & LOOK' },
+      { id: 'empire', label: 'EMPIRE & CAREER' },
+    ];
+    for (const t of rpTabs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-subtab-btn${t.id === 'setup' ? ' bc-active' : ''}`;
+      btn.textContent = t.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setRpSubTab(t.id);
+      });
+      this.rpSubTabButtons.push({ tab: t.id, btn });
+      rpTabBar.appendChild(btn);
+    }
+
+    const { arcBlock, prisonBlock } = this.createRpArcAndPrisonControls();
+
+    const rpSetupTab = document.createElement('div');
+    rpSetupTab.className = 'bc-rp-subtab-panel bc-subtab-active';
+    this.rpSetupTabEl = rpSetupTab;
+    rpSetupTab.append(
+      this.createMapSelector(true),
+      this.createLightingSelector(true),
+      arcBlock,
+      this.createCustomizationPanel(),
+      prisonBlock,
     );
+
+    const rpEmpireTab = document.createElement('div');
+    rpEmpireTab.className = 'bc-rp-subtab-panel';
+    this.rpEmpireTabEl = rpEmpireTab;
+    rpEmpireTab.append(this.createRpEmpirePanel());
+
+    const rpFooter = document.createElement('div');
+    rpFooter.className = 'bc-window-footer';
+    rpFooter.append(this.makeDeployButton('DEPLOY TO DREADPORT RP'));
+
+    rpWin.append(rpTabBar, rpSetupTab, rpEmpireTab, rpFooter);
+    this.menuWindowEls.set('rp', rpWin);
+
+    // =========================================================================
+    // Window B — Zombie Horde Window
+    // =========================================================================
+    const zombieWin = document.createElement('div');
+    zombieWin.className = 'bc-menu-window';
+
+    const zombieBanner = document.createElement('div');
+    zombieBanner.className = 'bc-zombie-window-banner';
+    zombieBanner.textContent =
+      'OUTBREAK SURVIVAL // PROGRESSIVE WAVE HORDE • USE FLASHLIGHT [F] & AMMO CRATES';
+
+    const zombieFooter = document.createElement('div');
+    zombieFooter.className = 'bc-window-footer';
+    const zombieArmoryBtn = document.createElement('button');
+    zombieArmoryBtn.type = 'button';
+    zombieArmoryBtn.className = 'bc-btn-secondary bc-armory-cta-btn';
+    zombieArmoryBtn.textContent = 'GUNSMITH WORKBENCH';
+    zombieArmoryBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setGunsmithOpen(true);
+    });
+    zombieFooter.append(zombieArmoryBtn, this.makeDeployButton('DEPLOY TO ZOMBIE HORDE'));
+
+    zombieWin.append(
+      zombieBanner,
+      this.createMapSelector(true, ZOMBIE_MAP_ORDER),
+      this.createLightingSelector(true),
+      zombieFooter,
+    );
+    this.menuWindowEls.set('zombie', zombieWin);
+
+    // =========================================================================
+    // Window C — Tactical Combat Window
+    // =========================================================================
+    const combatWin = document.createElement('div');
+    combatWin.className = 'bc-menu-window';
+
+    const combatBotWrap = document.createElement('div');
+    combatBotWrap.className = 'bc-rp-hub-panel';
+    combatBotWrap.appendChild(this.createBotCountSliderControl());
+
+    const combatFooter = document.createElement('div');
+    combatFooter.className = 'bc-window-footer';
+    combatFooter.append(this.makeDeployButton('DEPLOY TO SECTOR'));
+
+    combatWin.append(
+      this.createRpModeSelector(true, COMBAT_MODE_ORDER, 'COMBAT MODE'),
+      this.createMapSelector(true),
+      this.createLightingSelector(true),
+      this.createRpFactionSelector(true),
+      combatBotWrap,
+      combatFooter,
+    );
+    this.menuWindowEls.set('combat', combatWin);
+
+    // =========================================================================
+    // Window D — Online Multiplayer Window
+    // =========================================================================
+    const mpWin = document.createElement('div');
+    mpWin.className = 'bc-menu-window';
+
+    const mpFooter = document.createElement('div');
+    mpFooter.className = 'bc-window-footer';
+    mpFooter.append(this.makeDeployButton('DEPLOY TO MULTIPLAYER'));
+
+    mpWin.append(
+      this.createMultiplayerPanel(),
+      this.createMapSelector(true),
+      this.createRpModeSelector(true, RP_MODE_ORDER, 'MATCH MODE'),
+      mpFooter,
+    );
+    this.menuWindowEls.set('multiplayer', mpWin);
+
+    // =========================================================================
+    // Window E — Controls & Input Window
+    // =========================================================================
+    const controlsWin = document.createElement('div');
+    controlsWin.className = 'bc-menu-window';
+
+    const inputHeader = document.createElement('div');
+    inputHeader.className = 'bc-controls-input-head';
+    const inputLbl = document.createElement('span');
+    inputLbl.className = 'bc-briefing-selector-label';
+    inputLbl.style.marginBottom = '0';
+    inputLbl.textContent = 'INPUT DEVICE // KB+M • PS5 DUALSENSE • TOUCH';
+    const touchPill = document.createElement('span');
+    touchPill.className = 'bc-mp-status-pill';
+    touchPill.textContent = 'TOUCH: AUTO ON MOBILE';
+    inputHeader.append(inputLbl, touchPill);
+
+    const inputSelector = this.createInputModeSelector();
+
+    const kbLbl = document.createElement('div');
+    kbLbl.className = 'bc-briefing-selector-label';
+    kbLbl.textContent = 'ACTIVE KEYBINDS';
+
+    const keybinds = document.createElement('div');
+    keybinds.className = 'bc-keybinds bc-keybinds-window';
+    this.keybindsEl = keybinds;
+    this.renderKeybinds();
+
+    const controlsFooter = document.createElement('div');
+    controlsFooter.className = 'bc-window-footer';
+    controlsFooter.append(this.makeDeployButton('DEPLOY / RESUME'));
+
+    controlsWin.append(inputHeader, inputSelector, kbLbl, keybinds, controlsFooter);
+    this.menuWindowEls.set('controls', controlsWin);
+
+    card.append(header, rpWin, zombieWin, combatWin, mpWin, controlsWin);
     overlay.appendChild(card);
 
     return overlay;

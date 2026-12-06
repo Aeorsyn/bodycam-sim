@@ -1794,56 +1794,206 @@ class GeoCache {
     return g;
   }
 
-  /** Unified anatomically sculpted skull, jaw, ear/cheekbone taper, and balaclava cloth contour. */
+  /** Unified anatomically sculpted skull (~0.155m W x 0.205m H x 0.185m D), brow ridge, nose bridge, tapered jaw/chin & balaclava contour. */
   balaclavaHead(key: string): THREE.BufferGeometry {
     const k = `bh_${key}`;
     let g = this.map.get(k);
     if (g) return g;
 
-    const sg = new THREE.SphereGeometry(0.095, 22, 16);
+    const baseR = 0.092;
+    const sg = new THREE.SphereGeometry(baseR, 24, 18);
     const pos = sg.attributes.position;
     for (let i = 0; i < pos.count; i++) {
       let x = pos.getX(i);
       let y = pos.getY(i);
       let z = pos.getZ(i);
-      const ny = y / 0.095;
-      const nz = z / 0.095;
+      const nx = x / baseR;
+      const ny = y / baseR;
+      const nz = z / baseR;
 
-      // Cranial oval proportion
-      x *= 0.93;
-      y *= 1.12;
-      z *= 1.03;
+      // True ~1:7.5 human head scale: ~0.155m wide x 0.205m tall x 0.185m deep
+      x *= 0.842;
+      y *= 1.114;
+      z *= 1.005;
 
-      // Tapered anatomical jaw & chin below eye line
-      if (ny < -0.08) {
-        const jt = clamp((-ny - 0.08) / 0.92, 0, 1);
-        x *= 1.0 - jt * 0.34;
-        // Chin projects slightly forward, rear neck tapers in
-        if (nz > -0.1) {
-          z += Math.sin(jt * Math.PI * 0.75) * 0.011;
+      // Sculpted oval cranium: subtle temporal hollowing at sides, rounded occipital back
+      if (ny > 0.05 && ny < 0.65 && Math.abs(nx) > 0.62 && nz > -0.25 && nz < 0.55) {
+        const tempT = Math.sin(clamp((ny - 0.05) / 0.6, 0, 1) * Math.PI);
+        x *= 1.0 - tempT * 0.045;
+      }
+      if (nz < -0.25 && ny > -0.15 && ny < 0.6) {
+        const occT = Math.sin(clamp((ny + 0.15) / 0.75, 0, 1) * Math.PI) * clamp((-nz - 0.25) / 0.75, 0, 1);
+        z -= occT * 0.007;
+      }
+
+      // Subtle supraorbital brow ridge above eye line (+Z forward)
+      if (nz > 0.55 && ny > 0.08 && ny < 0.34) {
+        const browY = Math.sin(clamp((ny - 0.08) / 0.26, 0, 1) * Math.PI);
+        const browX = Math.cos(clamp(Math.abs(nx) / 0.72, 0, 1) * Math.PI * 0.5);
+        z += browY * browX * 0.0055;
+      }
+
+      // Subtle nose bridge contour on front face
+      if (nz > 0.68 && Math.abs(nx) < 0.26 && ny > -0.34 && ny < 0.16) {
+        const noseT =
+          Math.cos((nx / 0.26) * Math.PI * 0.5) *
+          Math.sin(clamp((0.16 - ny) / 0.5, 0, 1) * Math.PI);
+        z += noseT * 0.0105;
+      }
+
+      // Zygomatic cheekbone plane fullness
+      if (ny > -0.22 && ny < 0.08 && nz > 0.18 && nz < 0.78) {
+        const cheekT = Math.sin(clamp((ny + 0.22) / 0.3, 0, 1) * Math.PI);
+        x *= 1.0 + cheekT * 0.032;
+      }
+
+      // Tapered anatomical mandible / jawline & defined chin below eye line
+      if (ny < -0.06) {
+        const jt = clamp((-ny - 0.06) / 0.94, 0, 1);
+        const jawCurve = jt * jt * (3 - 2 * jt);
+        x *= 1.0 - jawCurve * 0.38;
+        if (nz > -0.12) {
+          // Subtle forward chin projection tapering smoothly to the point
+          z += Math.sin(jt * Math.PI * 0.78) * 0.0095;
         } else {
-          z *= 1.0 - jt * 0.22;
+          // Rear sub-occipital neck transition tapers inward
+          z *= 1.0 - jawCurve * 0.26;
         }
         // Subtle organic balaclava fabric folds near lower jaw/neck
-        const fold = Math.sin(Math.atan2(x, z) * 5.0 + ny * 9.0) * 0.0018 * jt;
+        const fold = Math.sin(Math.atan2(x, z) * 5.0 + ny * 9.0) * 0.0014 * jt;
         x += Math.sign(x) * fold;
         z += fold;
-      }
-
-      // Subtle nose bridge & brow ridge contour on front face
-      if (nz > 0.72 && Math.abs(x) < 0.026 && ny > -0.35 && ny < 0.12) {
-        const noseT = Math.cos((x / 0.026) * Math.PI * 0.5) * Math.sin(clamp((0.12 - ny) / 0.47, 0, 1) * Math.PI);
-        z += noseT * 0.012;
-      }
-      // Subtle cheekbone fullness & ear-area taper
-      if (Math.abs(ny) < 0.25 && nz > 0.15 && nz < 0.75) {
-        x *= 1.03;
       }
 
       pos.setXYZ(i, x, y, z);
     }
     sg.computeVertexNormals();
     g = sg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Sculpted anatomical tapered neck with sternocleidomastoid silhouette flowing into trapezius base. */
+  anatomicalNeck(key: string): THREE.BufferGeometry {
+    const k = `an_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const h = 0.128;
+    const cg = new THREE.CylinderGeometry(0.044, 0.066, h, 20, 10, false);
+    cg.translate(0, 0.044, 0);
+    const pos = cg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      const y = pos.getY(i);
+      let z = pos.getZ(i);
+      const t = clamp((y + 0.02) / h, 0, 1); // 0 = trapezius base, 1 = under skull
+      const r = Math.hypot(x, z);
+      if (r > 0.002) {
+        const ang = Math.atan2(x, z); // 0 = front (+Z), +-PI/2 = sides, PI = back (-Z)
+        // Hourglass-tapered neck column flaring smoothly into trapezius/clavicle base
+        const baseFlare = Math.pow(1 - t, 2.2);
+        const rx = 0.044 + baseFlare * 0.032 - Math.sin(t * Math.PI) * 0.003;
+        const rz = 0.047 + baseFlare * 0.017 - Math.sin(t * Math.PI) * 0.002;
+        x = Math.sin(ang) * rx;
+        z = Math.cos(ang) * rz;
+
+        // Subtle sternocleidomastoid V-ridge (runs from mastoid at top-sides toward front sternum at base)
+        const scmAngle = (0.36 + t * 0.92);
+        const scmDist = Math.abs(Math.abs(ang) - scmAngle);
+        const scmRidge = Math.exp(-Math.pow(scmDist / 0.34, 2)) * Math.sin(t * Math.PI) * 0.0032;
+        x += Math.sin(ang) * scmRidge;
+        z += Math.cos(ang) * scmRidge;
+
+        // Rear trapezius muscle slope flare at lower back of neck
+        if (Math.cos(ang) < -0.15) {
+          const backF = clamp((-Math.cos(ang) - 0.15) / 0.85, 0, 1) * baseFlare;
+          z -= backF * 0.014;
+          x *= 1.0 + backF * 0.12;
+        }
+        // Subtle forward cervical posture tilt
+        z += t * 0.006;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    cg.computeVertexNormals();
+    g = cg;
+    this.map.set(k, g);
+    return g;
+  }
+
+  /** Carved upper arm with rounded deltoid cap tapering organically into biceps/triceps down to the elbow. */
+  sculptedUpperArm(key: string, side: 1 | -1): THREE.BufferGeometry {
+    const k = `sua_${key}`;
+    let g = this.map.get(k);
+    if (g) return g;
+
+    const topY = 0.048;
+    const botY = -L_UARM;
+    const len = topY - botY;
+    const segY = 18;
+    const segR = 18;
+    const cg = new THREE.CylinderGeometry(0.048, 0.042, len, segR, segY, false);
+    cg.translate(0, (topY + botY) * 0.5, 0);
+    const pos = cg.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      const y = pos.getY(i);
+      let z = pos.getZ(i);
+      const u = clamp((topY - y) / len, 0, 1); // 0 = top of deltoid dome, 1 = elbow
+      const r = Math.hypot(x, z);
+      if (r > 0.001) {
+        const ux = x / r; // +side = outer lateral arm
+        const uz = z / r; // +Z = anterior (bicep), -Z = posterior (tricep)
+        const lateral = ux * side; // +1 outer deltoid, -1 inner armpit
+
+        // Base sculpted radius profile: rounded deltoid dome -> deltoid belly -> bicep/tricep -> elbow taper
+        let rx: number;
+        let rz: number;
+        if (u < 0.16) {
+          // Smooth hemispherical acromion/deltoid cap
+          const capT = u / 0.16;
+          const dome = Math.sqrt(clamp(1 - (1 - capT) * (1 - capT), 0.04, 1));
+          rx = 0.060 * dome;
+          rz = 0.062 * dome;
+        } else {
+          const armT = (u - 0.16) / 0.84; // 0 = deltoid crest, 1 = elbow
+          // Smooth organic taper from deltoid into bicep/tricep belly and down to elbow
+          const deltBell = Math.exp(-Math.pow((armT - 0.08) / 0.24, 2));
+          const midBell = Math.sin(clamp((armT - 0.18) / 0.72, 0, 1) * Math.PI);
+          rx = 0.043 + deltBell * 0.017 + midBell * 0.0055 - armT * 0.003;
+          rz = 0.045 + deltBell * 0.017 + midBell * 0.0085 - armT * 0.003;
+
+          // Carved lateral deltoid teardrop sweep (outer side swells higher, tapers into lateral head)
+          if (lateral > 0) {
+            rx += lateral * deltBell * 0.0075;
+          } else {
+            // Subtle inner armpit taper so arm nests cleanly into ribcage
+            rx *= 1.0 + lateral * (1 - armT) * 0.09;
+          }
+
+          // Anterior biceps belly (+Z) & posterior triceps horseshoe fullness (-Z)
+          const bicepWave = Math.exp(-Math.pow((armT - 0.56) / 0.24, 2));
+          const tricepWave = Math.exp(-Math.pow((armT - 0.42) / 0.26, 2));
+          if (uz > 0) {
+            rz += uz * bicepWave * 0.0068;
+          } else {
+            rz += -uz * tricepWave * 0.0062;
+          }
+
+          // Subtle fabric/muscle fold crease near elbow bend
+          const fold = Math.sin(Math.atan2(x, z) * 4.0 + u * 12.0) * 0.0018 * smoothstep(0.55, 0.95, u);
+          rx += fold;
+          rz += fold;
+        }
+
+        x = ux * rx + side * Math.exp(-Math.pow((u - 0.18) / 0.22, 2)) * 0.004;
+        z = uz * rz;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    cg.computeVertexNormals();
+    g = cg;
     this.map.set(k, g);
     return g;
   }
@@ -1859,26 +2009,26 @@ class GeoCache {
         let x = pos.getX(i);
         let y = pos.getY(i);
         let z = pos.getZ(i);
-        // Smooth anatomical cranial oval proportion
-        x *= 1.02;
+        // Smooth proportional cranial oval silhouette
+        x *= 0.95;
         y *= 1.02;
-        z *= 1.12;
+        z *= 1.08;
         // High-cut ear arch over left & right sides (z near 0, low y)
         const sideFactor = smoothstep(0.32, 0.96, Math.abs(x) / r);
         const earWindow = Math.exp(-Math.pow((z / r + 0.04) * 2.05, 2));
         const rimFactor = smoothstep(0.032, -0.045, y);
-        y += sideFactor * earWindow * rimFactor * 0.043;
+        y += sideFactor * earWindow * rimFactor * 0.038;
         // Rear occipital nape coverage + gentle aerodynamic flare
         if (z < -r * 0.32 && y < 0.028) {
           const backF = smoothstep(0.32, 1.05, -z / r) * smoothstep(0.028, -0.035, y);
-          z -= backF * 0.014;
-          y -= backF * 0.01;
+          z -= backF * 0.012;
+          y -= backF * 0.009;
         }
         // Subtle front brow visor lip
         if (z > r * 0.52 && y < 0.032) {
           const frontF = smoothstep(0.52, 1.05, z / r) * smoothstep(0.032, -0.02, y);
-          z += frontF * 0.011;
-          y += frontF * 0.008;
+          z += frontF * 0.009;
+          y += frontF * 0.007;
         }
         pos.setXYZ(i, x, y, z);
       }
@@ -2308,6 +2458,14 @@ export class EnemyManager {
   }
 
   getShootableMeshes(): THREE.Object3D[] {
+    if (this.enemies.length > 0 && this.hitboxes.length === 0) {
+      for (const e of this.enemies) {
+        if (e.alive) {
+          this.syncHitboxes();
+          break;
+        }
+      }
+    }
     return this.hitboxes;
   }
 
@@ -2941,6 +3099,7 @@ export class EnemyManager {
     for (const e of this.enemyPool) {
       this.applyZombieVisuals(e, !wasZombie && enabled);
     }
+    this.syncHitboxes();
   }
 
   private getZombieMaxHp(archetype: BotArchetype): number {
@@ -3370,23 +3529,23 @@ export class EnemyManager {
 
     // --- sculpted organic combat jacket / shirt torso + contoured plate carrier ---
     const chest = grp(pelvis, 0, 0.05, 0);
-    // Anatomically tapered chest-to-waist silhouette with flared jacket hem below the belt & organic cloth folds
+    // Anatomically sculpted chest-to-waist V-taper with smooth trapezius slope & flared jacket hem
     const torsoMesh = part(
       chest,
       geo.clothTube(
         'torsoCloth',
         [
-          { y: -0.095, rx: 0.146, rz: 0.148, creaseAmp: 0.0052, creaseFreq: 6, yWave: 0.004 }, // gently flared jacket hem
-          { y: -0.048, rx: 0.139, rz: 0.141, creaseAmp: 0.0045, creaseFreq: 6 },
-          { y: 0.006, rx: 0.129, rz: 0.13, creaseAmp: 0.0058, creaseFreq: 7 }, // waist belt cinch gather
-          { y: 0.068, rx: 0.138, rz: 0.141, zOff: 0.002, creaseAmp: 0.005, creaseFreq: 6 }, // waist blouse folds
-          { y: 0.15, rx: 0.148, rz: 0.15, zOff: 0.003, creaseAmp: 0.0038, creaseFreq: 5 },
-          { y: 0.245, rx: 0.162, rz: 0.166, zOff: 0.006, creaseAmp: 0.0032, creaseFreq: 5 }, // ribcage
-          { y: 0.345, rx: 0.175, rz: 0.177, zOff: 0.009, creaseAmp: 0.0028, creaseFreq: 4 }, // broad chest fullness
-          { y: 0.422, rx: 0.178, rz: 0.172, zOff: 0.004, creaseAmp: 0.0026, creaseFreq: 5 }, // upper chest / deltoid line
-          { y: 0.474, rx: 0.154, rz: 0.144, zOff: -0.002, creaseAmp: 0.0022, creaseFreq: 5 }, // trapezius slope
-          { y: 0.508, rx: 0.096, rz: 0.098, creaseAmp: 0.0016, creaseFreq: 5 },
-          { y: 0.528, rx: 0.068, rz: 0.07 },
+          { y: -0.095, rx: 0.144, rz: 0.144, creaseAmp: 0.0048, creaseFreq: 6, yWave: 0.004 }, // gently flared jacket hem
+          { y: -0.048, rx: 0.135, rz: 0.136, creaseAmp: 0.0042, creaseFreq: 6 },
+          { y: 0.008, rx: 0.121, rz: 0.124, creaseAmp: 0.0052, creaseFreq: 7 }, // sculpted waist cinch
+          { y: 0.072, rx: 0.128, rz: 0.132, zOff: 0.002, creaseAmp: 0.0046, creaseFreq: 6 }, // lower obliques
+          { y: 0.155, rx: 0.141, rz: 0.145, zOff: 0.004, creaseAmp: 0.0036, creaseFreq: 5 }, // lower ribcage taper
+          { y: 0.25, rx: 0.159, rz: 0.163, zOff: 0.007, creaseAmp: 0.003, creaseFreq: 5 }, // mid-ribcage / lats
+          { y: 0.35, rx: 0.174, rz: 0.175, zOff: 0.009, creaseAmp: 0.0026, creaseFreq: 4 }, // broad pectoral fullness
+          { y: 0.426, rx: 0.176, rz: 0.168, zOff: 0.004, creaseAmp: 0.0024, creaseFreq: 5 }, // upper chest / deltoid bridge
+          { y: 0.466, rx: 0.146, rz: 0.136, zOff: -0.002, creaseAmp: 0.002, creaseFreq: 5 }, // sculpted trapezius slope
+          { y: 0.498, rx: 0.102, rz: 0.098, zOff: -0.004, creaseAmp: 0.0014, creaseFreq: 5 }, // upper trapezius ridge
+          { y: 0.526, rx: 0.062, rz: 0.066, zOff: -0.002 }, // seamless neck root transition
         ],
         22,
         { capBottom: false, capTop: true, spiral: 2.8 }
@@ -3418,10 +3577,10 @@ export class EnemyManager {
       geo.clothTube(
         'collarCloth',
         [
-          { y: 0.494, rx: 0.074, rz: 0.076, creaseAmp: 0.0018, creaseFreq: 5 },
-          { y: 0.524, rx: 0.072, rz: 0.074, creaseAmp: 0.0022, creaseFreq: 6 },
-          { y: 0.552, rx: 0.07, rz: 0.072, creaseAmp: 0.002, creaseFreq: 6 },
-          { y: 0.558, rx: 0.064, rz: 0.066 },
+          { y: 0.494, rx: 0.068, rz: 0.07, creaseAmp: 0.0016, creaseFreq: 5 },
+          { y: 0.522, rx: 0.065, rz: 0.067, creaseAmp: 0.002, creaseFreq: 6 },
+          { y: 0.548, rx: 0.063, rz: 0.065, creaseAmp: 0.0018, creaseFreq: 6 },
+          { y: 0.554, rx: 0.058, rz: 0.06 },
         ],
         18,
         { spiral: 1.5, vDip: 0.015 }
@@ -3431,7 +3590,7 @@ export class EnemyManager {
       0,
       0
     );
-    collar.scale.set(1.06, 1, 1.0);
+    collar.scale.set(1.04, 1, 1.0);
 
     // Ergonomically curved, chamfered SAPI front & back armor plates hugging chest contour
     const frontPlate = part(chest, geo.curvedSapiPlate('sapiF', 0.275, 0.33, 0.038, -1), mPlate, 0, 0.31, 0.126);
@@ -3499,18 +3658,20 @@ export class EnemyManager {
     part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.24, -0.166);
     part(chest, geo.box(0.1, 0.018, 0.026), mPoly, 0, 0.462, -0.132); // drag handle
 
-    // --- sculpted neck gaiter + contoured anatomical head + OPS-CORE FAST helmet ---
+    // --- sculpted anatomical neck + human-scale contoured head + OPS-CORE FAST helmet ---
     const neck = grp(chest, 0, 0.52, 0);
-    // Organic scrunched balaclava neck gaiter with soft fabric folds
+    // Tapered sternocleidomastoid anatomical neck flowing smoothly from trapezius slope
+    part(neck, geo.anatomicalNeck('neckSkin'), mSkinInk, 0, 0, 0);
+    // Snug organic balaclava neck gaiter hugging the tapered neck
     part(
       neck,
       geo.clothTube(
         'gaiterCloth',
         [
-          { y: -0.012, rx: 0.06, rz: 0.062, creaseAmp: 0.0028, creaseFreq: 5 },
-          { y: 0.025, rx: 0.054, rz: 0.056, creaseAmp: 0.0032, creaseFreq: 6 },
-          { y: 0.062, rx: 0.052, rz: 0.054, creaseAmp: 0.0026, creaseFreq: 5 },
-          { y: 0.098, rx: 0.049, rz: 0.051, creaseAmp: 0.0018, creaseFreq: 4 },
+          { y: -0.008, rx: 0.056, rz: 0.056, creaseAmp: 0.0022, creaseFreq: 5 },
+          { y: 0.028, rx: 0.049, rz: 0.051, creaseAmp: 0.0026, creaseFreq: 6 },
+          { y: 0.064, rx: 0.047, rz: 0.049, creaseAmp: 0.0022, creaseFreq: 5 },
+          { y: 0.098, rx: 0.046, rz: 0.048, creaseAmp: 0.0014, creaseFreq: 4 },
         ],
         16,
         { spiral: 1.8 }
@@ -3520,37 +3681,35 @@ export class EnemyManager {
       0,
       0
     );
-    // Subtle biological skin collar/throat seam peeking between combat shirt collar and gaiter
-    part(neck, geo.cyl(0.053, 0.057, 0.02, 12), mSkinInk, 0, 0.022, 0.002);
-    const head = grp(neck, 0, 0.125, 0);
+    const head = grp(neck, 0, 0.122, 0.004);
 
-    // Unified anatomically sculpted skull, ear/cheekbone taper, jaw & balaclava cloth contour
+    // Unified anatomically sculpted skull (~0.155m W x 0.205m H x 0.185m D), brow ridge, nose bridge & tapered jaw/chin
     part(head, geo.balaclavaHead('balaclavaHead'), mMask, 0, 0.006, 0.0);
     // Exposed warm skin eye/brow cutout behind goggles + subtle nose bridge
-    const eyeStrip = part(head, geo.goggleArc('eyeSkin', 0.092, 0.038, 1.32), mSkin, 0, 0.006, 0.006);
+    const eyeStrip = part(head, geo.goggleArc('eyeSkin', 0.082, 0.034, 1.32), mSkin, 0, 0.006, 0.005);
     eyeStrip.rotation.y = 0;
-    part(head, geo.roundedPouch('noseSkin', 0.014, 0.022, 0.016, 0.42), mSkin, 0, 0.004, 0.089);
+    part(head, geo.roundedPouch('noseSkin', 0.012, 0.02, 0.014, 0.42), mSkin, 0, 0.004, 0.082);
 
     // Expressive anatomical eyes behind tactical goggles with organic blinking eyelids & brow ridges
     const makeEye = (sx: number): { lid: THREE.Mesh; brow: THREE.Mesh } => {
-      const ex = sx * 0.028;
+      const ex = sx * 0.024;
       const ey = 0.006;
-      const ez = 0.086;
-      const sclera = part(head, geo.sphere(0.0105, 10, 8), mSclera, ex, ey, ez);
+      const ez = 0.079;
+      const sclera = part(head, geo.sphere(0.0095, 10, 8), mSclera, ex, ey, ez);
       sclera.scale.set(1.1, 0.85, 0.72);
       sclera.castShadow = false;
-      const iris = part(head, geo.sphere(0.0056, 8, 6), mIris, ex, ey, ez + 0.0052);
+      const iris = part(head, geo.sphere(0.005, 8, 6), mIris, ex, ey, ez + 0.0048);
       iris.scale.set(1.0, 1.0, 0.45);
       iris.castShadow = false;
-      const pupil = part(head, geo.sphere(0.0029, 6, 6), mPupil, ex, ey, ez + 0.0068);
+      const pupil = part(head, geo.sphere(0.0026, 6, 6), mPupil, ex, ey, ez + 0.0062);
       pupil.scale.set(1.0, 1.0, 0.35);
       pupil.castShadow = false;
       // Animated upper eyelid shell (scales Y smoothly to blink closed)
-      const lid = part(head, geo.sphere(0.0114, 10, 6), mSkin, ex, ey + 0.0055, ez + 0.0012);
+      const lid = part(head, geo.sphere(0.0104, 10, 6), mSkin, ex, ey + 0.0055, ez + 0.0012);
       lid.scale.set(1.14, 0.16, 0.82);
       lid.castShadow = false;
       // Expressive eyebrow ridge (furrows when alerted/engaged/wounded)
-      const brow = part(head, geo.box(0.024, 0.0046, 0.007), mBrow, ex, ey + 0.0145, ez + 0.004);
+      const brow = part(head, geo.box(0.021, 0.0042, 0.0065), mBrow, ex, ey + 0.0145, ez + 0.0036);
       brow.rotation.y = sx * 0.22;
       brow.castShadow = false;
       return { lid, brow };
@@ -3563,60 +3722,60 @@ export class EnemyManager {
     const browR = eyeR.brow;
 
     // Wraparound dark tactical goggles / eye-pro (curved frame + semi-translucent dark lens + rear strap)
-    part(head, geo.goggleArc('gFrame', 0.098, 0.052, 1.85), mPoly, 0, 0.006, 0.008);
-    const gLens = part(head, geo.goggleArc('gLens', 0.101, 0.041, 1.68), mLens, 0, 0.006, 0.01);
+    part(head, geo.goggleArc('gFrame', 0.088, 0.046, 1.82), mPoly, 0, 0.006, 0.007);
+    const gLens = part(head, geo.goggleArc('gLens', 0.091, 0.036, 1.66), mLens, 0, 0.006, 0.009);
     gLens.castShadow = false;
-    const gStrap = part(head, geo.goggleArc('gStrap', 0.108, 0.026, Math.PI * 1.38), mPoly, 0, 0.01, -0.004);
+    const gStrap = part(head, geo.goggleArc('gStrap', 0.095, 0.023, Math.PI * 1.38), mPoly, 0, 0.01, -0.004);
     gStrap.rotation.y = Math.PI;
 
-    // OPS-CORE FAST high-cut ballistic helmet
-    part(head, geo.fastHelmet('fastShell', 0.108), mHelmet, 0, 0.022, -0.004);
+    // OPS-CORE FAST high-cut ballistic helmet (sleek proportional fit over human-scale cranium)
+    part(head, geo.fastHelmet('fastShell', 0.096), mHelmet, 0, 0.021, -0.004);
     // Front Wilcox NVG mount shroud
-    part(head, geo.roundedPouch('nvgShroud', 0.052, 0.056, 0.024, 0.24), mMetal, 0, 0.068, 0.112).rotation.x = -0.22;
-    part(head, geo.box(0.032, 0.034, 0.028), mPoly, 0, 0.068, 0.118).rotation.x = -0.22;
+    part(head, geo.roundedPouch('nvgShroud', 0.044, 0.048, 0.022, 0.24), mMetal, 0, 0.064, 0.098).rotation.x = -0.22;
+    part(head, geo.box(0.028, 0.03, 0.024), mPoly, 0, 0.064, 0.104).rotation.x = -0.22;
     // Optional stowed dual-tube NVG mount on alternating operators
     if (pal.stowedNvg) {
-      part(head, geo.box(0.028, 0.038, 0.045), mMetal, 0, 0.108, 0.112).rotation.x = 0.45;
+      part(head, geo.box(0.024, 0.034, 0.04), mMetal, 0, 0.10, 0.098).rotation.x = 0.45;
       for (const sx of [-1, 1]) {
-        const tube = part(head, geo.cyl(0.016, 0.014, 0.075, 10), mPoly, sx * 0.034, 0.125, 0.095);
+        const tube = part(head, geo.cyl(0.014, 0.012, 0.068, 10), mPoly, sx * 0.028, 0.114, 0.084);
         tube.rotation.x = 0.55;
       }
     }
     // Side ARC accessory rails
     for (const sx of [-1, 1]) {
-      const rail = part(head, geo.box(0.016, 0.028, 0.135), mPoly, sx * 0.105, 0.032, 0.006);
+      const rail = part(head, geo.box(0.014, 0.024, 0.118), mPoly, sx * 0.091, 0.03, 0.004);
       rail.rotation.y = sx * 0.08;
       rail.rotation.x = -0.06;
     }
     // Rear counterweight battery pouch + top-rear IR strobe
-    part(head, geo.roundedPouch('counterweight', 0.088, 0.046, 0.034, 0.36), mVest, 0, 0.02, -0.118).rotation.x = 0.16;
-    part(head, geo.box(0.034, 0.018, 0.048), mPoly, 0, 0.125, -0.032);
+    part(head, geo.roundedPouch('counterweight', 0.076, 0.04, 0.03, 0.36), mVest, 0, 0.018, -0.104).rotation.x = 0.16;
+    part(head, geo.box(0.03, 0.016, 0.042), mPoly, 0, 0.114, -0.028);
     // Peltor ComTac ear-pro headset cups nestled in the high-cut ear arches + boom mic
     for (const sx of [-1, 1]) {
-      const cup = part(head, geo.sphere(0.036, 10, 8), mPoly, sx * 0.098, -0.012, -0.006);
-      cup.scale.set(0.46, 1.15, 0.88);
+      const cup = part(head, geo.sphere(0.031, 10, 8), mPoly, sx * 0.085, -0.01, -0.005);
+      cup.scale.set(0.46, 1.12, 0.88);
       // ARC-rail wire mounting arm
-      part(head, geo.cyl(0.003, 0.003, 0.042, 6), mMetal, sx * 0.106, 0.015, -0.006);
+      part(head, geo.cyl(0.0028, 0.0028, 0.038, 6), mMetal, sx * 0.092, 0.014, -0.005);
     }
     // Curved boom mic on left ear cup
-    const micArm = part(head, geo.cyl(0.003, 0.003, 0.085, 6), mMetal, -0.078, -0.042, 0.045);
+    const micArm = part(head, geo.cyl(0.0028, 0.0028, 0.076, 6), mMetal, -0.068, -0.038, 0.04);
     micArm.rotation.x = Math.PI * 0.44;
     micArm.rotation.z = -0.45;
-    part(head, geo.sphere(0.009, 6, 6), mRubber, -0.046, -0.052, 0.082);
+    part(head, geo.sphere(0.008, 6, 6), mRubber, -0.04, -0.048, 0.074);
 
     // Archetype-specific contoured silhouette accents
     if (archetype === 'breacher') {
       // Heavy ballistic face visor shield + contoured throat guard + curved armored shoulder pauldrons
-      part(head, geo.goggleArc('breachVisorFrame', 0.114, 0.078, 2.05), mPlate, 0, -0.004, 0.012);
-      const bvLens = part(head, geo.goggleArc('breachVisorLens', 0.117, 0.062, 1.88), mLens, 0, -0.004, 0.015);
+      part(head, geo.goggleArc('breachVisorFrame', 0.102, 0.07, 2.02), mPlate, 0, -0.004, 0.01);
+      const bvLens = part(head, geo.goggleArc('breachVisorLens', 0.105, 0.056, 1.86), mLens, 0, -0.004, 0.013);
       bvLens.castShadow = false;
-      part(chest, geo.roundedPouch('throatGuard', 0.19, 0.075, 0.052, 0.36), mPlate, 0, 0.465, 0.118).rotation.x = -0.22;
+      part(chest, geo.roundedPouch('throatGuard', 0.18, 0.072, 0.048, 0.36), mPlate, 0, 0.465, 0.114).rotation.x = -0.22;
       for (const sx of [-1, 1]) {
         const pauldron = part(
           chest,
           geo.curvedPauldron(sx < 0 ? 'pauldronL' : 'pauldronR', sx as 1 | -1),
           mPlate,
-          sx * 0.236,
+          sx * 0.232,
           0.42,
           0
         );
@@ -3624,39 +3783,26 @@ export class EnemyManager {
       }
     } else if (archetype === 'marksman') {
       // Olive/tan overwatch scrim hood drape + sculpted organic shoulder mantle & rear cape
-      const hoodCrown = part(head, geo.fastHelmet('marksmanHood', 0.115), mUniform, 0, 0.028, -0.01);
+      const hoodCrown = part(head, geo.fastHelmet('marksmanHood', 0.103), mUniform, 0, 0.026, -0.008);
       hoodCrown.scale.set(1.04, 1.03, 1.06);
       part(chest, geo.drapedMantle('marksmanMantle'), mUniform, 0, 0.502, -0.032).rotation.x = 0.06;
       part(chest, geo.drapedCape('marksmanCape'), mUniform, 0, 0.365, -0.178).rotation.x = 0.12;
     }
 
-    // --- organic fabric sleeves (rounded deltoids, elbow bunching, gathered cuffs, sculpted gloved hands) ---
+    // --- carved shoulders & upper arms (deltoid caps tapering into biceps/triceps) + organic forearms & gloved hands ---
     const makeArm = (side: number) => {
-      const sh = grp(chest, side * 0.21, 0.44, 0);
-      // Sculpted upper sleeve with integrated rounded deltoid cap & elbow bunching wrinkles
+      const sh = grp(chest, side * 0.205, 0.438, 0);
+      // Carved anatomical upper arm: rounded deltoid cap tapering organically into biceps/triceps down to elbow
       part(
         sh,
-        geo.clothTube(
-          'uarmCloth',
-          [
-            { y: -L_UARM, rx: 0.045, rz: 0.046, creaseAmp: 0.0042, creaseFreq: 6 }, // elbow gather
-            { y: -L_UARM * 0.8, rx: 0.051, rz: 0.052, creaseAmp: 0.0048, creaseFreq: 5 }, // elbow fold bunching
-            { y: -L_UARM * 0.54, rx: 0.05, rz: 0.053, creaseAmp: 0.0032, creaseFreq: 4 }, // bicep drape
-            { y: -L_UARM * 0.24, rx: 0.057, rz: 0.059, creaseAmp: 0.0028, creaseFreq: 4 }, // upper bicep
-            { y: -0.018, rx: 0.064, rz: 0.065, creaseAmp: 0.0022, creaseFreq: 5 }, // deltoid swell
-            { y: 0.02, rx: 0.052, rz: 0.053 }, // rounded deltoid cap
-            { y: 0.044, rx: 0.022, rz: 0.022 },
-          ],
-          16,
-          { capTop: true, spiral: 3.6 }
-        ),
+        geo.sculptedUpperArm(side < 0 ? 'uarmL' : 'uarmR', side as 1 | -1),
         mUniform,
         0,
         0,
         0
       );
       // Shoulder sleeve Velcro patch
-      part(sh, geo.roundedPouch('sleevePatch', 0.012, 0.058, 0.048, 0.24), mPatch, side * 0.056, -0.095, 0);
+      part(sh, geo.roundedPouch('sleevePatch', 0.012, 0.056, 0.046, 0.24), mPatch, side * 0.056, -0.09, 0);
 
       const el = grp(sh, 0, -L_UARM, 0);
       // Elbow cloth joint blend + contoured hard-shell tactical elbow pad
@@ -3825,9 +3971,17 @@ export class EnemyManager {
     const akVariant = archetype === 'rifleman' && !pistol && index % 2 === 1;
     const gun = this.buildGun(chest, pistol, akVariant, archetype === 'marksman', mMetal, mPoly, mPlate);
 
-    // --- hitboxes (invisible, kept parented to animated joints) ---
+    // --- hitboxes (dedicated invisible raycast volumes parented to animated joints) ---
     const hitboxes: THREE.Mesh[] = [];
-    const hbMat = new THREE.MeshBasicMaterial({ visible: false });
+    const hbMat = new THREE.MeshBasicMaterial({
+      visible: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+      side: THREE.DoubleSide,
+    });
+    hbMat.userData.baseOpacity = 0;
     mats.push(hbMat);
     const hb = (
       parent: THREE.Object3D,
@@ -3839,6 +3993,8 @@ export class EnemyManager {
     ) => {
       const m = new THREE.Mesh(g, hbMat);
       m.position.set(x, y, z);
+      m.visible = true;
+      m.matrixAutoUpdate = true;
       m.castShadow = false;
       m.receiveShadow = false;
       m.userData.hitZone = zone;
@@ -3847,16 +4003,17 @@ export class EnemyManager {
       parent.add(m);
       hitboxes.push(m);
     };
-    hb(head, geo.box(0.22, 0.26, 0.25), 'head', 0, 0.01, 0);
-    hb(chest, geo.box(0.44, 0.56, 0.31), 'torso', 0, 0.27, 0);
-    hb(pelvis, geo.box(0.4, 0.23, 0.27), 'torso', 0, -0.02, 0);
+    // Generous 0.15m radius head volume + overlapping chest/abdomen capsules + full limb capsules
+    hb(head, geo.sphere(0.15, 10, 8), 'head', 0, 0.015, 0);
+    hb(chest, geo.capsule(0.22, 0.34), 'torso', 0, 0.26, 0);
+    hb(pelvis, geo.capsule(0.2, 0.12), 'torso', 0, -0.02, 0);
     for (const arm of [armL, armR]) {
-      hb(arm.sh, geo.capsule(0.06, L_UARM - 0.1), 'limb', 0, -L_UARM / 2, 0);
-      hb(arm.el, geo.capsule(0.055, L_FARM - 0.04), 'limb', 0, -L_FARM / 2 - 0.03, 0);
+      hb(arm.sh, geo.capsule(0.068, L_UARM - 0.08), 'limb', 0, -L_UARM / 2, 0);
+      hb(arm.el, geo.capsule(0.06, L_FARM - 0.04), 'limb', 0, -L_FARM / 2 - 0.02, 0);
     }
     for (const leg of [legL, legR]) {
-      hb(leg.hip, geo.capsule(0.095, L_THIGH - 0.16), 'limb', 0, -L_THIGH / 2, 0);
-      hb(leg.knee, geo.capsule(0.075, L_SHIN - 0.11), 'limb', 0, -L_SHIN / 2 - 0.02, 0);
+      hb(leg.hip, geo.capsule(0.1, L_THIGH - 0.14), 'limb', 0, -L_THIGH / 2, 0);
+      hb(leg.knee, geo.capsule(0.08, L_SHIN - 0.1), 'limb', 0, -L_SHIN / 2 - 0.02, 0);
     }
 
     // --- death joints ---
@@ -4427,7 +4584,11 @@ export class EnemyManager {
     for (const e of this.enemies) {
       if (!e.alive) continue;
       alive++;
-      for (const h of e.hitboxes) list.push(h);
+      for (const h of e.hitboxes) {
+        h.visible = true;
+        h.matrixAutoUpdate = true;
+        list.push(h);
+      }
     }
     this.hitboxes.length = 0;
     for (const h of list) this.hitboxes.push(h);
@@ -4736,15 +4897,15 @@ export class EnemyManager {
 
     const playerAlive = player.y > -20;
 
-    // Archetype chase speeds: Sprinter 4.4-5.2 m/s, Shambler 2.5-3.2 m/s, Brute 2.15-2.65 m/s
+    // Archetype chase speeds: Sprinter 2.75-3.25 m/s (cap <= 3.6), Shambler 1.35-1.65 m/s (cap <= 2.0), Brute 1.15-1.40 m/s (cap <= 1.65)
     const waveBoost = Math.max(0, this.zombieWave - 1);
     let chaseSpeed: number;
     if (e.archetype === 'breacher') {
-      chaseSpeed = clamp(4.4 + waveBoost * 0.14 + (e.index % 3) * 0.2, 4.4, 5.2);
+      chaseSpeed = clamp(2.75 + waveBoost * 0.08 + (e.index % 3) * 0.22, 2.75, 3.6);
     } else if (e.archetype === 'marksman') {
-      chaseSpeed = clamp(2.15 + waveBoost * 0.08, 2.15, 2.65);
+      chaseSpeed = clamp(1.15 + waveBoost * 0.05 + (e.index % 2) * 0.15, 1.15, 1.65);
     } else {
-      chaseSpeed = clamp(2.5 + waveBoost * 0.11 + (e.index % 2) * 0.15, 2.5, 3.25);
+      chaseSpeed = clamp(1.35 + waveBoost * 0.06 + (e.index % 3) * 0.12, 1.35, 2.0);
     }
 
     // Periodic spatial zombie groans within 26m

@@ -29,6 +29,8 @@ const NEAR_MISS_RADIUS = 2.5;
 const RICOCHET_ANGLE = (15 * Math.PI) / 180;
 const THIN_THRESHOLD = 0.15;
 const TRACER_LEN = 3;
+const MUZZLE_BACKOFF_PISTOL = 0.55;
+const MUZZLE_BACKOFF_CARBINE = 0.85;
 
 interface Bullet {
   alive: boolean;
@@ -76,7 +78,7 @@ export class BallisticsSystem {
   private capD = new THREE.Vector3();
   private ptB = new THREE.Vector3();
   private ptC = new THREE.Vector3();
-  private combined: THREE.Object3D[] = [];
+  private rayOrigin = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -207,6 +209,15 @@ export class BallisticsSystem {
     return null;
   }
 
+  private isEffectivelyVisible(obj: THREE.Object3D | null): boolean {
+    let o: THREE.Object3D | null = obj;
+    while (o) {
+      if (o.visible === false) return false;
+      o = o.parent;
+    }
+    return true;
+  }
+
   update(
     dt: number,
     worldMeshes: THREE.Object3D[],
@@ -215,9 +226,22 @@ export class BallisticsSystem {
   ): { hits: BulletHitEvent[]; nearMisses: NearMiss[] } {
     const out = { hits: [] as BulletHitEvent[], nearMisses: [] as NearMiss[] };
     if (dt <= 0) return out;
-    this.combined.length = 0;
-    for (const o of worldMeshes) this.combined.push(o);
-    for (const o of enemyHitboxes) this.combined.push(o);
+
+    // Ensure animated enemy hitboxes have current-frame world matrices before raycasting
+    // (enemies.update mutates transforms before renderer.render runs scene.updateMatrixWorld).
+    let hasPlayerBullet = false;
+    for (let i = 0; i < this.bullets.length; i++) {
+      if (this.bullets[i].alive && this.bullets[i].fromPlayer) {
+        hasPlayerBullet = true;
+        break;
+      }
+    }
+    if (hasPlayerBullet && enemyHitboxes.length > 0) {
+      for (let i = 0; i < enemyHitboxes.length; i++) {
+        enemyHitboxes[i].updateWorldMatrix(true, true);
+      }
+    }
+
     const steps = Math.max(1, Math.ceil(dt / MAX_SUBSTEP));
     const h = dt / steps;
 
@@ -251,18 +275,50 @@ export class BallisticsSystem {
     const dir = this.tmpV.copy(b.vel).divideScalar(speed);
     const seg = this.seg.copy(b.vel).multiplyScalar(h);
 
-    // scene raycast
+    // 1. World geometry raycast from current bullet position
     let bestDist = Infinity;
     let bestHit: THREE.Intersection | null = null;
-    this.raycaster.set(b.pos, dir);
-    this.raycaster.near = 0;
-    this.raycaster.far = segLen;
-    const targets = b.fromPlayer ? this.combined : world;
-    if (targets.length) {
-      const hits = this.raycaster.intersectObjects(targets, true);
-      for (const x of hits) {
-        if (x.object.visible === false) continue;
-        bestHit = x; bestDist = x.distance; break;
+    if (world.length > 0) {
+      this.raycaster.set(b.pos, dir);
+      this.raycaster.near = 0;
+      this.raycaster.far = segLen + 1e-4;
+      const worldHits = this.raycaster.intersectObjects(world, true);
+      for (let i = 0; i < worldHits.length; i++) {
+        const x = worldHits[i];
+        if (!this.isEffectivelyVisible(x.object)) continue;
+        bestHit = x;
+        bestDist = x.distance;
+        break;
+      }
+    }
+
+    // 2. Enemy hitbox raycast (for player shots), with point-blank muzzle backoff on step 0
+    //    so lunging zombies within < 1.5m whose chest/head sits behind the muzzle tip still hit.
+    if (b.fromPlayer && enemies.length > 0) {
+      const backoff =
+        b.travelled === 0
+          ? b.profile === BALLISTIC_PROFILES.pistol
+            ? MUZZLE_BACKOFF_PISTOL
+            : MUZZLE_BACKOFF_CARBINE
+          : 0;
+      if (backoff > 0) {
+        this.rayOrigin.copy(b.pos).addScaledVector(dir, -backoff);
+        this.raycaster.set(this.rayOrigin, dir);
+      } else {
+        this.raycaster.set(b.pos, dir);
+      }
+      this.raycaster.near = 0;
+      this.raycaster.far = segLen + backoff + 1e-4;
+      const enemyHits = this.raycaster.intersectObjects(enemies, true);
+      for (let i = 0; i < enemyHits.length; i++) {
+        const x = enemyHits[i];
+        if (!this.isEffectivelyVisible(x.object)) continue;
+        const signedDist = x.distance - backoff;
+        if (signedDist < bestDist) {
+          bestHit = x;
+          bestDist = Math.max(0, signedDist);
+        }
+        break;
       }
     }
 

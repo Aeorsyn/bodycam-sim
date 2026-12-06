@@ -3866,17 +3866,33 @@ export function buildForestLevel(
   for (const decal of decalPool) dynamicObjects.add(decal);
   for (const p of impactParticles) dynamicObjects.add(p.mesh);
 
+  // Preserve matrixWorldAutoUpdate along ancestor chains of dynamic objects so
+  // scene.updateMatrixWorld() still reaches reactive steel targets, decals,
+  // impact sparks, swaying canopies, fog ribbons, flames, and atmospheric life.
+  const hasDynamicDescendant = new Set<THREE.Object3D>();
+  for (const dyn of dynamicObjects) {
+    let p = dyn.parent;
+    while (p) {
+      hasDynamicDescendant.add(p);
+      p = p.parent;
+    }
+  }
+
   group.updateMatrixWorld(true);
   const freezeStatic = (obj: THREE.Object3D): void => {
     if (dynamicObjects.has(obj)) return;
     obj.matrixAutoUpdate = false;
     obj.updateMatrix();
-    obj.matrixWorldAutoUpdate = false;
+    if (!hasDynamicDescendant.has(obj)) {
+      obj.matrixWorldAutoUpdate = false;
+    }
     for (let i = 0; i < obj.children.length; i++) {
       freezeStatic(obj.children[i]);
     }
   };
   freezeStatic(group);
+  // Ensure every frozen static shootable mesh has a finalized world matrix
+  group.updateMatrixWorld(true);
 
   setLightingPreset(initialPreset);
   return levelContext;

@@ -675,28 +675,63 @@ function createShoulderStrapGeo(): THREE.TubeGeometry {
   return geo;
 }
 
-/** Anatomical rounded balaclava head (cranium + jaw/chin taper + subtle lower cloth folds). */
+/** Human-scale (~1:7.5, ~0.155m x 0.205m x 0.185m) sculpted head with oval cranium, brow ridge, nose bridge, and tapered jaw/chin (-Z is forward). */
 function createAnatomicalHeadGeo(): THREE.SphereGeometry {
-  const geo = new THREE.SphereGeometry(0.118, 18, 14);
+  const geo = new THREE.SphereGeometry(1, 20, 16);
   const pos = geo.attributes.position;
+  const rx = 0.0775;
+  const ry = 0.1025;
+  const rz = 0.0925;
   for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-    // Slight cranial elongation & narrower temples
-    x *= 0.93;
-    y *= 1.06;
-    z *= 1.02;
-    // Jaw & chin anatomical taper below eye line (y < -0.01)
-    if (y < -0.01) {
-      const j = sat((-0.01 - y) / 0.115);
-      x *= 1 - j * 0.24;
-      // Subtle chin forward projection along -Z
-      if (z < 0) z -= j * (1 - j * 0.5) * 0.014;
-      else z *= 1 - j * 0.16;
-      // Subtle knit balaclava fabric folds around jaw/neck
+    const nx = pos.getX(i);
+    const ny = pos.getY(i);
+    const nz = pos.getZ(i);
+    let x = nx * rx;
+    let y = ny * ry;
+    let z = nz * rz;
+
+    // Slight cranial fullness at upper parietal/occipital dome and narrower temples
+    if (ny > 0.12) {
+      const topT = sat((ny - 0.12) / 0.88);
+      x *= 1.0 - topT * 0.05;
+      if (nz > 0) z *= 1.0 + Math.sin(topT * Math.PI) * 0.05;
+    }
+
+    // Subtle brow ridge above eye line (-Z forward)
+    if (nz < -0.55 && ny > 0.08 && ny < 0.34) {
+      const browY = Math.sin(sat((ny - 0.08) / 0.26) * Math.PI);
+      const browX = Math.cos(sat(Math.abs(nx) / 0.72) * Math.PI * 0.5);
+      z -= browY * browX * 0.0052;
+    }
+
+    // Subtle nose bridge contour along -Z centerline
+    if (nz < -0.68 && Math.abs(nx) < 0.26 && ny > -0.34 && ny < 0.16) {
+      const noseT =
+        Math.cos((nx / 0.26) * Math.PI * 0.5) *
+        Math.sin(sat((0.16 - ny) / 0.5) * Math.PI);
+      z -= noseT * 0.0095;
+    }
+
+    // Cheekbone fullness
+    if (ny > -0.22 && ny < 0.08 && nz < -0.18 && nz > -0.78) {
+      const cheekT = Math.sin(sat((ny + 0.22) / 0.3) * Math.PI);
+      x *= 1.0 + cheekT * 0.03;
+    }
+
+    // Tapered jawline & chin below eye line
+    if (ny < -0.06) {
+      const jt = sat((-ny - 0.06) / 0.94);
+      const jawCurve = jt * jt * (3 - 2 * jt);
+      x *= 1.0 - jawCurve * 0.36;
+      if (nz < 0.12) {
+        // Subtle chin forward projection along -Z
+        z -= Math.sin(jt * Math.PI * 0.78) * 0.0088;
+      } else {
+        // Rear sub-occipital taper
+        z *= 1.0 - jawCurve * 0.24;
+      }
       const ang = Math.atan2(z, x);
-      const fold = 0.0022 * j * Math.sin(y * 95 + ang * 3);
+      const fold = 0.0014 * jt * Math.sin(ny * 10 + ang * 4);
       x += Math.cos(ang) * fold;
       z += Math.sin(ang) * fold;
     }
@@ -708,33 +743,143 @@ function createAnatomicalHeadGeo(): THREE.SphereGeometry {
   return geo;
 }
 
-/** Contoured high-cut Ops-Core FAST helmet dome with side earcup arch relief & rear occipital drop. */
+/** Sculpted tapered neck with sternocleidomastoid silhouette flaring into the trapezius slope. */
+function createAnatomicalNeckGeo(): THREE.CylinderGeometry {
+  const h = 0.115;
+  const geo = new THREE.CylinderGeometry(0.043, 0.064, h, 18, 8, false);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    let z = pos.getZ(i);
+    const t = sat(y / h + 0.5); // 0 = trapezius base, 1 = under skull
+    const r = Math.hypot(x, z);
+    if (r > 0.002) {
+      const ang = Math.atan2(x, -z); // 0 = front (-Z), +-PI/2 = sides, PI = back (+Z)
+      const baseFlare = Math.pow(1 - t, 2.1);
+      const rx = 0.043 + baseFlare * 0.03 - Math.sin(t * Math.PI) * 0.0028;
+      const rz = 0.046 + baseFlare * 0.016 - Math.sin(t * Math.PI) * 0.002;
+      x = Math.sin(ang) * rx;
+      z = -Math.cos(ang) * rz;
+
+      // Subtle sternocleidomastoid V-ridge
+      const scmAngle = 0.36 + t * 0.9;
+      const scmDist = Math.abs(Math.abs(ang) - scmAngle);
+      const scmRidge = Math.exp(-Math.pow(scmDist / 0.35, 2)) * Math.sin(t * Math.PI) * 0.0028;
+      x += Math.sin(ang) * scmRidge;
+      z -= Math.cos(ang) * scmRidge;
+
+      // Rear trapezius flare (+Z)
+      if (Math.cos(ang) < -0.15) {
+        const backF = sat((-Math.cos(ang) - 0.15) / 0.85) * baseFlare;
+        z += backF * 0.013;
+        x *= 1.0 + backF * 0.12;
+      }
+      z -= t * 0.005;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Carved rounded deltoid shoulder cap tapering organically down into the lateral upper arm. */
+function createSculptedDeltoidGeo(): THREE.SphereGeometry {
+  const geo = new THREE.SphereGeometry(0.068, 16, 12);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const ny = y / 0.068;
+    // Teardrop deltoid taper below acromion dome
+    if (ny < 0) {
+      const dt = sat(-ny);
+      x *= 1.0 - dt * 0.24;
+      z *= 1.0 - dt * 0.2;
+      y *= 1.18;
+    } else {
+      x *= 0.96;
+      z *= 0.94;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Carved anatomical upper arm (y=-height/2 shoulder deltoid -> y=+height/2 elbow) with biceps/triceps taper. */
+function createSculptedUpperArmGeo(): THREE.CylinderGeometry {
+  const geo = new THREE.CylinderGeometry(0.044, 0.056, ARM_MESH_LEN, 18, 14, false);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    const y = pos.getY(i);
+    let z = pos.getZ(i);
+    const u = sat(y / ARM_MESH_LEN + 0.5); // 0 = shoulder, 1 = elbow
+    const r = Math.hypot(x, z);
+    if (r > 0.001) {
+      const ux = x / r;
+      const uz = z / r;
+      const deltBell = Math.exp(-Math.pow((u - 0.12) / 0.24, 2));
+      const midBell = Math.sin(sat((u - 0.15) / 0.75) * Math.PI);
+      let rx = 0.044 + deltBell * 0.015 + midBell * 0.0045 - u * 0.002;
+      let rz = 0.046 + deltBell * 0.016 + midBell * 0.0075 - u * 0.002;
+
+      // Anterior biceps fullness (-Z) & posterior triceps contour (+Z)
+      const bicepWave = Math.exp(-Math.pow((u - 0.56) / 0.24, 2));
+      const tricepWave = Math.exp(-Math.pow((u - 0.42) / 0.26, 2));
+      if (uz < 0) rz += -uz * bicepWave * 0.0062;
+      else rz += uz * tricepWave * 0.0056;
+
+      // Subtle elbow crease fold near u -> 1
+      const fold = Math.sin(Math.atan2(x, z) * 4.0 + u * 10.0) * 0.0016 * smooth01(0.55, 0.95, u);
+      rx += fold;
+      rz += fold;
+
+      x = ux * rx;
+      z = uz * rz;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/** Contoured high-cut Ops-Core FAST helmet dome sized proportionally for the human-scale head. */
 function createFastHelmetGeo(): THREE.SphereGeometry {
-  const geo = new THREE.SphereGeometry(0.136, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.64);
+  const geo = new THREE.SphereGeometry(0.104, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.64);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
     // Elongate front-to-back like real ballistic shell
-    x *= 1.01;
+    x *= 0.95;
+    y *= 1.03;
     z *= 1.08;
     // High-cut arch above the left/right Peltor earcups
-    const sideAmt = sat((Math.abs(x) - 0.075) / 0.06);
-    const midZ = sat(1 - Math.abs(z - 0.005) / 0.085);
-    if (y < 0.025) {
-      const lowerAmt = sat((0.025 - y) / 0.085);
-      y += sideAmt * midZ * lowerAmt * 0.036;
+    const sideAmt = sat((Math.abs(x) - 0.056) / 0.046);
+    const midZ = sat(1 - Math.abs(z - 0.004) / 0.068);
+    if (y < 0.02) {
+      const lowerAmt = sat((0.02 - y) / 0.068);
+      y += sideAmt * midZ * lowerAmt * 0.029;
     }
     // Rear occipital shell drop (+Z)
-    if (z > 0.03 && y < 0.03) {
-      const rearAmt = sat((z - 0.03) / 0.11) * sat((0.03 - y) / 0.09);
-      y -= rearAmt * 0.022;
-      z += rearAmt * 0.008;
+    if (z > 0.024 && y < 0.024) {
+      const rearAmt = sat((z - 0.024) / 0.088) * sat((0.024 - y) / 0.072);
+      y -= rearAmt * 0.017;
+      z += rearAmt * 0.007;
     }
     // Subtle front brow ridge flare (-Z)
-    if (z < -0.08 && y < 0.03) {
-      z -= sat((-0.08 - z) / 0.07) * 0.006;
+    if (z < -0.062 && y < 0.024) {
+      z -= sat((-0.062 - z) / 0.056) * 0.005;
     }
     pos.setXYZ(i, x, y, z);
   }
@@ -879,6 +1024,7 @@ export class RemotePlayerManager {
   private readonly matFlashlightCone: THREE.MeshBasicMaterial;
   private readonly matFlashlightLens: THREE.MeshBasicMaterial;
   private readonly matLaser: THREE.MeshBasicMaterial;
+  private readonly matHitbox: THREE.MeshBasicMaterial;
   private readonly texSkinMap: THREE.CanvasTexture | null;
   private readonly texSkinTattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
   private readonly texSkinRough: THREE.CanvasTexture | null;
@@ -914,12 +1060,17 @@ export class RemotePlayerManager {
   private readonly geoCargoPocket: THREE.ExtrudeGeometry;
   private readonly geoKneepad: THREE.SphereGeometry;
   private readonly geoBoot: THREE.ExtrudeGeometry;
-  private readonly geoUpperArm: THREE.LatheGeometry;
+  private readonly geoUpperArm: THREE.CylinderGeometry;
   private readonly geoForearm: THREE.LatheGeometry;
   private readonly geoFlashPlane: THREE.PlaneGeometry;
   private readonly geoFlashlightCone: THREE.ConeGeometry;
   private readonly geoFlashlightLens: THREE.SphereGeometry;
   private readonly geoLaser: THREE.CylinderGeometry;
+  private readonly geoHitHead: THREE.SphereGeometry;
+  private readonly geoHitTorso: THREE.CapsuleGeometry;
+  private readonly geoHitThigh: THREE.CapsuleGeometry;
+  private readonly geoHitShin: THREE.CapsuleGeometry;
+  private readonly geoHitArm: THREE.CapsuleGeometry;
 
   // Pooled biological hit mist / fabric puff particles (zero per-frame allocations)
   private static readonly BCOUNT = 72;
@@ -1059,44 +1210,52 @@ export class RemotePlayerManager {
       depthWrite: false,
     });
 
+    this.matHitbox = new THREE.MeshBasicMaterial({
+      visible: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      colorWrite: false,
+      side: THREE.DoubleSide,
+    });
+
     // Shared procedural sculpted organic cloth & tactical gear geometries
     this.geoTorso = createOrganicClothLathe({
       profile: [
-        [0.0, 0.184], // draped belt-line hem
-        [0.05, 0.194], // hem fold lip
-        [0.12, 0.176], // belt cinch
-        [0.24, 0.168], // tapered waist
-        [0.44, 0.184], // mid-ribcage drape
+        [0.0, 0.18], // draped belt-line hem
+        [0.05, 0.188], // hem fold lip
+        [0.13, 0.168], // belt cinch
+        [0.26, 0.162], // tapered athletic waist
+        [0.46, 0.182], // mid-ribcage drape
         [0.68, 0.204], // broad anatomical chest/lats
-        [0.84, 0.194], // upper chest slope
-        [0.93, 0.136], // trapezius taper
-        [1.0, 0.074], // collar base
+        [0.84, 0.19], // upper chest slope
+        [0.93, 0.126], // sculpted trapezius slope
+        [1.0, 0.064], // anatomical neck/collar base
       ],
       height: 0.54,
       radialSegments: 22,
       scaleX: 1.0,
       scaleZ: 0.64,
-      foldAmp: 0.0046,
+      foldAmp: 0.0044,
       foldFreqY: 6,
       foldFreqA: 5,
       foldTwist: 1.6,
       foldPhase: 0.4,
       zOffsetFn: (t) => Math.sin(t * Math.PI * 1.4) * -0.008,
     });
-    this.geoShoulderCap = new THREE.SphereGeometry(0.086, 14, 10);
-    this.geoShoulderCap.scale(0.95, 1.08, 0.92);
+    this.geoShoulderCap = createSculptedDeltoidGeo();
     this.geoCollar = createOrganicClothLathe({
       profile: [
-        [0.0, 0.082],
-        [0.35, 0.074],
-        [0.72, 0.079], // folded stand-up collar ridge
-        [1.0, 0.068],
+        [0.0, 0.074],
+        [0.35, 0.066],
+        [0.72, 0.071], // folded stand-up collar ridge
+        [1.0, 0.061],
       ],
-      height: 0.064,
+      height: 0.058,
       radialSegments: 18,
       scaleX: 1.02,
       scaleZ: 0.96,
-      foldAmp: 0.0024,
+      foldAmp: 0.0022,
       foldFreqY: 4,
       foldFreqA: 6,
       foldTwist: 1.2,
@@ -1109,18 +1268,18 @@ export class RemotePlayerManager {
     this.geoPack = createBeveledBoxGeo(0.26, 0.33, 0.115, 0.028);
     this.geoAntenna = new THREE.CylinderGeometry(0.005, 0.007, 0.34, 6);
     this.geoHead = createAnatomicalHeadGeo();
-    this.geoEyeSkinBand = new THREE.CylinderGeometry(0.114, 0.114, 0.042, 14, 1, true, Math.PI - 0.68, 1.36);
-    this.geoNeckSkin = new THREE.CylinderGeometry(0.054, 0.058, 0.055, 10);
-    this.geoEyeSphere = new THREE.SphereGeometry(0.012, 8, 6);
-    this.geoBrow = new THREE.BoxGeometry(0.026, 0.005, 0.008);
+    this.geoEyeSkinBand = new THREE.CylinderGeometry(0.086, 0.086, 0.036, 14, 1, true, Math.PI - 0.66, 1.32);
+    this.geoNeckSkin = createAnatomicalNeckGeo();
+    this.geoEyeSphere = new THREE.SphereGeometry(0.01, 8, 6);
+    this.geoBrow = new THREE.BoxGeometry(0.021, 0.0042, 0.0065);
     this.geoWristSkin = new THREE.CylinderGeometry(0.036, 0.034, 0.024, 10);
     this.geoHandGlove = createGlovedHandGeo();
     this.geoHelmet = createFastHelmetGeo();
-    this.geoVisor = new THREE.CylinderGeometry(0.128, 0.128, 0.064, 16, 1, true, Math.PI - 0.72, 1.44);
-    this.geoNvgMount = createBeveledBoxGeo(0.058, 0.044, 0.052, 0.008);
-    this.geoNvgTube = new THREE.CylinderGeometry(0.018, 0.02, 0.075, 10);
-    this.geoEarcup = new THREE.SphereGeometry(0.038, 12, 10);
-    this.geoEarcup.scale(0.56, 1.08, 0.88);
+    this.geoVisor = new THREE.CylinderGeometry(0.098, 0.098, 0.048, 16, 1, true, Math.PI - 0.72, 1.44);
+    this.geoNvgMount = createBeveledBoxGeo(0.046, 0.036, 0.042, 0.007);
+    this.geoNvgTube = new THREE.CylinderGeometry(0.014, 0.016, 0.064, 10);
+    this.geoEarcup = new THREE.SphereGeometry(0.031, 12, 10);
+    this.geoEarcup.scale(0.52, 1.08, 0.88);
     this.geoThigh = createOrganicClothLathe({
       profile: [
         [0.0, 0.068], // knee joint taper
@@ -1165,26 +1324,7 @@ export class RemotePlayerManager {
     this.geoCargoPocket = createBeveledBoxGeo(0.036, 0.135, 0.105, 0.012);
     this.geoKneepad = createKneepadGeo();
     this.geoBoot = createContouredBootGeo();
-    this.geoUpperArm = createOrganicClothLathe({
-      profile: [
-        [0.0, 0.064], // shoulder/deltoid fullness
-        [0.18, 0.066],
-        [0.45, 0.061], // bicep sleeve volume
-        [0.68, 0.056],
-        [0.84, 0.06], // fabric bunching above elbow crease
-        [0.94, 0.053],
-        [1.0, 0.049], // elbow joint
-      ],
-      height: ARM_MESH_LEN,
-      radialSegments: 16,
-      scaleX: 0.98,
-      scaleZ: 1.04,
-      foldAmp: 0.0032,
-      foldFreqY: 5,
-      foldFreqA: 4,
-      foldTwist: 1.6,
-      foldPhase: 0.7,
-    });
+    this.geoUpperArm = createSculptedUpperArmGeo();
     this.geoForearm = createOrganicClothLathe({
       profile: [
         [0.0, 0.052], // elbow crease
@@ -1214,6 +1354,13 @@ export class RemotePlayerManager {
     this.geoLaser = new THREE.CylinderGeometry(0.004, 0.004, 18, 6);
     this.geoLaser.rotateX(Math.PI * 0.5);
     this.geoLaser.translate(0, 0, -9);
+
+    // Dedicated invisible raycast hitbox volumes (generous head/torso/limb coverage)
+    this.geoHitHead = new THREE.SphereGeometry(0.15, 10, 8);
+    this.geoHitTorso = new THREE.CapsuleGeometry(0.21, 0.34, 6, 10);
+    this.geoHitThigh = new THREE.CapsuleGeometry(0.1, LEG_THIGH - 0.14, 4, 8);
+    this.geoHitShin = new THREE.CapsuleGeometry(0.08, LEG_SHIN - 0.1, 4, 8);
+    this.geoHitArm = new THREE.CapsuleGeometry(0.064, ARM_MESH_LEN - 0.08, 4, 8);
 
     for (let i = 0; i < RemotePlayerManager.BCOUNT; i++) this.bPos[i * 3 + 1] = -100;
     this.bGeo.setAttribute('position', new THREE.BufferAttribute(this.bPos, 3));
@@ -1515,6 +1662,8 @@ export class RemotePlayerManager {
     for (const avatar of this.avatars.values()) {
       if (!avatar.alive) continue;
       for (const hb of avatar.hitboxes) {
+        hb.visible = true;
+        hb.matrixAutoUpdate = true;
         meshes.push(hb);
       }
     }
@@ -1717,7 +1866,7 @@ export class RemotePlayerManager {
     }
     const blinkClose = !alive ? 1.0 : Math.max(Math.sin(a.blinkPhase * Math.PI), flK > 0.35 ? 0.9 : 0);
     const lidScaleY = THREE.MathUtils.lerp(0.16, 1.04, blinkClose);
-    const lidY = THREE.MathUtils.lerp(0.0525, 0.0462, blinkClose);
+    const lidY = THREE.MathUtils.lerp(0.0495, 0.0442, blinkClose);
     a.eyelidL.scale.set(1.12, lidScaleY, 0.8);
     a.eyelidR.scale.set(1.12, lidScaleY, 0.8);
     a.eyelidL.position.y = lidY;
@@ -1727,8 +1876,8 @@ export class RemotePlayerManager {
     const furrow = alive ? sat(aim * 0.45 + wounded * 0.6) : 0;
     a.browL.rotation.z = 0.14 * furrow;
     a.browR.rotation.z = -0.14 * furrow;
-    a.browL.position.y = 0.062 - 0.0022 * furrow;
-    a.browR.position.y = 0.062 - 0.0022 * furrow;
+    a.browL.position.y = 0.0585 - 0.002 * furrow;
+    a.browR.position.y = 0.0585 - 0.002 * furrow;
 
     // --- death sequence: knees buckle, then topple with weight and settle ---
     const dT = a.deathT;
@@ -1957,6 +2106,7 @@ export class RemotePlayerManager {
     this.matFlashlightCone.dispose();
     this.matFlashlightLens.dispose();
     this.matLaser.dispose();
+    this.matHitbox.dispose();
     this.texSkinMap?.dispose();
     this.texSkinTattooMaps.wrist_ink?.dispose();
     this.texSkinTattooMaps.tribal_sleeve?.dispose();
@@ -1999,6 +2149,11 @@ export class RemotePlayerManager {
     this.geoFlashlightCone.dispose();
     this.geoFlashlightLens.dispose();
     this.geoLaser.dispose();
+    this.geoHitHead.dispose();
+    this.geoHitTorso.dispose();
+    this.geoHitThigh.dispose();
+    this.geoHitShin.dispose();
+    this.geoHitArm.dispose();
     this.bGeo.dispose();
     this.bMat.dispose();
   }
@@ -2026,12 +2181,25 @@ export class RemotePlayerManager {
       skinInk: this.matSkin.clone(),
     };
 
-    const tagHitbox = (mesh: THREE.Mesh, zone: 'head' | 'torso' | 'limb') => {
-      mesh.userData.remotePeerId = state.id;
-      mesh.userData.hitZone = zone;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      hitboxes.push(mesh);
+    const addHitbox = (
+      parent: THREE.Object3D,
+      geo: THREE.BufferGeometry,
+      zone: 'head' | 'torso' | 'limb',
+      x: number,
+      y: number,
+      z: number
+    ) => {
+      const m = new THREE.Mesh(geo, this.matHitbox);
+      m.position.set(x, y, z);
+      m.visible = true;
+      m.matrixAutoUpdate = true;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.userData.remotePeerId = state.id;
+      m.userData.hitZone = zone;
+      m.name = `remote-hitbox-${zone}`;
+      parent.add(m);
+      hitboxes.push(m);
     };
 
     // --- Legs (sculpted combat trousers, rounded cargo pockets, curved kneepads, contoured boots) ---
@@ -2042,8 +2210,10 @@ export class RemotePlayerManager {
       // Thigh (hip joint) with organic fabric folds & rounded side cargo pocket
       const thigh = new THREE.Mesh(this.geoThigh, avatarMats.pants);
       thigh.position.set(0, -LEG_THIGH * 0.5, 0);
-      tagHitbox(thigh, 'limb');
+      thigh.castShadow = true;
+      thigh.receiveShadow = true;
       pivot.add(thigh);
+      addHitbox(pivot, this.geoHitThigh, 'limb', 0, -LEG_THIGH * 0.5, 0);
 
       const cargoPocket = new THREE.Mesh(this.geoCargoPocket, avatarMats.pants);
       cargoPocket.position.set(side * 0.084, -LEG_THIGH * 0.48, 0.006);
@@ -2060,8 +2230,10 @@ export class RemotePlayerManager {
 
       const shin = new THREE.Mesh(this.geoShin, avatarMats.pants);
       shin.position.set(0, -LEG_SHIN * 0.5, 0);
-      tagHitbox(shin, 'limb');
+      shin.castShadow = true;
+      shin.receiveShadow = true;
       kneeG.add(shin);
+      addHitbox(kneeG, this.geoHitShin, 'limb', 0, -LEG_SHIN * 0.5, 0);
 
       const kneepad = new THREE.Mesh(this.geoKneepad, avatarMats.armor);
       kneepad.position.set(0, 0.0, -0.044);
@@ -2101,8 +2273,10 @@ export class RemotePlayerManager {
 
     const torso = new THREE.Mesh(this.geoTorso, avatarMats.uniform);
     torso.position.set(0, 0.26, 0);
-    tagHitbox(torso, 'torso');
+    torso.castShadow = true;
+    torso.receiveShadow = true;
     upperBody.add(torso);
+    addHitbox(upperBody, this.geoHitTorso, 'torso', 0, 0.26, 0);
 
     // Subtle sculpted anatomical collarbone & pectoral definition (visible only when shirtless)
     const bareTorsoGroup = new THREE.Group();
@@ -2122,17 +2296,17 @@ export class RemotePlayerManager {
     }
     upperBody.add(bareTorsoGroup);
 
-    // Rounded deltoid shoulder cloth caps + folded combat collar
+    // Carved rounded deltoid shoulder caps + folded combat collar
     for (const side of [-1, 1]) {
       const shCap = new THREE.Mesh(this.geoShoulderCap, avatarMats.uniform);
-      shCap.position.set(side * 0.192, 0.435, 0.0);
+      shCap.position.set(side * 0.19, 0.435, 0.0);
       shCap.castShadow = true;
       shCap.receiveShadow = true;
       upperBody.add(shCap);
       shoulderCaps.push(shCap);
     }
     const collar = new THREE.Mesh(this.geoCollar, avatarMats.uniform);
-    collar.position.set(0, 0.538, 0.0);
+    collar.position.set(0, 0.532, 0.0);
     collar.castShadow = true;
     collar.receiveShadow = true;
     upperBody.add(collar);
@@ -2141,7 +2315,8 @@ export class RemotePlayerManager {
     // Contoured ergonomic SAPI plate carrier + curved cummerbund + padded shoulder straps
     const plateCarrier = new THREE.Mesh(this.geoPlateCarrier, avatarMats.armor);
     plateCarrier.position.set(0, 0.28, 0);
-    tagHitbox(plateCarrier, 'torso');
+    plateCarrier.castShadow = true;
+    plateCarrier.receiveShadow = true;
     upperBody.add(plateCarrier);
     tacticalGearMeshes.push(plateCarrier);
 
@@ -2183,53 +2358,57 @@ export class RemotePlayerManager {
     upperBody.add(antenna);
     tacticalGearMeshes.push(antenna);
 
-    // --- Head & Contoured High-Cut FAST Helmet ---
+    // --- Head & Contoured High-Cut FAST Helmet (human ~1:7.5 scale) ---
     const headGroup = new THREE.Group();
     headGroup.position.set(0, 0.62, 0);
     upperBody.add(headGroup);
+    addHitbox(headGroup, this.geoHitHead, 'head', 0, 0.04, 0);
 
-    // Subtle biological neck/collar skin seam (supports neck tattoo ink)
+    // Sculpted anatomical tapered neck flaring into trapezius slope (supports neck tattoo ink)
     const neckSkin = new THREE.Mesh(this.geoNeckSkin, avatarMats.skinInk);
-    neckSkin.position.set(0, -0.055, 0);
+    neckSkin.position.set(0, -0.055, 0.003);
+    neckSkin.castShadow = true;
+    neckSkin.receiveShadow = true;
     headGroup.add(neckSkin);
 
     const head = new THREE.Mesh(this.geoHead, this.matSkinMask);
     head.position.set(0, 0.04, 0);
-    tagHitbox(head, 'head');
+    head.castShadow = true;
+    head.receiveShadow = true;
     headGroup.add(head);
 
     // Warm skin eye/brow cutout behind the semi-translucent visor (-Z is forward)
     const eyeSkinBand = new THREE.Mesh(this.geoEyeSkinBand, this.matSkin);
-    eyeSkinBand.position.set(0, 0.046, -0.008);
+    eyeSkinBand.position.set(0, 0.044, -0.006);
     headGroup.add(eyeSkinBand);
 
     // Expressive anatomical eyes with organic blinking eyelids & brow ridges
     const makeRemoteEye = (sx: number): { lid: THREE.Mesh; brow: THREE.Mesh } => {
-      const ex = sx * 0.032;
-      const ey = 0.046;
-      const ez = -0.106;
+      const ex = sx * 0.027;
+      const ey = 0.044;
+      const ez = -0.086;
       const sclera = new THREE.Mesh(this.geoEyeSphere, this.matSclera);
       sclera.position.set(ex, ey, ez);
-      sclera.scale.set(1.08, 0.84, 0.7);
+      sclera.scale.set(1.06, 0.84, 0.7);
       headGroup.add(sclera);
 
       const iris = new THREE.Mesh(this.geoEyeSphere, this.matIris);
-      iris.position.set(ex, ey, ez - 0.0056);
+      iris.position.set(ex, ey, ez - 0.0048);
       iris.scale.set(0.54, 0.54, 0.28);
       headGroup.add(iris);
 
       const pupil = new THREE.Mesh(this.geoEyeSphere, this.matPupil);
-      pupil.position.set(ex, ey, ez - 0.0074);
+      pupil.position.set(ex, ey, ez - 0.0064);
       pupil.scale.set(0.28, 0.28, 0.2);
       headGroup.add(pupil);
 
       const lid = new THREE.Mesh(this.geoEyeSphere, this.matSkin);
-      lid.position.set(ex, ey + 0.0065, ez - 0.0014);
+      lid.position.set(ex, ey + 0.0055, ez - 0.0012);
       lid.scale.set(1.12, 0.16, 0.8);
       headGroup.add(lid);
 
       const brow = new THREE.Mesh(this.geoBrow, this.matBrow);
-      brow.position.set(ex, ey + 0.016, ez - 0.004);
+      brow.position.set(ex, ey + 0.0145, ez - 0.0036);
       brow.rotation.y = -sx * 0.2;
       headGroup.add(brow);
       return { lid, brow };
@@ -2242,31 +2421,32 @@ export class RemotePlayerManager {
     const browR = remEyeR.brow;
 
     const helmet = new THREE.Mesh(this.geoHelmet, avatarMats.helmet);
-    helmet.position.set(0, 0.055, 0.005);
-    tagHitbox(helmet, 'head');
+    helmet.position.set(0, 0.052, 0.004);
+    helmet.castShadow = true;
+    helmet.receiveShadow = true;
     headGroup.add(helmet);
     tacticalGearMeshes.push(helmet);
 
     const visor = new THREE.Mesh(this.geoVisor, this.matVisor);
-    visor.position.set(0, 0.047, -0.006);
+    visor.position.set(0, 0.045, -0.005);
     headGroup.add(visor);
     tacticalGearMeshes.push(visor);
 
     // NVG shroud + dual tubes
     const nvgMount = new THREE.Mesh(this.geoNvgMount, this.matDarkMetal);
-    nvgMount.position.set(0, 0.115, -0.132);
+    nvgMount.position.set(0, 0.102, -0.104);
     headGroup.add(nvgMount);
     tacticalGearMeshes.push(nvgMount);
 
     for (const side of [-1, 1]) {
       const tube = new THREE.Mesh(this.geoNvgTube, this.matDarkMetal);
       tube.rotation.x = Math.PI * 0.5;
-      tube.position.set(side * 0.032, 0.105, -0.168);
+      tube.position.set(side * 0.026, 0.094, -0.136);
       headGroup.add(tube);
       tacticalGearMeshes.push(tube);
 
       const earcup = new THREE.Mesh(this.geoEarcup, avatarMats.armor);
-      earcup.position.set(side * 0.13, 0.038, 0.008);
+      earcup.position.set(side * 0.096, 0.036, 0.006);
       headGroup.add(earcup);
       tacticalGearMeshes.push(earcup);
     }
@@ -2276,12 +2456,14 @@ export class RemotePlayerManager {
     armsGroup.position.set(0, 0.36, 0);
     upperBody.add(armsGroup);
 
-    // Two sculpted organic sleeve segments per arm (upper arm + forearm); placed every frame by 2-bone IK
+    // Two sculpted sleeve segments per arm (carved upper arm + organic forearm); placed every frame by 2-bone IK
     const armSegs: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
       const isForearm = i === 1 || i === 3;
       const seg = new THREE.Mesh(isForearm ? this.geoForearm : this.geoUpperArm, avatarMats.uniform);
-      tagHitbox(seg, 'limb');
+      seg.castShadow = true;
+      seg.receiveShadow = true;
+      addHitbox(seg, this.geoHitArm, 'limb', 0, 0, 0);
       // Subtle exposed wrist skin (supports wrist tattoo ink) + sculpted tactical gloved hand
       if (isForearm) {
         const wristSkin = new THREE.Mesh(this.geoWristSkin, avatarMats.skinInk);

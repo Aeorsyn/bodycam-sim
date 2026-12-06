@@ -769,6 +769,7 @@ function bootstrap(): void {
     if (playerCombat.dead) return;
     osd.toggleSettingsDrawer(false);
     setFeedActive(false);
+    osd.openActiveModeWindow();
     document.exitPointerLock?.();
   });
 
@@ -846,13 +847,13 @@ function bootstrap(): void {
 
   // Weapon & UI hotkeys
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'Escape' && osd.isGunsmithOpen()) {
+      osd.setGunsmithOpen(false);
+      return;
+    }
     if (playerCombat.dead || osd.isTitleScreenVisible()) return;
 
     if (e.code === 'Escape') {
-      if (osd.isGunsmithOpen()) {
-        osd.setGunsmithOpen(false);
-        return;
-      }
       if (osd.isDrawerOpen()) {
         osd.toggleSettingsDrawer(false);
         setFeedActive(true);
@@ -1224,6 +1225,40 @@ function bootstrap(): void {
         triggerDeployTransition(false);
         applyRpSelection('cops_robbers', targetFaction);
         controller.resetPosition(level.spawnPosition, level.spawnYaw);
+      }
+    },
+    onSelectModeDestination: (dest) => {
+      if (dest === 'rp') {
+        const targetFaction: RpFaction = activePlaystyle === 'pd_career' ? 'blue' : 'red';
+        activeRpMode = 'cops_robbers';
+        activeRpFaction = targetFaction;
+        if (activeMapId !== 'city') {
+          loadMap('city', false);
+        } else {
+          applyRpSelection('cops_robbers', targetFaction);
+        }
+      } else if (dest === 'zombie') {
+        activeRpMode = 'zombie_horde';
+        activeRpFaction = 'blue';
+        if (settings.lightingPreset !== 'night_raid') {
+          settings = { ...settings, lightingPreset: 'night_raid' };
+          osd.setLightingPreset('night_raid');
+        }
+        if (activeMapId !== 'forest') {
+          loadMap('forest', false);
+        } else {
+          level.setLightingPreset('night_raid');
+          applyRpSelection('zombie_horde', 'blue');
+        }
+        if (mp && mp.getStatus().role === 'host') {
+          mp.updateLobbyConfig({ lightingPreset: 'night_raid' });
+        }
+      } else if (dest === 'combat') {
+        if (activeRpMode === 'cops_robbers' || activeRpMode === 'zombie_horde') {
+          applyRpSelection('tactical_clear', 'blue');
+        }
+      } else if (dest === 'multiplayer') {
+        osd.setMultiplayerStatus(mp!.getStatus());
       }
     },
     onPairAdaptiveTriggers: async () => {
