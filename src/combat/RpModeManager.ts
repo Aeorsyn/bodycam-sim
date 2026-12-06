@@ -1,23 +1,36 @@
 import * as THREE from 'three';
 import type { MapId } from '../types/bodycam';
-import type {
-  RpCallbacks,
-  RpFaction,
-  RpHudState,
-  RpModeId,
-  RpRadioLine,
+import {
+  PD_RANK_LABELS,
+  PD_RANK_ORDER,
+  type BusinessId,
+  type PdRankId,
+  type RpCallbacks,
+  type RpFaction,
+  type RpHudState,
+  type RpModeId,
+  type RpRadioLine,
 } from '../types/rp';
 
 interface LootSpotSpec {
   id: string;
   label: string;
   position: [number, number, number];
+  value?: number;
+  heatDelta?: number;
+  sentenceBonusSec?: number;
+  crimeLabel?: string;
+  accentColor?: number;
+  policeReward?: number;
 }
 
 interface MapRpLayout {
-  lootSpots: [LootSpotSpec, LootSpotSpec, LootSpotSpec];
+  lootSpots: LootSpotSpec[];
   extraction: [number, number, number];
   supplyCrate: [number, number, number];
+  prisonCell: [number, number, number];
+  prisonGate: [number, number, number];
+  prisonRelease: [number, number, number];
 }
 
 interface LootBagInstance {
@@ -30,22 +43,126 @@ interface LootBagInstance {
   secured: boolean;
 }
 
+interface BusinessSpec {
+  id: BusinessId;
+  label: string;
+  cost: number;
+  incomePerMin: number;
+}
+
 const LOOT_VALUE_ROBBER = 100_000;
 const LOOT_VALUE_POLICE = 50_000;
 const TEAM_TARGET_SCORE = 15;
 const LOOT_INTERACT_RADIUS = 2.8;
 const EXTRACT_INTERACT_RADIUS = 3.4;
+const PRISON_GATE_INTERACT_RADIUS = 3.4;
 const SUPPLY_INTERACT_RADIUS = 2.8;
 const SUPPLY_COOLDOWN_SEC = 20;
 const WAVE_PULSE_DURATION = 4.0;
 const ZOMBIE_WAVE_BASE = 8;
 const ZOMBIE_WAVE_STEP = 4;
 
+const GANG_CREATE_COST = 25_000;
+const CORP_INCORPORATE_COST = 350_000;
+const CORP_BASE_INCOME_PER_MIN = 30_000;
+const CORP_BUSINESS_MULTIPLIER = 1.5;
+const PASSIVE_INCOME_TICK_SEC = 15;
+
+const BUSINESS_CATALOG: Record<BusinessId, BusinessSpec> = {
+  laundromat: {
+    id: 'laundromat',
+    label: 'COIN LAUNDROMAT',
+    cost: 60_000,
+    incomePerMin: 6_000,
+  },
+  nightclub: {
+    id: 'nightclub',
+    label: 'AFTERHOURS NIGHTCLUB',
+    cost: 120_000,
+    incomePerMin: 14_000,
+  },
+  chop_shop: {
+    id: 'chop_shop',
+    label: 'INDUSTRIAL CHOP SHOP',
+    cost: 180_000,
+    incomePerMin: 22_000,
+  },
+};
+
+const PD_RANK_XP_THRESHOLDS: Record<PdRankId, number> = {
+  dispatch: 0,
+  street_patrol: 100,
+  prison_guard: 250,
+  detective: 450,
+  swat: 750,
+};
+
+const PD_RANK_KILL_PAYOUT: Record<PdRankId, number> = {
+  dispatch: 12_000,
+  street_patrol: 15_000,
+  prison_guard: 18_000,
+  detective: 24_000,
+  swat: 30_000,
+};
+
 /**
  * Safe, collider-free coordinates tailored per map (derived from verified
- * level spawn & patrol points in CQBLevel, HotelLevel, and ForestLevel).
+ * level spawn & patrol points in CityLevel, CQBLevel, HotelLevel, and ForestLevel).
  */
 const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
+  city: {
+    lootSpots: [
+      {
+        id: 'city-bank',
+        label: 'FIRST NATIONAL BANK',
+        position: [26, 0, -24],
+        value: 250_000,
+        heatDelta: 3,
+        sentenceBonusSec: 75,
+        crimeLabel: 'ARMED BANK ROBBERY',
+        accentColor: 0xfbbf24,
+        policeReward: 75_000,
+      },
+      {
+        id: 'city-store',
+        label: '24/7 CORNER STORE',
+        position: [24, 0, 22],
+        value: 35_000,
+        heatDelta: 1,
+        sentenceBonusSec: 25,
+        crimeLabel: 'STORE ROBBERY',
+        accentColor: 0x10e88a,
+        policeReward: 25_000,
+      },
+      {
+        id: 'city-drug-house',
+        label: 'ALLEY DRUG HOUSE',
+        position: [-28, 0, 24],
+        value: 85_000,
+        heatDelta: 2,
+        sentenceBonusSec: 45,
+        crimeLabel: 'STASH HOUSE RAID',
+        accentColor: 0xf97316,
+        policeReward: 45_000,
+      },
+      {
+        id: 'city-street-holdup',
+        label: 'STREET PEDESTRIAN HOLD-UP',
+        position: [5.5, 0, 6.0],
+        value: 8_000,
+        heatDelta: 1,
+        sentenceBonusSec: 15,
+        crimeLabel: 'STREET MUGGING',
+        accentColor: 0x38bdf8,
+        policeReward: 15_000,
+      },
+    ],
+    extraction: [42, 0, 0],
+    supplyCrate: [0, 0, 16],
+    prisonCell: [-36, 0, -34],
+    prisonGate: [-18, 0, -24],
+    prisonRelease: [-13.5, 0, -24],
+  },
   warehouse: {
     lootSpots: [
       { id: 'wh-loot-1', label: 'EAST OFFICE SAFE', position: [10.5, 0, 3.2] },
@@ -54,6 +171,9 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
     ],
     extraction: [0, 0, 10.6],
     supplyCrate: [0, 0, 8.8],
+    prisonCell: [-11.8, 0, -10.5],
+    prisonGate: [-6.0, 0, -6.0],
+    prisonRelease: [0, 0, 10.6],
   },
   hotel: {
     lootSpots: [
@@ -63,6 +183,9 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
     ],
     extraction: [0, 0, 26.0],
     supplyCrate: [-1.2, 0, -2.5],
+    prisonCell: [-9.5, 0, -13.6],
+    prisonGate: [-4.0, 0, -8.0],
+    prisonRelease: [0, 0, 26.0],
   },
   forest: {
     lootSpots: [
@@ -72,6 +195,9 @@ const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
     ],
     extraction: [0, 0, 30.6],
     supplyCrate: [0, 0, 27.8],
+    prisonCell: [-18.2, 0, -18.0],
+    prisonGate: [-12.0, 0, -12.0],
+    prisonRelease: [0, 0, 30.6],
   },
 };
 
@@ -131,6 +257,15 @@ export class RpModeManager {
   private strobeRedLensMat: THREE.MeshBasicMaterial | null = null;
   private strobeBlueLensMat: THREE.MeshBasicMaterial | null = null;
 
+  // Prison breakout gate & cell coordinates
+  private prisonCellPos = new THREE.Vector3();
+  private prisonGatePos = new THREE.Vector3();
+  private prisonReleasePos = new THREE.Vector3();
+  private prisonGateGroup: THREE.Group | null = null;
+  private prisonGateRingMesh: THREE.Mesh | null = null;
+  private prisonGateBeaconMesh: THREE.Mesh | null = null;
+  private prisonGateLight: THREE.PointLight | null = null;
+
   // Zombie Horde wave & tactical supply crate state
   private zombieWave = 1;
   private zombieKills = 0;
@@ -144,6 +279,7 @@ export class RpModeManager {
 
   private cashSecured = 0;
   private carryingLoot = 0;
+  private carryingDirtyCash = 0;
   private totalLootBags = 0;
   private blueScore = 0;
   private redScore = 0;
@@ -152,8 +288,22 @@ export class RpModeManager {
   private interactPrompt: string | null = null;
   private nearbyLootIndex = -1;
   private inExtractionZone = false;
+  private nearPrisonGate = false;
   private heistWave = 1;
   private killLineCursor = 0;
+
+  // Open-world RP crime, prison, PD career, and criminal empire state
+  private wantedLevel = 0;
+  private crimesCommitted: string[] = [];
+  private inPrison = false;
+  private prisonTimeRemaining = 0;
+  private pdRank: PdRankId = 'street_patrol';
+  private pdXp = PD_RANK_XP_THRESHOLDS.street_patrol;
+  private gangName: string | null = null;
+  private businessesOwned: BusinessId[] = [];
+  private corpName: string | null = null;
+  private passiveIncomePerMin = 0;
+  private passiveIncomeTimer = 0;
 
   constructor(scene: THREE.Scene, callbacks: RpCallbacks = {}) {
     this.scene = scene;
@@ -169,6 +319,7 @@ export class RpModeManager {
 
     this.cashSecured = 0;
     this.carryingLoot = 0;
+    this.carryingDirtyCash = 0;
     this.blueScore = 0;
     this.redScore = 0;
     this.alarmActive = false;
@@ -176,8 +327,21 @@ export class RpModeManager {
     this.interactPrompt = null;
     this.nearbyLootIndex = -1;
     this.inExtractionZone = false;
+    this.nearPrisonGate = false;
     this.heistWave = 1;
     this.killLineCursor = 0;
+
+    this.wantedLevel = 0;
+    this.crimesCommitted = [];
+    this.inPrison = false;
+    this.prisonTimeRemaining = 0;
+    this.pdRank = 'street_patrol';
+    this.pdXp = PD_RANK_XP_THRESHOLDS.street_patrol;
+    this.gangName = null;
+    this.businessesOwned = [];
+    this.corpName = null;
+    this.passiveIncomePerMin = 0;
+    this.passiveIncomeTimer = 0;
 
     this.zombieWave = 1;
     this.zombieKills = 0;
@@ -202,6 +366,7 @@ export class RpModeManager {
     if (this.mode === 'zombie_horde') {
       this.nearbyLootIndex = -1;
       this.inExtractionZone = false;
+      this.nearPrisonGate = false;
 
       // Cooldown tick for Tactical Supply / Ammo Crate
       if (this.supplyCrateCooldown > 0) {
@@ -260,8 +425,55 @@ export class RpModeManager {
       this.interactPrompt = null;
       this.nearbyLootIndex = -1;
       this.inExtractionZone = false;
+      this.nearPrisonGate = false;
       this.sirenPulse = 0;
       return;
+    }
+
+    // Criminal empire passive income tick (every 15s)
+    if (this.passiveIncomePerMin > 0) {
+      this.passiveIncomeTimer += dt;
+      if (this.passiveIncomeTimer >= PASSIVE_INCOME_TICK_SEC) {
+        this.passiveIncomeTimer -= PASSIVE_INCOME_TICK_SEC;
+        const payout = Math.round(
+          (this.passiveIncomePerMin * PASSIVE_INCOME_TICK_SEC) / 60
+        );
+        if (payout > 0) {
+          this.cashSecured += payout;
+          this.emitRadio({
+            sender: this.corpName ?? this.gangName ?? 'EMPIRE LEDGER',
+            text: `PASSIVE INCOME: +${formatCash(payout)} LAUNDERED (${formatCash(this.cashSecured)} TOTAL).`,
+            tone: 'success',
+          });
+        }
+      }
+    }
+
+    // Prison sentence countdown & breakout gate animation
+    if (this.inPrison) {
+      this.prisonTimeRemaining = Math.max(0, this.prisonTimeRemaining - dt);
+      if (this.prisonGateGroup) {
+        this.prisonGateGroup.visible = true;
+      }
+      if (this.prisonGateRingMesh) {
+        const pulse = 0.92 + 0.14 * Math.sin(elapsed * 4.5);
+        this.prisonGateRingMesh.scale.set(pulse, pulse, 1);
+      }
+      if (this.prisonGateBeaconMesh) {
+        const mat = this.prisonGateBeaconMesh.material as THREE.MeshBasicMaterial;
+        mat.opacity = 0.18 + 0.1 * Math.sin(elapsed * 5.0);
+      }
+      if (this.prisonGateLight) {
+        this.prisonGateLight.intensity = 1.8 + 0.7 * Math.sin(elapsed * 5.0);
+      }
+
+      if (this.prisonTimeRemaining <= 0) {
+        this.releaseFromPrison(false);
+        return;
+      }
+    } else if (this.prisonGateGroup) {
+      this.prisonGateGroup.visible = false;
+      if (this.prisonGateLight) this.prisonGateLight.intensity = 0;
     }
 
     // Animate loot bags (gentle halo pulse + vertical hover on glow ring)
@@ -313,6 +525,22 @@ export class RpModeManager {
       if (this.strobeBlueLight) this.strobeBlueLight.intensity = 0;
     }
 
+    // Prison gate proximity check when incarcerated
+    if (this.inPrison) {
+      this.nearbyLootIndex = -1;
+      this.inExtractionZone = false;
+      const gateDist = Math.hypot(
+        playerPos.x - this.prisonGatePos.x,
+        playerPos.z - this.prisonGatePos.z
+      );
+      this.nearPrisonGate = gateDist <= PRISON_GATE_INTERACT_RADIUS;
+      this.interactPrompt = this.nearPrisonGate
+        ? '[SPACE] BREAK OUT OF PRISON'
+        : null;
+      return;
+    }
+    this.nearPrisonGate = false;
+
     // Proximity checks (horizontal XZ distance so eye height vs ground height both work)
     let closestIdx = -1;
     let closestDist = LOOT_INTERACT_RADIUS;
@@ -339,16 +567,29 @@ export class RpModeManager {
     // Update contextual interact prompt
     if (this.faction === 'red') {
       if (this.inExtractionZone && this.carryingLoot > 0) {
-        const payout = this.carryingLoot * LOOT_VALUE_ROBBER;
+        const payout =
+          this.carryingDirtyCash > 0
+            ? this.carryingDirtyCash
+            : this.carryingLoot * LOOT_VALUE_ROBBER;
         this.interactPrompt = `[SPACE] EXTRACT CASH (${formatCash(payout)})`;
       } else if (this.nearbyLootIndex !== -1) {
-        this.interactPrompt = `[SPACE] GRAB LOOT BAG (${formatCash(LOOT_VALUE_ROBBER)})`;
+        const bag = this.lootBags[this.nearbyLootIndex];
+        const spotValue = bag.spec.value ?? LOOT_VALUE_ROBBER;
+        if (this.mapId === 'city') {
+          this.interactPrompt = `[SPACE] ROB ${bag.spec.label} (${formatCash(spotValue)})`;
+        } else {
+          this.interactPrompt = `[SPACE] GRAB LOOT BAG (${formatCash(spotValue)})`;
+        }
       } else {
         this.interactPrompt = null;
       }
     } else {
       if (this.nearbyLootIndex !== -1) {
-        this.interactPrompt = '[SPACE] SECURE LOOT EVIDENCE';
+        const bag = this.lootBags[this.nearbyLootIndex];
+        this.interactPrompt =
+          this.mapId === 'city'
+            ? `[SPACE] SECURE ${bag.spec.label} EVIDENCE`
+            : '[SPACE] SECURE LOOT EVIDENCE';
       } else {
         this.interactPrompt = null;
       }
@@ -376,6 +617,19 @@ export class RpModeManager {
 
     if (this.mode !== 'cops_robbers') return false;
 
+    // Prison breakout gate interaction when incarcerated
+    if (this.inPrison) {
+      const gateDist = Math.hypot(
+        playerPos.x - this.prisonGatePos.x,
+        playerPos.z - this.prisonGatePos.z
+      );
+      if (gateDist <= PRISON_GATE_INTERACT_RADIUS) {
+        this.releaseFromPrison(true);
+        return true;
+      }
+      return false;
+    }
+
     // Refresh proximity immediately against passed playerPos so interaction never lags a frame
     let closestIdx = -1;
     let closestDist = LOOT_INTERACT_RADIUS;
@@ -399,12 +653,16 @@ export class RpModeManager {
     const atExtraction = extractDist <= EXTRACT_INTERACT_RADIUS;
 
     if (this.faction === 'red') {
-      // Priority 1: Extract carried loot at getaway zone
+      // Priority 1: Extract / launder carried dirty cash at getaway zone
       if (atExtraction && this.carryingLoot > 0) {
         const extractedBags = this.carryingLoot;
-        const payout = extractedBags * LOOT_VALUE_ROBBER;
+        const payout =
+          this.carryingDirtyCash > 0
+            ? this.carryingDirtyCash
+            : extractedBags * LOOT_VALUE_ROBBER;
         this.cashSecured += payout;
         this.carryingLoot = 0;
+        this.carryingDirtyCash = 0;
         this.redScore += extractedBags;
         this.callbacks.onExtractSuccess?.();
 
@@ -413,26 +671,33 @@ export class RpModeManager {
           this.heistWave += 1;
           this.emitRadio({
             sender: 'HEIST DRIVER',
-            text: `CLEAN SCORE! ${formatCash(this.cashSecured)} SECURED — FRESH STASH WAVE #${this.heistWave} SPOTTED.`,
+            text: `CLEAN SCORE! ${formatCash(this.cashSecured)} SECURED — FRESH TARGETS WAVE #${this.heistWave} ACTIVE.`,
             tone: 'success',
           });
           this.respawnLootWave();
         } else {
           this.emitRadio({
             sender: 'HEIST DRIVER',
-            text: `BANKED ${formatCash(payout)}! ${remaining} BAG${remaining === 1 ? '' : 'S'} LEFT ON SITE.`,
+            text: `LAUNDERED ${formatCash(payout)}! ${remaining} TARGET${remaining === 1 ? '' : 'S'} LEFT IN DISTRICT.`,
             tone: 'success',
           });
         }
         return true;
       }
 
-      // Priority 2: Grab nearby loot bag
+      // Priority 2: Rob / grab nearby crime objective
       if (closestIdx !== -1) {
         const bag = this.lootBags[closestIdx];
+        const spotValue = bag.spec.value ?? LOOT_VALUE_ROBBER;
+        const heatDelta = bag.spec.heatDelta ?? 1;
+        const crimeLabel = bag.spec.crimeLabel ?? 'GRAND THEFT HEIST';
+
         bag.collected = true;
         bag.group.visible = false;
         this.carryingLoot += 1;
+        this.carryingDirtyCash += spotValue;
+        this.wantedLevel = Math.min(5, this.wantedLevel + heatDelta);
+        this.crimesCommitted.push(crimeLabel);
         this.callbacks.onLootGrab?.();
 
         const wasAlarmActive = this.alarmActive;
@@ -441,13 +706,13 @@ export class RpModeManager {
           this.callbacks.onAlarmTrigger?.();
           this.emitRadio({
             sender: 'METRO DISPATCH',
-            text: `ALL UNITS CODE 3! SILENT ALARM TRIPPED AT ${bag.spec.label} — ARMED ROBBERS ON SCENE!`,
+            text: `ALL UNITS CODE 3! ${crimeLabel} AT ${bag.spec.label} (${formatCash(spotValue)}) — HEAT LEVEL ${this.wantedLevel}!`,
             tone: 'alert',
           });
         } else {
           this.emitRadio({
             sender: 'HEIST CREW',
-            text: `BAG SECURED (${bag.spec.label}) — CARRYING ${this.carryingLoot}. PUSH TO GETAWAY ZONE!`,
+            text: `${bag.spec.label} HIT (+${formatCash(spotValue)}) — CARRYING ${formatCash(this.carryingDirtyCash)}. GET TO LAUNDERING DROP!`,
             tone: 'info',
           });
         }
@@ -457,13 +722,15 @@ export class RpModeManager {
       return false;
     }
 
-    // Police / SWAT (`blue`): secure evidence bags
+    // Police / SWAT (`blue`): secure crime scene evidence
     if (closestIdx !== -1) {
       const bag = this.lootBags[closestIdx];
+      const reward = bag.spec.policeReward ?? LOOT_VALUE_POLICE;
       bag.secured = true;
       bag.group.visible = false;
-      this.cashSecured += LOOT_VALUE_POLICE;
+      this.cashSecured += reward;
       this.blueScore += 1;
+      this.awardPdXp(35);
       this.callbacks.onLootGrab?.();
       this.callbacks.onExtractSuccess?.();
 
@@ -473,14 +740,14 @@ export class RpModeManager {
         this.alarmActive = false;
         this.emitRadio({
           sender: 'METRO DISPATCH',
-          text: `ALL EVIDENCE LOCKED DOWN (${formatCash(this.cashSecured)})! NEW SUSPECT STASH DETECTED — WAVE #${this.heistWave}.`,
+          text: `ALL EVIDENCE LOCKED DOWN (${formatCash(this.cashSecured)})! NEW SUSPECT ACTIVITY — WAVE #${this.heistWave}.`,
           tone: 'success',
         });
         this.respawnLootWave();
       } else {
         this.emitRadio({
-          sender: 'METRO SWAT',
-          text: `EVIDENCE LOCKED AT ${bag.spec.label} (+${formatCash(LOOT_VALUE_POLICE)}). ${remaining} BAG${remaining === 1 ? '' : 'S'} REMAINING.`,
+          sender: `METRO PD // ${PD_RANK_LABELS[this.pdRank]}`,
+          text: `EVIDENCE LOCKED AT ${bag.spec.label} (+${formatCash(reward)}, +35 XP). ${remaining} SITE${remaining === 1 ? '' : 'S'} REMAINING.`,
           tone: 'success',
         });
       }
@@ -526,13 +793,32 @@ export class RpModeManager {
     const labels = this.getFactionLabels();
 
     if (this.mode === 'cops_robbers') {
-      const lines = this.faction === 'blue' ? COPS_KILL_LINES_BLUE : COPS_KILL_LINES_RED;
-      const text = lines[this.killLineCursor++ % lines.length];
-      this.emitRadio({
-        sender: labels.factionLabel,
-        text,
-        tone: 'info',
-      });
+      if (this.faction === 'blue') {
+        const salary = PD_RANK_KILL_PAYOUT[this.pdRank];
+        this.cashSecured += salary;
+        this.awardPdXp(50);
+        const text = COPS_KILL_LINES_BLUE[this.killLineCursor++ % COPS_KILL_LINES_BLUE.length];
+        this.emitRadio({
+          sender: labels.factionLabel,
+          text: `${text} (+${formatCash(salary)} · +50 XP)`,
+          tone: 'info',
+        });
+      } else {
+        this.wantedLevel = Math.min(5, this.wantedLevel + 1);
+        if (this.crimesCommitted.length < 12) {
+          this.crimesCommitted.push('ASSAULT ON OFFICER');
+        }
+        if (!this.alarmActive) {
+          this.alarmActive = true;
+          this.callbacks.onAlarmTrigger?.();
+        }
+        const text = COPS_KILL_LINES_RED[this.killLineCursor++ % COPS_KILL_LINES_RED.length];
+        this.emitRadio({
+          sender: labels.factionLabel,
+          text,
+          tone: 'info',
+        });
+      }
       return;
     }
 
@@ -592,16 +878,9 @@ export class RpModeManager {
 
     if (this.mode === 'cops_robbers') {
       if (this.faction === 'red' && this.carryingLoot > 0) {
-        // Restore any carried loot bags back onto the field
-        let restored = 0;
-        for (const bag of this.lootBags) {
-          if (bag.collected && !bag.secured && restored < this.carryingLoot) {
-            bag.collected = false;
-            bag.group.visible = true;
-            restored += 1;
-          }
-        }
+        this.restoreCarriedLootBags();
         this.carryingLoot = 0;
+        this.carryingDirtyCash = 0;
         this.emitRadio({
           sender: 'HEIST DRIVER',
           text: 'CREW MEMBER DOWN — CARRIED LOOT DROPPED ON SITE!',
@@ -628,6 +907,133 @@ export class RpModeManager {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Open-World RP: Arrest / Prison Break, Criminal Empire & PD Career
+  // ---------------------------------------------------------------------------
+
+  public handleCriminalCaught(): boolean {
+    if (
+      this.mode !== 'cops_robbers' ||
+      this.faction !== 'red' ||
+      this.inPrison
+    ) {
+      return false;
+    }
+    if (
+      this.wantedLevel <= 0 &&
+      this.crimesCommitted.length === 0 &&
+      this.carryingLoot <= 0
+    ) {
+      return false;
+    }
+
+    const sentenceSec = Math.min(
+      180,
+      25 + this.crimesCommitted.length * 18 + this.wantedLevel * 12
+    );
+
+    // Confiscate carried dirty cash & return unbanked bags to the field (banked cash & enterprises stay!)
+    if (this.carryingLoot > 0) {
+      this.restoreCarriedLootBags();
+    }
+    this.carryingLoot = 0;
+    this.carryingDirtyCash = 0;
+    this.blueScore += 1;
+
+    this.inPrison = true;
+    this.prisonTimeRemaining = sentenceSec;
+    this.alarmActive = false;
+    this.sirenPulse = 0;
+    this.interactPrompt = null;
+
+    if (this.prisonGateGroup) {
+      this.prisonGateGroup.visible = true;
+    }
+
+    this.callbacks.onTeleportPlayer?.(this.prisonCellPos.clone(), 0);
+    this.callbacks.onPrisonStateChange?.(true, sentenceSec);
+    this.emitRadio({
+      sender: 'METRO CORRECTIONS',
+      text: `BOOKING: SUSPECT INCARCERATED (${sentenceSec}s) — SERVE TIME OR FIGHT OUT`,
+      tone: 'alert',
+    });
+    return true;
+  }
+
+  public createGang(name: string): boolean {
+    const clean = name.trim().toUpperCase().slice(0, 24);
+    if (!clean || this.gangName || this.cashSecured < GANG_CREATE_COST) {
+      return false;
+    }
+    this.cashSecured -= GANG_CREATE_COST;
+    this.gangName = clean;
+    this.emitRadio({
+      sender: clean,
+      text: `SYNDICATE FORMED: ${clean} IS NOW OPERATING IN DREADPORT (-${formatCash(GANG_CREATE_COST)}).`,
+      tone: 'success',
+    });
+    return true;
+  }
+
+  public buyBusiness(bizId: BusinessId): boolean {
+    const spec = BUSINESS_CATALOG[bizId];
+    if (!spec) return false;
+    if (this.businessesOwned.includes(bizId)) return false;
+    if (this.cashSecured < spec.cost) return false;
+
+    this.cashSecured -= spec.cost;
+    this.businessesOwned.push(bizId);
+    this.recomputePassiveIncome();
+    this.emitRadio({
+      sender: this.corpName ?? this.gangName ?? 'EMPIRE LEDGER',
+      text: `ACQUIRED ${spec.label} (-${formatCash(spec.cost)}) — PASSIVE INCOME NOW ${formatCash(this.passiveIncomePerMin)}/MIN.`,
+      tone: 'success',
+    });
+    return true;
+  }
+
+  public incorporateEnterprise(name: string): boolean {
+    const clean = name.trim().toUpperCase().slice(0, 28);
+    if (!clean || this.corpName || this.cashSecured < CORP_INCORPORATE_COST) {
+      return false;
+    }
+    this.cashSecured -= CORP_INCORPORATE_COST;
+    this.corpName = clean;
+    this.recomputePassiveIncome();
+    this.emitRadio({
+      sender: clean,
+      text: `CORPORATE EMPIRE INCORPORATED: ${clean} (-${formatCash(CORP_INCORPORATE_COST)}) — PASSIVE INCOME BOOSTED TO ${formatCash(this.passiveIncomePerMin)}/MIN!`,
+      tone: 'success',
+    });
+    return true;
+  }
+
+  public setPdRank(rank: PdRankId): void {
+    this.pdRank = rank;
+    const minXp = PD_RANK_XP_THRESHOLDS[rank] ?? 0;
+    if (this.pdXp < minXp) {
+      this.pdXp = minXp;
+    }
+    this.callbacks.onPdRankChange?.(rank);
+    this.emitRadio({
+      sender: 'METRO PD COMMAND',
+      text: `ASSIGNMENT CONFIRMED: ${PD_RANK_LABELS[rank]} DIVISION ACTIVE.`,
+      tone: 'info',
+    });
+  }
+
+  public getPdRank(): PdRankId {
+    return this.pdRank;
+  }
+
+  public isInPrison(): boolean {
+    return this.inPrison;
+  }
+
+  public getWantedLevel(): number {
+    return this.wantedLevel;
+  }
+
   public getHudState(): RpHudState {
     const { factionLabel, enemyFactionLabel } = this.getFactionLabels();
     return {
@@ -647,6 +1053,16 @@ export class RpModeManager {
       zombieWave: this.zombieWave,
       zombieKills: this.zombieKills,
       zombiesRemaining: this.zombiesRemaining,
+      wantedLevel: this.wantedLevel,
+      crimesCommitted: [...this.crimesCommitted],
+      inPrison: this.inPrison,
+      prisonTimeRemaining: Math.ceil(this.prisonTimeRemaining),
+      pdRank: this.pdRank,
+      pdXp: this.pdXp,
+      gangName: this.gangName,
+      businessesOwned: [...this.businessesOwned],
+      corpName: this.corpName,
+      passiveIncomePerMin: this.passiveIncomePerMin,
     };
   }
 
@@ -665,14 +1081,104 @@ export class RpModeManager {
   // Internal helpers
   // ---------------------------------------------------------------------------
 
+  private recomputePassiveIncome(): void {
+    let bizIncome = 0;
+    for (const id of this.businessesOwned) {
+      bizIncome += BUSINESS_CATALOG[id]?.incomePerMin ?? 0;
+    }
+    if (this.corpName) {
+      this.passiveIncomePerMin =
+        CORP_BASE_INCOME_PER_MIN + Math.round(bizIncome * CORP_BUSINESS_MULTIPLIER);
+    } else {
+      this.passiveIncomePerMin = bizIncome;
+    }
+  }
+
+  private awardPdXp(amount: number): void {
+    this.pdXp += amount;
+    const currentIdx = PD_RANK_ORDER.indexOf(this.pdRank);
+    let nextRank = this.pdRank;
+    for (let i = currentIdx + 1; i < PD_RANK_ORDER.length; i++) {
+      const candidate = PD_RANK_ORDER[i];
+      if (this.pdXp >= PD_RANK_XP_THRESHOLDS[candidate]) {
+        nextRank = candidate;
+      }
+    }
+    if (nextRank !== this.pdRank) {
+      this.pdRank = nextRank;
+      this.callbacks.onPdRankChange?.(nextRank);
+      this.emitRadio({
+        sender: 'METRO PD COMMAND',
+        text: `PROMOTION! ADVANCED TO ${PD_RANK_LABELS[nextRank]} (${this.pdXp} XP).`,
+        tone: 'success',
+      });
+    }
+  }
+
+  private releaseFromPrison(escaped: boolean): void {
+    this.inPrison = false;
+    this.prisonTimeRemaining = 0;
+    this.nearPrisonGate = false;
+    this.interactPrompt = null;
+
+    if (this.prisonGateGroup) {
+      this.prisonGateGroup.visible = false;
+    }
+    if (this.prisonGateLight) {
+      this.prisonGateLight.intensity = 0;
+    }
+
+    if (escaped) {
+      this.crimesCommitted.push('PRISON ESCAPE');
+      this.wantedLevel = Math.min(5, Math.max(this.wantedLevel + 2, 3));
+      this.alarmActive = true;
+      this.callbacks.onAlarmTrigger?.();
+      this.callbacks.onTeleportPlayer?.(this.prisonReleasePos.clone(), 0);
+      this.callbacks.onPrisonStateChange?.(false, 0);
+      this.emitRadio({
+        sender: 'METRO CORRECTIONS',
+        text: `ALL UNITS CODE 3! PRISON ESCAPE AT DREADPORT CORRECTIONAL — HEAT LEVEL ${this.wantedLevel}!`,
+        tone: 'alert',
+      });
+    } else {
+      this.wantedLevel = 0;
+      this.crimesCommitted = [];
+      this.alarmActive = false;
+      this.callbacks.onTeleportPlayer?.(this.prisonReleasePos.clone(), 0);
+      this.callbacks.onPrisonStateChange?.(false, 0);
+      this.emitRadio({
+        sender: 'METRO CORRECTIONS',
+        text: 'SENTENCE SERVED — PAROLED OUTSIDE DREADPORT CORRECTIONAL. RECORD CLEARED.',
+        tone: 'info',
+      });
+    }
+  }
+
+  private restoreCarriedLootBags(): void {
+    let restored = 0;
+    for (const bag of this.lootBags) {
+      if (bag.collected && !bag.secured && restored < this.carryingLoot) {
+        bag.collected = false;
+        bag.group.visible = true;
+        restored += 1;
+      }
+    }
+  }
+
   private getFactionLabels(): { factionLabel: string; enemyFactionLabel: string } {
     switch (this.mode) {
       case 'zombie_horde':
         return { factionLabel: 'SURVIVOR UNIT', enemyFactionLabel: 'INFECTED HORDE' };
       case 'cops_robbers':
         return this.faction === 'blue'
-          ? { factionLabel: 'METRO SWAT', enemyFactionLabel: 'HEIST CREW' }
-          : { factionLabel: 'HEIST CREW', enemyFactionLabel: 'METRO SWAT' };
+          ? {
+              factionLabel: `PD // ${PD_RANK_LABELS[this.pdRank]}`,
+              enemyFactionLabel: 'HEIST CREW',
+            }
+          : {
+              factionLabel: this.corpName ?? this.gangName ?? 'HEIST CREW',
+              enemyFactionLabel: 'METRO PD',
+            };
       case 'swat_vs_swat':
         return this.faction === 'blue'
           ? { factionLabel: 'SWAT ALPHA', enemyFactionLabel: 'OPFOR BREACHERS' }
@@ -694,14 +1200,21 @@ export class RpModeManager {
       case 'zombie_horde':
         return `WAVE ${this.zombieWave} — SURVIVE THE HORDE (${this.zombiesRemaining} LEFT · ${this.zombieKills} KILLS)`;
       case 'cops_robbers': {
+        if (this.inPrison) {
+          return `INCARCERATED — SERVE ${Math.ceil(this.prisonTimeRemaining)}s OR FIGHT TO PRISON GATE TO BREAK OUT`;
+        }
         const remaining = this.countRemainingBags();
         if (this.faction === 'red') {
           if (this.carryingLoot > 0) {
-            return `EXTRACT ${this.carryingLoot} LOOT BAG${this.carryingLoot > 1 ? 'S' : ''} TO GETAWAY ZONE (${formatCash(this.cashSecured)} BANKED)`;
+            const dirty =
+              this.carryingDirtyCash > 0
+                ? this.carryingDirtyCash
+                : this.carryingLoot * LOOT_VALUE_ROBBER;
+            return `LAUNDER ${formatCash(dirty)} AT GETAWAY DROP (${formatCash(this.cashSecured)} BANKED · HEAT ${this.wantedLevel}/5)`;
           }
-          return `ROB RUN: GRAB ${remaining}/${this.totalLootBags} CASH BAGS & EXTRACT (${formatCash(this.cashSecured)})`;
+          return `CRIME RUN: ${remaining}/${this.totalLootBags} TARGETS ACTIVE (${formatCash(this.cashSecured)} BANKED${this.wantedLevel > 0 ? ` · HEAT ${this.wantedLevel}/5` : ''})`;
         }
-        return `LOCK DOWN ${remaining}/${this.totalLootBags} LOOT BAGS & NEUTRALIZE HEIST CREW (${formatCash(this.cashSecured)})`;
+        return `PD ${PD_RANK_LABELS[this.pdRank]} (${this.pdXp} XP) — SECURE ${remaining}/${this.totalLootBags} SITES & ARREST SUSPECTS (${formatCash(this.cashSecured)})`;
       }
       case 'swat_vs_swat':
         return `CQB SKIRMISH — FIRST TO ${TEAM_TARGET_SCORE} (${this.blueScore} - ${this.redScore})`;
@@ -727,13 +1240,19 @@ export class RpModeManager {
         if (this.faction === 'red') {
           this.emitRadio({
             sender: 'HEIST DRIVER',
-            text: 'ROB RUN LIVE. 3 CASH DUFFELS ON SITE — GRAB THE LOOT AND EXTRACT AT THE GREEN BEACON!',
+            text:
+              this.mapId === 'city'
+                ? 'DREADPORT OPEN-WORLD LIVE. HIT THE BANK, CORNER STORE, DRUG HOUSE OR STREET TARGETS — LAUNDER AT THE EAST DROP!'
+                : 'ROB RUN LIVE. 3 CASH DUFFELS ON SITE — GRAB THE LOOT AND EXTRACT AT THE GREEN BEACON!',
             tone: 'info',
           });
         } else {
           this.emitRadio({
             sender: 'METRO DISPATCH',
-            text: '10-31 HEIST IN PROGRESS! SECURE ALL 3 LOOT BAGS AS EVIDENCE AND NEUTRALIZE ARMED SUSPECTS.',
+            text:
+              this.mapId === 'city'
+                ? `DREADPORT PD ON DUTY (${PD_RANK_LABELS[this.pdRank]}). PATROL DISTRICT, LOCK DOWN CRIME SCENES & ARREST SUSPECTS.`
+                : '10-31 HEIST IN PROGRESS! SECURE ALL 3 LOOT BAGS AS EVIDENCE AND NEUTRALIZE ARMED SUSPECTS.',
             tone: 'alert',
           });
         }
@@ -927,10 +1446,12 @@ export class RpModeManager {
         bagGroup.add(cBand);
       }
 
-      // Glowing emerald money/objective halo ring on the floor
+      const spotColor = spec.accentColor ?? 0x10e88a;
+
+      // Glowing objective halo ring on the floor
       const haloMat = this.trackMat(
         new THREE.MeshBasicMaterial({
-          color: 0x10e88a,
+          color: spotColor,
           transparent: true,
           opacity: 0.6,
           side: THREE.DoubleSide,
@@ -942,10 +1463,10 @@ export class RpModeManager {
       haloMesh.position.y = 0.03;
       bagGroup.add(haloMesh);
 
-      // Subtle translucent emerald beacon cylinder
+      // Subtle translucent beacon cylinder
       const beaconMat = this.trackMat(
         new THREE.MeshBasicMaterial({
-          color: 0x10e88a,
+          color: spotColor,
           transparent: true,
           opacity: 0.18,
           side: THREE.DoubleSide,
@@ -957,8 +1478,8 @@ export class RpModeManager {
       beaconMesh.position.y = 0.72;
       bagGroup.add(beaconMesh);
 
-      // Soft emerald fill light so bags pop in night_raid
-      const bagLight = new THREE.PointLight(0x10e88a, 1.1, 4.5, 2.0);
+      // Soft fill light so robbery spots pop in night_raid
+      const bagLight = new THREE.PointLight(spotColor, 1.1, 4.5, 2.0);
       bagLight.position.set(0, 0.65, 0);
       bagGroup.add(bagLight);
 
@@ -973,6 +1494,66 @@ export class RpModeManager {
         secured: false,
       });
     }
+
+    // Prison cell, breakout gate & release coordinates
+    this.prisonCellPos.set(
+      layout.prisonCell[0],
+      layout.prisonCell[1],
+      layout.prisonCell[2]
+    );
+    this.prisonGatePos.set(
+      layout.prisonGate[0],
+      layout.prisonGate[1],
+      layout.prisonGate[2]
+    );
+    this.prisonReleasePos.set(
+      layout.prisonRelease[0],
+      layout.prisonRelease[1],
+      layout.prisonRelease[2]
+    );
+
+    // Prison Yard Breakout Gate marker (visible when incarcerated)
+    const prisonGateGroup = new THREE.Group();
+    prisonGateGroup.position.copy(this.prisonGatePos);
+    prisonGateGroup.visible = false;
+
+    const gateRingGeo = this.trackGeo(new THREE.RingGeometry(1.6, 1.92, 32));
+    gateRingGeo.rotateX(-Math.PI / 2);
+    const gateRingMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xff4433,
+        transparent: true,
+        opacity: 0.78,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.prisonGateRingMesh = new THREE.Mesh(gateRingGeo, gateRingMat);
+    this.prisonGateRingMesh.position.y = 0.04;
+    prisonGateGroup.add(this.prisonGateRingMesh);
+
+    const gateBeaconGeo = this.trackGeo(new THREE.CylinderGeometry(1.65, 1.85, 3.2, 24, 1, true));
+    const gateBeaconMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xff4433,
+        transparent: true,
+        opacity: 0.2,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.prisonGateBeaconMesh = new THREE.Mesh(gateBeaconGeo, gateBeaconMat);
+    this.prisonGateBeaconMesh.position.y = 1.6;
+    prisonGateGroup.add(this.prisonGateBeaconMesh);
+
+    this.prisonGateLight = new THREE.PointLight(0xff4433, 0, 10, 1.8);
+    this.prisonGateLight.position.set(0, 1.5, 0);
+    prisonGateGroup.add(this.prisonGateLight);
+
+    this.prisonGateGroup = prisonGateGroup;
+    root.add(prisonGateGroup);
 
     // Extraction / Getaway Zone
     this.extractionPos.set(
@@ -1355,6 +1936,10 @@ export class RpModeManager {
     this.strobeBlueLight = null;
     this.strobeRedLensMat = null;
     this.strobeBlueLensMat = null;
+    this.prisonGateGroup = null;
+    this.prisonGateRingMesh = null;
+    this.prisonGateBeaconMesh = null;
+    this.prisonGateLight = null;
     this.supplyBeaconRing = null;
     this.supplyBeaconCyl = null;
     this.supplyCrateLight = null;

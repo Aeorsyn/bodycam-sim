@@ -13,12 +13,24 @@ import {
 import type { NetStatusSnapshot } from '../types/multiplayer';
 import type { OrdnanceHudState } from '../types/ordnance';
 import {
+  DEFAULT_CHARACTER_CUSTOMIZATION,
+  PD_RANK_LABELS,
+  PD_RANK_ORDER,
+  PLAYSTYLE_LABELS,
+  PLAYSTYLE_ORDER,
   RP_MODE_LABELS,
   RP_MODE_ORDER,
+  type BusinessId,
+  type CharacterCustomization,
+  type OutfitPaletteId,
+  type OutfitStyleId,
+  type PdRankId,
+  type PlaystylePreference,
   type RpFaction,
   type RpHudState,
   type RpModeId,
   type RpRadioLine,
+  type TattooStyleId,
 } from '../types/rp';
 
 const STYLE_ID = 'bodycam-osd-styles';
@@ -574,6 +586,34 @@ const RP_FACTION_LABELS: Record<RpModeId, { blue: string; red: string }> = {
   zombie_horde: { blue: 'SURVIVOR', red: 'INFECTED (AI)' },
 };
 
+const OUTFIT_OPTIONS: Array<{ id: OutfitStyleId; label: string }> = [
+  { id: 'tactical', label: 'TACTICAL' },
+  { id: 'streetwear', label: 'STREETWEAR' },
+  { id: 'business_suit', label: 'BUSINESS SUIT' },
+  { id: 'civilian_jacket', label: 'CIV JACKET' },
+];
+
+const PALETTE_OPTIONS: Array<{ id: OutfitPaletteId; label: string; hex: string }> = [
+  { id: 'charcoal', label: 'CHARCOAL', hex: '#2e333a' },
+  { id: 'navy', label: 'NAVY', hex: '#203b5c' },
+  { id: 'olive', label: 'OLIVE', hex: '#43523b' },
+  { id: 'crimson', label: 'CRIMSON', hex: '#7f262d' },
+  { id: 'sand', label: 'SAND', hex: '#b69c75' },
+];
+
+const TATTOO_OPTIONS: Array<{ id: TattooStyleId; label: string }> = [
+  { id: 'none', label: 'NONE' },
+  { id: 'wrist_ink', label: 'WRIST INK' },
+  { id: 'tribal_sleeve', label: 'TRIBAL' },
+  { id: 'syndicate_full', label: 'SYNDICATE' },
+];
+
+const BUSINESS_OPTIONS: Array<{ id: BusinessId; label: string; cost: string }> = [
+  { id: 'laundromat', label: 'LAUNDROMAT', cost: '$60K' },
+  { id: 'nightclub', label: 'NIGHTCLUB', cost: '$120K' },
+  { id: 'chop_shop', label: 'CHOP SHOP', cost: '$180K' },
+];
+
 export class BodycamOSD {
   private readonly container: HTMLElement;
   private readonly onSettingsChange: (updated: BodycamSettings) => void;
@@ -620,6 +660,20 @@ export class BodycamOSD {
   private onC4DetonateCb: (() => void) | null = null;
   private lastOrdnanceKey = '';
 
+  // Pre-Game Title Screen & Playstyle Matchmaking
+  private readonly titleScreenEl: HTMLDivElement;
+  private titleTimeEl: HTMLSpanElement | null = null;
+  private onTitleScreen = true;
+  private adaptiveTriggersConnected = false;
+  private webHidSupported = true;
+  private hidStatusBadges: HTMLSpanElement[] = [];
+  private activePlaystyle: PlaystylePreference = 'balanced';
+  private playstyleButtons: Array<{ pref: PlaystylePreference; btn: HTMLButtonElement }> = [];
+  private onTitleEnterCb: (() => void) | null = null;
+  private onQuickPlayCityRpCb: (() => void) | null = null;
+  private onPairAdaptiveTriggersCb: (() => Promise<boolean> | void) | null = null;
+  private onPlaystyleChangeCb: ((pref: PlaystylePreference) => void) | null = null;
+
   // Overlay & drawer elements
   private readonly topLeftBarEl: HTMLDivElement;
   private readonly topLeftBtn: HTMLButtonElement;
@@ -631,12 +685,14 @@ export class BodycamOSD {
     btn: HTMLButtonElement;
   }> = [];
 
-  // Top-Center RP Objective & Radio Comms Strip
+  // Top-Center RP Objective, Prison Banner, Wanted HUD & Radio Comms Strip
   private readonly rpStripEl: HTMLDivElement;
   private readonly rpModeBadgeEl: HTMLSpanElement;
   private readonly rpObjectiveEl: HTMLSpanElement;
   private readonly rpScoreEl: HTMLSpanElement;
+  private readonly rpWantedHudEl: HTMLSpanElement;
   private readonly rpAlarmBadgeEl: HTMLSpanElement;
+  private readonly prisonBannerEl: HTMLDivElement;
   private readonly rpInteractEl: HTMLDivElement;
   private readonly rpRadioFeedEl: HTMLDivElement;
   private activeRpMode: RpModeId = 'tactical_clear';
@@ -646,6 +702,26 @@ export class BodycamOSD {
   private onRpModeChangeCb: ((mode: RpModeId) => void) | null = null;
   private onRpFactionChangeCb: ((faction: RpFaction) => void) | null = null;
   private lastRpHudKey = '';
+  private lastRpState: RpHudState | null = null;
+
+  // Character Customization & Open-World RP Career Hub
+  private activeCustomization: CharacterCustomization = { ...DEFAULT_CHARACTER_CUSTOMIZATION };
+  private outfitButtons: Array<{ id: OutfitStyleId; btn: HTMLButtonElement }> = [];
+  private paletteButtons: Array<{ id: OutfitPaletteId; btn: HTMLButtonElement }> = [];
+  private tattooButtons: Array<{ id: TattooStyleId; btn: HTMLButtonElement }> = [];
+  private onCustomizationChangeCb: ((custom: CharacterCustomization) => void) | null = null;
+  private careerCriminalWrapEl: HTMLDivElement | null = null;
+  private careerPdWrapEl: HTMLDivElement | null = null;
+  private careerStatsEl: HTMLDivElement | null = null;
+  private careerGangBtn: HTMLButtonElement | null = null;
+  private careerBizBtns = new Map<BusinessId, HTMLButtonElement>();
+  private careerCorpBtn: HTMLButtonElement | null = null;
+  private pdRankStatsEl: HTMLDivElement | null = null;
+  private pdRankButtons: Array<{ rank: PdRankId; btn: HTMLButtonElement }> = [];
+  private onCreateGangCb: ((name: string) => void) | null = null;
+  private onBuyBusinessCb: ((bizId: BusinessId) => void) | null = null;
+  private onIncorporateCb: ((name: string) => void) | null = null;
+  private onSelectPdRankCb: ((rank: PdRankId) => void) | null = null;
 
   private pointerLocked = false;
   private drawerOpen = false;
@@ -921,6 +997,10 @@ export class BodycamOSD {
     this.rpScoreEl.className = 'bc-rp-score';
     this.rpScoreEl.textContent = 'TASK FORCE 0 — OPFOR 0';
 
+    this.rpWantedHudEl = document.createElement('span');
+    this.rpWantedHudEl.className = 'bc-rp-wanted-hud';
+    this.rpWantedHudEl.textContent = '';
+
     this.rpAlarmBadgeEl = document.createElement('span');
     this.rpAlarmBadgeEl.className = 'bc-rp-alarm';
     this.rpAlarmBadgeEl.textContent = '10-90 ALARM';
@@ -931,8 +1011,14 @@ export class BodycamOSD {
       this.rpObjectiveEl,
       this.makeSep(),
       this.rpScoreEl,
+      this.rpWantedHudEl,
       this.rpAlarmBadgeEl,
     );
+
+    this.prisonBannerEl = document.createElement('div');
+    this.prisonBannerEl.className = 'bc-prison-banner';
+    this.prisonBannerEl.textContent =
+      'DREADPORT CORRECTIONAL // SENTENCE 0:00 — FIGHT PAST GUARDS & BREACH GATE OR SERVE TIME';
 
     this.rpInteractEl = document.createElement('div');
     this.rpInteractEl.className = 'bc-rp-interact';
@@ -940,7 +1026,12 @@ export class BodycamOSD {
     this.rpRadioFeedEl = document.createElement('div');
     this.rpRadioFeedEl.className = 'bc-rp-radio-feed';
 
-    this.rpStripEl.append(rpHeaderBar, this.rpInteractEl, this.rpRadioFeedEl);
+    this.rpStripEl.append(
+      rpHeaderBar,
+      this.prisonBannerEl,
+      this.rpInteractEl,
+      this.rpRadioFeedEl,
+    );
 
     // 3b. Bottom-Right Axon-styled ADS Focus & Optic Quick-Access Pill
     this.adsPillEl = document.createElement('div');
@@ -1046,10 +1137,13 @@ export class BodycamOSD {
       this.ordDetBtn,
     );
 
-    // 4. Start / Pause Overlay
+    // 4. Cinematic Pre-Game Title Screen (shown first on launch over live 3D feed)
+    this.titleScreenEl = this.buildTitleScreen();
+
+    // 5. Start / Pause Overlay
     this.pauseOverlayEl = this.buildPauseOverlay();
 
-    // 5. Live Optics & Feel Calibration Drawer
+    // 6. Live Optics & Feel Calibration Drawer
     this.drawerEl = this.buildSettingsDrawer();
 
     this.rootEl.append(
@@ -1066,6 +1160,7 @@ export class BodycamOSD {
       this.drawerEl,
       this.ordnanceStripEl,
       this.adsPillEl,
+      this.titleScreenEl,
       this.deathEl,
     );
     this.container.appendChild(this.rootEl);
@@ -1131,6 +1226,84 @@ export class BodycamOSD {
     this.syncMapModePill();
   }
 
+  public isTitleScreenVisible(): boolean {
+    return this.onTitleScreen;
+  }
+
+  public dismissTitleScreen(enterFeed = false): void {
+    if (this.disposed || !this.onTitleScreen) return;
+    this.onTitleScreen = false;
+    this.syncOverlayVisibility();
+    this.onTitleEnterCb?.();
+    if (enterFeed) {
+      this.requestFeedLock();
+    }
+  }
+
+  public setTitleCallbacks(callbacks: {
+    onEnter?: () => void;
+    onQuickPlayCityRp?: () => void;
+    onPairAdaptiveTriggers?: () => Promise<boolean> | void;
+    onPlaystyleChange?: (pref: PlaystylePreference) => void;
+  }): void {
+    this.onTitleEnterCb = callbacks.onEnter ?? null;
+    this.onQuickPlayCityRpCb = callbacks.onQuickPlayCityRp ?? null;
+    this.onPairAdaptiveTriggersCb = callbacks.onPairAdaptiveTriggers ?? null;
+    this.onPlaystyleChangeCb = callbacks.onPlaystyleChange ?? null;
+  }
+
+  public setAdaptiveTriggersStatus(connected: boolean, supported = true): void {
+    if (this.disposed) return;
+    this.adaptiveTriggersConnected = connected;
+    this.webHidSupported = supported;
+    for (const badge of this.hidStatusBadges) {
+      badge.classList.toggle('bc-hid-connected', connected);
+      badge.classList.toggle('bc-hid-unsupported', !connected && !supported);
+      if (connected) {
+        badge.textContent = '● ADAPTIVE TRIGGERS LIVE';
+      } else if (!supported) {
+        badge.textContent = 'WEBHID UNSUPPORTED';
+      } else {
+        badge.textContent = 'PAIR VIA WEBHID';
+      }
+    }
+  }
+
+  public setPlaystylePreference(pref: PlaystylePreference, emit = false): void {
+    if (this.disposed) return;
+    this.activePlaystyle = pref;
+    for (const entry of this.playstyleButtons) {
+      entry.btn.classList.toggle('bc-active', entry.pref === pref);
+    }
+    if (emit) {
+      this.onPlaystyleChangeCb?.(pref);
+    }
+  }
+
+  public getPlaystylePreference(): PlaystylePreference {
+    return this.activePlaystyle;
+  }
+
+  public setCustomizationCallback(cb: (custom: CharacterCustomization) => void): void {
+    this.onCustomizationChangeCb = cb;
+  }
+
+  public getCustomization(): CharacterCustomization {
+    return { ...this.activeCustomization };
+  }
+
+  public setRpCareerCallbacks(callbacks: {
+    onCreateGang?: (name: string) => void;
+    onBuyBusiness?: (bizId: BusinessId) => void;
+    onIncorporate?: (name: string) => void;
+    onSelectPdRank?: (rank: PdRankId) => void;
+  }): void {
+    this.onCreateGangCb = callbacks.onCreateGang ?? null;
+    this.onBuyBusinessCb = callbacks.onBuyBusiness ?? null;
+    this.onIncorporateCb = callbacks.onIncorporate ?? null;
+    this.onSelectPdRankCb = callbacks.onSelectPdRank ?? null;
+  }
+
   public setRpCallbacks(callbacks: {
     onModeChange?: (mode: RpModeId) => void;
     onFactionChange?: (faction: RpFaction) => void;
@@ -1141,6 +1314,7 @@ export class BodycamOSD {
 
   public updateRpState(state: RpHudState): void {
     if (this.disposed) return;
+    this.lastRpState = state;
 
     const modeOrFactionChanged =
       state.mode !== this.activeRpMode || state.faction !== this.activeRpFaction;
@@ -1161,6 +1335,12 @@ export class BodycamOSD {
           ? `${state.factionLabel} ${state.blueScore} — ${state.enemyFactionLabel} ${state.redScore}`
           : `${state.enemyFactionLabel} ${state.blueScore} — ${state.factionLabel} ${state.redScore}`;
 
+    const wanted = Math.max(0, Math.min(5, Math.round(state.wantedLevel ?? 0)));
+    const inPrison = Boolean(state.inPrison);
+    const prisonSec = Math.max(0, Math.ceil(state.prisonTimeRemaining ?? 0));
+    const bizList = (state.businessesOwned ?? []).join(',');
+    const crimeCount = state.crimesCommitted?.length ?? 0;
+
     const key = [
       state.mode,
       state.faction,
@@ -1169,6 +1349,15 @@ export class BodycamOSD {
       scoreText,
       state.interactPrompt ?? '',
       state.alarmActive ? '1' : '0',
+      String(wanted),
+      inPrison ? `P${prisonSec}` : '0',
+      state.pdRank ?? '',
+      String(state.pdXp ?? 0),
+      state.gangName ?? '',
+      bizList,
+      state.corpName ?? '',
+      String(state.passiveIncomePerMin ?? 0),
+      String(crimeCount),
     ].join('|');
 
     if (key === this.lastRpHudKey) return;
@@ -1184,11 +1373,28 @@ export class BodycamOSD {
     this.rpScoreEl.classList.toggle('bc-rp-zombie-score', isZombie);
     this.rpAlarmBadgeEl.classList.toggle('bc-show', state.alarmActive);
 
+    // Wanted Stars HUD indicator
+    const showWanted = wanted > 0;
+    this.rpWantedHudEl.classList.toggle('bc-show', showWanted);
+    if (showWanted) {
+      this.rpWantedHudEl.textContent = `${'★'.repeat(wanted)}${'☆'.repeat(5 - wanted)}`;
+    }
+
+    // Dreadport Correctional Prison HUD Banner
+    this.prisonBannerEl.classList.toggle('bc-show', inPrison);
+    if (inPrison) {
+      const mm = Math.floor(prisonSec / 60);
+      const ss = String(prisonSec % 60).padStart(2, '0');
+      this.prisonBannerEl.textContent = `DREADPORT CORRECTIONAL // SENTENCE ${mm}:${ss} — FIGHT PAST GUARDS & BREACH GATE OR SERVE TIME`;
+    }
+
     const hasPrompt = Boolean(state.interactPrompt);
     this.rpInteractEl.classList.toggle('bc-show', hasPrompt);
     if (hasPrompt && state.interactPrompt) {
       this.rpInteractEl.textContent = state.interactPrompt;
     }
+
+    this.syncCareerPanel(state);
   }
 
   public pushRadioLine(line: RpRadioLine): void {
@@ -1219,6 +1425,9 @@ export class BodycamOSD {
       entry.btn.classList.toggle('bc-active', active);
       entry.btn.disabled = isZombie && entry.faction === 'red';
       entry.btn.textContent = entry.faction === 'blue' ? labels.blue : labels.red;
+    }
+    if (this.lastRpState) {
+      this.syncCareerPanel(this.lastRpState);
     }
   }
 
@@ -1273,7 +1482,7 @@ export class BodycamOSD {
     this.mpBadgeEl.classList.toggle('bc-mp-live', inRoom && status.connected);
     this.mpBadgeEl.classList.toggle('bc-mp-connecting', inRoom && !status.connected);
     if (!inRoom) {
-      this.mpBadgeTextEl.textContent = 'LINK // SOLO';
+      this.mpBadgeTextEl.textContent = `LINK // SOLO • ${PLAYSTYLE_LABELS[this.activePlaystyle]}`;
     } else {
       const roleTag = status.role === 'host' ? 'HOST' : 'SQUAD';
       const codePart = status.roomCode ? ` ${status.roomCode}` : '';
@@ -1284,7 +1493,7 @@ export class BodycamOSD {
     if (this.mpStatusPillEl) {
       this.mpStatusPillEl.classList.toggle('bc-mp-live', inRoom && status.connected);
       if (inRoom && status.connected) {
-        this.mpStatusPillEl.textContent = `${status.role.toUpperCase()} • ${status.peerCount} ONLINE`;
+        this.mpStatusPillEl.textContent = `${status.role.toUpperCase()} • ${status.peerCount} ONLINE • ${PLAYSTYLE_LABELS[this.activePlaystyle]}`;
       } else {
         this.mpStatusPillEl.textContent = (status.statusText || 'SOLO').toUpperCase();
       }
@@ -1342,7 +1551,11 @@ export class BodycamOSD {
       const mm = Math.floor((totalSec % 3600) / 60);
       const ss = totalSec % 60;
       const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
-      this.timeEl.textContent = `2026-12-04 T${pad(hh)}:${pad(mm)}:${pad(ss)} -0800`;
+      const stamp = `2026-12-04 T${pad(hh)}:${pad(mm)}:${pad(ss)} -0800`;
+      this.timeEl.textContent = stamp;
+      if (this.titleTimeEl) {
+        this.titleTimeEl.textContent = stamp;
+      }
 
       // Estimate equivalent sensor ISO from auto-exposure gain
       const isoRaw = Math.round(THREE_CLAMP(exposure * 640, 100, 12800) / 100) * 100;
@@ -1394,7 +1607,8 @@ export class BodycamOSD {
     const opticType: OpticType = adsState?.opticType ?? weaponState.opticType ?? 'iron';
 
     this.aiming = weaponState.isAiming || adsBlend > 0.12;
-    this.bloomEl.style.opacity = this.aiming || this.deathVisible ? '0' : '1';
+    this.bloomEl.style.opacity =
+      this.aiming || this.deathVisible || this.onTitleScreen ? '0' : '1';
 
     if (focusAdsActive !== this.lastFocusAdsActive) {
       this.lastFocusAdsActive = focusAdsActive;
@@ -1495,6 +1709,9 @@ export class BodycamOSD {
   public setPointerLocked(locked: boolean): void {
     if (this.disposed) return;
     this.pointerLocked = locked;
+    if (locked && this.onTitleScreen) {
+      this.onTitleScreen = false;
+    }
     if (locked && this.drawerOpen) {
       this.drawerOpen = false;
     }
@@ -1503,6 +1720,7 @@ export class BodycamOSD {
 
   public toggleSettingsDrawer(force?: boolean): void {
     if (this.disposed) return;
+    if (this.onTitleScreen) return;
     const next = typeof force === 'boolean' ? force : !this.drawerOpen;
     this.drawerOpen = next;
     if (this.drawerOpen && document.pointerLockElement) {
@@ -1533,6 +1751,14 @@ export class BodycamOSD {
   }
 
   private syncOverlayVisibility(): void {
+    this.titleScreenEl.classList.toggle('bc-hidden', !this.onTitleScreen);
+    if (this.onTitleScreen) {
+      this.drawerEl.classList.remove('bc-open');
+      this.pauseOverlayEl.classList.add('bc-hidden');
+      this.topLeftBtn.classList.add('bc-hidden');
+      this.mapModePillBtn.classList.add('bc-hidden');
+      return;
+    }
     this.drawerEl.classList.toggle('bc-open', this.drawerOpen);
     const showPause = !this.pointerLocked && !this.drawerOpen;
     this.pauseOverlayEl.classList.toggle('bc-hidden', !showPause);
@@ -1541,6 +1767,7 @@ export class BodycamOSD {
   }
 
   private requestFeedLock(): void {
+    this.onTitleScreen = false;
     this.drawerOpen = false;
     this.pointerLocked = true;
     this.syncOverlayVisibility();
@@ -1629,10 +1856,35 @@ export class BodycamOSD {
       group.appendChild(btn);
     }
 
+    const pairBtn = document.createElement('button');
+    pairBtn.type = 'button';
+    pairBtn.className = 'bc-title-btn-hid';
+    pairBtn.style.width = '100%';
+    pairBtn.style.marginTop = '6px';
+    pairBtn.style.padding = '7px 10px';
+    pairBtn.style.fontSize = '10px';
+    const pairLbl = document.createElement('span');
+    pairLbl.textContent = 'PAIR PS5 ADAPTIVE TRIGGERS';
+    const hidBadge = document.createElement('span');
+    hidBadge.className = 'bc-hid-badge';
+    hidBadge.textContent = this.adaptiveTriggersConnected
+      ? '● ADAPTIVE TRIGGERS LIVE'
+      : !this.webHidSupported
+        ? 'WEBHID UNSUPPORTED'
+        : 'PAIR VIA WEBHID';
+    hidBadge.classList.toggle('bc-hid-connected', this.adaptiveTriggersConnected);
+    hidBadge.classList.toggle('bc-hid-unsupported', !this.adaptiveTriggersConnected && !this.webHidSupported);
+    this.hidStatusBadges.push(hidBadge);
+    pairBtn.append(pairLbl, hidBadge);
+    pairBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.onPairAdaptiveTriggersCb?.();
+    });
+
     const status = document.createElement('div');
     this.gamepadStatusEls.push(status);
 
-    wrap.append(group, status);
+    wrap.append(group, pairBtn, status);
     this.syncGamepadStatusUI();
     return wrap;
   }
@@ -2019,8 +2271,375 @@ export class BodycamOSD {
 
     matchRow.append(sliderWrap, pvpLabel);
 
-    panel.append(header, row1, banner, row2, matchRow);
+    const playstyleBar = this.createPlaystyleBar('MATCHMAKING PLAYSTYLE');
+    playstyleBar.style.marginTop = '8px';
+
+    panel.append(header, row1, banner, row2, matchRow, playstyleBar);
     return panel;
+  }
+
+  private createPlaystyleBar(labelText: string): HTMLDivElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'bc-playstyle-block';
+
+    const lbl = document.createElement('div');
+    lbl.className = 'bc-briefing-selector-label';
+    lbl.style.marginBottom = '0';
+    lbl.textContent = labelText;
+
+    const bar = document.createElement('div');
+    bar.className = 'bc-playstyle-bar';
+
+    for (const pref of PLAYSTYLE_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-playstyle-pill${this.activePlaystyle === pref ? ' bc-active' : ''}`;
+      btn.textContent = PLAYSTYLE_LABELS[pref];
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setPlaystylePreference(pref, true);
+      });
+      this.playstyleButtons.push({ pref, btn });
+      bar.appendChild(btn);
+    }
+
+    wrap.append(lbl, bar);
+    return wrap;
+  }
+
+  private buildTitleScreen(): HTMLDivElement {
+    const screen = document.createElement('div');
+    screen.className = 'bc-title-screen';
+    screen.addEventListener('mousedown', (e) => e.stopPropagation());
+    screen.addEventListener('click', (e) => e.stopPropagation());
+
+    const panel = document.createElement('div');
+    panel.className = 'bc-title-panel';
+
+    // Live Axon telemetry stamp
+    const telemetry = document.createElement('div');
+    telemetry.className = 'bc-title-telemetry';
+
+    const livePill = document.createElement('span');
+    livePill.className = 'bc-title-live-pill';
+    const liveDot = document.createElement('span');
+    liveDot.className = 'bc-title-live-dot';
+    livePill.append(liveDot, document.createTextNode('AXON B4 // LIVE FEED'));
+
+    const timeSpan = document.createElement('span');
+    timeSpan.textContent = '2026-12-04 T10:37:15 -0800';
+    this.titleTimeEl = timeSpan;
+
+    telemetry.append(livePill, timeSpan);
+
+    // Logo & tagline
+    const logoWrap = document.createElement('div');
+    logoWrap.className = 'bc-title-logo-wrap';
+
+    const logo = document.createElement('h1');
+    logo.className = 'bc-title-logo';
+    logo.textContent = 'DREADCAM';
+
+    const tagline = document.createElement('div');
+    tagline.className = 'bc-title-tagline';
+    tagline.textContent = 'OPEN-WORLD BODYCAM RP & TACTICAL COMBAT';
+
+    logoWrap.append(logo, tagline);
+
+    // Primary Actions
+    const actions = document.createElement('div');
+    actions.className = 'bc-title-actions';
+
+    const enterBtn = document.createElement('button');
+    enterBtn.type = 'button';
+    enterBtn.className = 'bc-title-btn-enter';
+    enterBtn.innerHTML = '<span>ENTER DREADCAM</span><span>→</span>';
+    enterBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.dismissTitleScreen(false);
+    });
+
+    const quickPlayBtn = document.createElement('button');
+    quickPlayBtn.type = 'button';
+    quickPlayBtn.className = 'bc-title-btn-quick';
+    quickPlayBtn.innerHTML = '<span>QUICK PLAY: DREADPORT CITY RP</span><span>COPS &amp; ROBBERS</span>';
+    quickPlayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onQuickPlayCityRpCb?.();
+      this.dismissTitleScreen(true);
+    });
+
+    const pairBtn = document.createElement('button');
+    pairBtn.type = 'button';
+    pairBtn.className = 'bc-title-btn-hid';
+    const pairLabel = document.createElement('span');
+    pairLabel.textContent = 'PAIR PS5 ADAPTIVE TRIGGERS';
+    const hidBadge = document.createElement('span');
+    hidBadge.className = 'bc-hid-badge';
+    hidBadge.textContent = 'PAIR VIA WEBHID';
+    this.hidStatusBadges.push(hidBadge);
+    pairBtn.append(pairLabel, hidBadge);
+    pairBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      void this.onPairAdaptiveTriggersCb?.();
+    });
+
+    actions.append(enterBtn, quickPlayBtn, pairBtn);
+
+    // Compact Arc Raiders-style Playstyle Matchmaking pill bar
+    const playstyle = this.createPlaystyleBar('PLAYSTYLE MATCHMAKING');
+
+    panel.append(telemetry, logoWrap, actions, playstyle);
+    screen.appendChild(panel);
+    return screen;
+  }
+
+  private createCustomizationPanel(): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'bc-rp-hub-panel';
+
+    const header = document.createElement('div');
+    header.className = 'bc-rp-hub-header';
+    const lbl = document.createElement('div');
+    lbl.className = 'bc-briefing-selector-label';
+    lbl.style.marginBottom = '0';
+    lbl.textContent = 'OPERATOR CUSTOMIZATION // SLEEVES & INK';
+    header.appendChild(lbl);
+
+    const emitCustom = (): void => {
+      for (const entry of this.outfitButtons) {
+        entry.btn.classList.toggle('bc-active', entry.id === this.activeCustomization.outfit);
+      }
+      for (const entry of this.paletteButtons) {
+        entry.btn.classList.toggle('bc-active', entry.id === this.activeCustomization.palette);
+      }
+      for (const entry of this.tattooButtons) {
+        entry.btn.classList.toggle('bc-active', entry.id === this.activeCustomization.tattoo);
+      }
+      this.onCustomizationChangeCb?.({ ...this.activeCustomization });
+    };
+
+    // Outfit row
+    const outfitRow = document.createElement('div');
+    outfitRow.className = 'bc-custom-row';
+    const outfitLbl = document.createElement('span');
+    outfitLbl.className = 'bc-custom-label';
+    outfitLbl.textContent = 'OUTFIT';
+    const outfitPills = document.createElement('div');
+    outfitPills.className = 'bc-custom-pills';
+    for (const opt of OUTFIT_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.activeCustomization.outfit === opt.id ? ' bc-active' : ''}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.activeCustomization.outfit = opt.id;
+        emitCustom();
+      });
+      this.outfitButtons.push({ id: opt.id, btn });
+      outfitPills.appendChild(btn);
+    }
+    outfitRow.append(outfitLbl, outfitPills);
+
+    // Palette row
+    const palRow = document.createElement('div');
+    palRow.className = 'bc-custom-row';
+    const palLbl = document.createElement('span');
+    palLbl.className = 'bc-custom-label';
+    palLbl.textContent = 'PALETTE';
+    const palPills = document.createElement('div');
+    palPills.className = 'bc-custom-pills';
+    for (const opt of PALETTE_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.activeCustomization.palette === opt.id ? ' bc-active' : ''}`;
+      const dot = document.createElement('span');
+      dot.className = 'bc-swatch-dot';
+      dot.style.backgroundColor = opt.hex;
+      btn.append(dot, document.createTextNode(opt.label));
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.activeCustomization.palette = opt.id;
+        emitCustom();
+      });
+      this.paletteButtons.push({ id: opt.id, btn });
+      palPills.appendChild(btn);
+    }
+    palRow.append(palLbl, palPills);
+
+    // Tattoos row
+    const tatRow = document.createElement('div');
+    tatRow.className = 'bc-custom-row';
+    const tatLbl = document.createElement('span');
+    tatLbl.className = 'bc-custom-label';
+    tatLbl.textContent = 'TATTOOS';
+    const tatPills = document.createElement('div');
+    tatPills.className = 'bc-custom-pills';
+    for (const opt of TATTOO_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${this.activeCustomization.tattoo === opt.id ? ' bc-active' : ''}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.activeCustomization.tattoo = opt.id;
+        emitCustom();
+      });
+      this.tattooButtons.push({ id: opt.id, btn });
+      tatPills.appendChild(btn);
+    }
+    tatRow.append(tatLbl, tatPills);
+
+    panel.append(header, outfitRow, palRow, tatRow);
+    return panel;
+  }
+
+  private createRpCareerPanel(): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'bc-rp-hub-panel';
+
+    const header = document.createElement('div');
+    header.className = 'bc-rp-hub-header';
+    const lbl = document.createElement('div');
+    lbl.className = 'bc-briefing-selector-label';
+    lbl.style.marginBottom = '0';
+    lbl.textContent = 'DREADPORT RP CAREER // CRIMINAL EMPIRE & PD DIVISION';
+    header.appendChild(lbl);
+
+    // Criminal Empire view
+    const crimWrap = document.createElement('div');
+    this.careerCriminalWrapEl = crimWrap;
+
+    const stats = document.createElement('div');
+    stats.className = 'bc-career-stats';
+    stats.textContent = 'WANTED: ☆☆☆☆☆ • CASH: $0 • CRIMES: 0';
+    this.careerStatsEl = stats;
+
+    const actions = document.createElement('div');
+    actions.className = 'bc-career-actions';
+
+    const gangBtn = document.createElement('button');
+    gangBtn.type = 'button';
+    gangBtn.className = 'bc-preset-btn';
+    gangBtn.textContent = 'CREATE GANG ($25K)';
+    gangBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onCreateGangCb?.(`${this.getCallsign()} SYNDICATE`);
+    });
+    this.careerGangBtn = gangBtn;
+    actions.appendChild(gangBtn);
+
+    for (const biz of BUSINESS_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bc-preset-btn';
+      btn.textContent = `BUY ${biz.label} (${biz.cost})`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onBuyBusinessCb?.(biz.id);
+      });
+      this.careerBizBtns.set(biz.id, btn);
+      actions.appendChild(btn);
+    }
+
+    const corpBtn = document.createElement('button');
+    corpBtn.type = 'button';
+    corpBtn.className = 'bc-preset-btn';
+    corpBtn.textContent = 'FORM CORP ($350K)';
+    corpBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onIncorporateCb?.(`${this.getCallsign()} HOLDINGS LLC`);
+    });
+    this.careerCorpBtn = corpBtn;
+    actions.appendChild(corpBtn);
+
+    crimWrap.append(stats, actions);
+
+    // Police Career view
+    const pdWrap = document.createElement('div');
+    this.careerPdWrapEl = pdWrap;
+
+    const pdStats = document.createElement('div');
+    pdStats.className = 'bc-career-stats';
+    pdStats.textContent = 'PD DIVISION: STREET PATROL • XP: 0';
+    this.pdRankStatsEl = pdStats;
+
+    const pdGrid = document.createElement('div');
+    pdGrid.className = 'bc-pd-ranks-grid';
+
+    for (const rank of PD_RANK_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${rank === 'street_patrol' ? ' bc-active' : ''}`;
+      btn.textContent = PD_RANK_LABELS[rank];
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectPdRankCb?.(rank);
+      });
+      this.pdRankButtons.push({ rank, btn });
+      pdGrid.appendChild(btn);
+    }
+
+    pdWrap.append(pdStats, pdGrid);
+    panel.append(header, crimWrap, pdWrap);
+    return panel;
+  }
+
+  private syncCareerPanel(state: RpHudState): void {
+    const isCriminal = state.faction === 'red';
+    if (this.careerCriminalWrapEl) {
+      this.careerCriminalWrapEl.style.display = isCriminal ? '' : 'none';
+    }
+    if (this.careerPdWrapEl) {
+      this.careerPdWrapEl.style.display = isCriminal ? 'none' : '';
+    }
+
+    // Criminal stats & enterprise buttons
+    if (this.careerStatsEl) {
+      const wanted = Math.max(0, Math.min(5, Math.round(state.wantedLevel ?? 0)));
+      const stars = `${'★'.repeat(wanted)}${'☆'.repeat(5 - wanted)}`;
+      const crimes = state.crimesCommitted ?? [];
+      const recentCrime = crimes.length > 0 ? crimes[crimes.length - 1] : 'CLEAN RECORD';
+      const passive = state.passiveIncomePerMin ? ` • +$${state.passiveIncomePerMin.toLocaleString()}/MIN` : '';
+      this.careerStatsEl.innerHTML = '';
+      const starSpan = document.createElement('span');
+      starSpan.className = 'bc-wanted-stars';
+      starSpan.textContent = `WANTED ${stars}`;
+      const infoSpan = document.createElement('span');
+      infoSpan.textContent = `CASH $${state.cashSecured.toLocaleString()}${passive} • RECORD: ${crimes.length} (${recentCrime})`;
+      this.careerStatsEl.append(starSpan, infoSpan);
+    }
+
+    if (this.careerGangBtn) {
+      const hasGang = Boolean(state.gangName);
+      this.careerGangBtn.classList.toggle('bc-owned', hasGang);
+      this.careerGangBtn.textContent = hasGang ? `GANG: ${state.gangName}` : 'CREATE GANG ($25K)';
+    }
+
+    const ownedSet = new Set(state.businessesOwned ?? []);
+    for (const biz of BUSINESS_OPTIONS) {
+      const btn = this.careerBizBtns.get(biz.id);
+      if (!btn) continue;
+      const owned = ownedSet.has(biz.id);
+      btn.classList.toggle('bc-owned', owned);
+      btn.textContent = owned ? `${biz.label} (OWNED)` : `BUY ${biz.label} (${biz.cost})`;
+    }
+
+    if (this.careerCorpBtn) {
+      const hasCorp = Boolean(state.corpName);
+      this.careerCorpBtn.classList.toggle('bc-owned', hasCorp);
+      this.careerCorpBtn.textContent = hasCorp ? `CORP: ${state.corpName}` : 'FORM CORP ($350K)';
+    }
+
+    // PD Division stats & rank selector
+    const activeRank: PdRankId = state.pdRank ?? 'street_patrol';
+    if (this.pdRankStatsEl) {
+      this.pdRankStatsEl.textContent = `PD DIVISION: ${PD_RANK_LABELS[activeRank]} • PD XP: ${state.pdXp ?? 0}`;
+    }
+    for (const entry of this.pdRankButtons) {
+      entry.btn.classList.toggle('bc-active', entry.rank === activeRank);
+    }
   }
 
   private buildPauseOverlay(): HTMLDivElement {
@@ -2043,6 +2662,8 @@ export class BodycamOSD {
     const lightingSelector = this.createLightingSelector(true);
     const rpModeSelector = this.createRpModeSelector(true);
     const rpFactionSelector = this.createRpFactionSelector(true);
+    const careerPanel = this.createRpCareerPanel();
+    const customPanel = this.createCustomizationPanel();
     const inputSelector = this.createInputModeSelector();
     const mpPanel = this.createMultiplayerPanel();
 
@@ -2081,6 +2702,8 @@ export class BodycamOSD {
       rpModeSelector,
       rpFactionSelector,
       actions,
+      careerPanel,
+      customPanel,
       inputSelector,
       mpPanel,
       keybinds,

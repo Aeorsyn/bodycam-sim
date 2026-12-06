@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import type { OpticType } from '../types/bodycam';
+import type {
+  CharacterCustomization,
+  OutfitPaletteId,
+  OutfitStyleId,
+  TattooStyleId,
+} from '../types/rp';
 
 /**
  * Procedural model builders for the first-person weapon rig.
@@ -49,6 +55,8 @@ export interface WeaponMaterials {
   holoReticle: THREE.MeshBasicMaterial;
   glowSprite: THREE.SpriteMaterial;
 }
+
+export type WeaponMaterialLibrary = WeaponMaterials;
 
 // ---------------------------------------------------------------------------
 // High-detail deterministic procedural 512x512 weapon & tactical textures
@@ -1410,6 +1418,12 @@ function createTacticalTextures(t: Tracker) {
   };
 }
 
+let activeWeaponMaterials: WeaponMaterials | null = null;
+
+export function getActiveWeaponMaterials(): WeaponMaterials | null {
+  return activeWeaponMaterials;
+}
+
 export function createWeaponMaterials(t: Tracker): WeaponMaterials {
   const std = (color: number, roughness: number, metalness: number, extra?: Partial<THREE.MeshStandardMaterialParameters>) =>
     t.mat(new THREE.MeshStandardMaterial({ color, roughness, metalness, ...extra }));
@@ -1434,7 +1448,7 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
   }
   const glowTex = t.tex(new THREE.CanvasTexture(canvas));
 
-  return {
+  const mats: WeaponMaterials = {
     polymer: std(0x1c1e22, 0.84, 0.05, {
       normalMap: tex.polymerNormal,
       normalScale: new THREE.Vector2(0.45, 0.45),
@@ -1687,6 +1701,374 @@ export function createWeaponMaterials(t: Tracker): WeaponMaterials {
       })
     ),
   };
+
+  mats.skin.userData.baseSkinMap = mats.skin.map;
+  mats.skin.userData.tracker = t;
+  activeWeaponMaterials = mats;
+  return mats;
+}
+
+// ---------------------------------------------------------------------------
+// First-person Operator Customization (Outfit, Palette & Biological Wrist Tattoos)
+// ---------------------------------------------------------------------------
+
+interface OperatorPaletteColors {
+  sleeveTint: number;
+  cuffTint: number;
+  gloveTint: number;
+  gloveDarkTint: number;
+  carrierTint: number;
+  webbingHex: number;
+  sheenHex: number;
+}
+
+const OPERATOR_PALETTES: Record<OutfitPaletteId, OperatorPaletteColors> = {
+  charcoal: {
+    sleeveTint: 0x9ea5b0,
+    cuffTint: 0x8d939c,
+    gloveTint: 0x989c9a,
+    gloveDarkTint: 0x737775,
+    carrierTint: 0x9c9fa4,
+    webbingHex: 0x1d2024,
+    sheenHex: 0x6e7884,
+  },
+  navy: {
+    sleeveTint: 0x6b92d4,
+    cuffTint: 0x5c7eb8,
+    gloveTint: 0x7f8ea6,
+    gloveDarkTint: 0x5f6b7d,
+    carrierTint: 0x6e85ad,
+    webbingHex: 0x172236,
+    sheenHex: 0x5c80bd,
+  },
+  olive: {
+    sleeveTint: 0xa2b886,
+    cuffTint: 0x899c72,
+    gloveTint: 0x98a18c,
+    gloveDarkTint: 0x727a68,
+    carrierTint: 0x95a67e,
+    webbingHex: 0x22291c,
+    sheenHex: 0x7d9166,
+  },
+  crimson: {
+    sleeveTint: 0xd66b72,
+    cuffTint: 0xa84e54,
+    gloveTint: 0x8c7779,
+    gloveDarkTint: 0x665658,
+    carrierTint: 0x9e6367,
+    webbingHex: 0x291719,
+    sheenHex: 0xa84f56,
+  },
+  sand: {
+    sleeveTint: 0xe6d2ac,
+    cuffTint: 0xc9b48d,
+    gloveTint: 0xc4b59b,
+    gloveDarkTint: 0x948772,
+    carrierTint: 0xd4c29e,
+    webbingHex: 0x3b3326,
+    sheenHex: 0xb8a37e,
+  },
+};
+
+function drawWristTattooInk(
+  ctx: CanvasRenderingContext2D,
+  s: number,
+  style: TattooStyleId
+): void {
+  if (style === 'none') return;
+
+  ctx.save();
+  // Sub-epidermal dark blue-charcoal blackwork ink
+  const inkMain = 'rgba(18, 25, 31, 0.84)';
+  const inkSoft = 'rgba(24, 34, 42, 0.42)';
+  const inkFine = 'rgba(14, 19, 24, 0.72)';
+
+  if (style === 'wrist_ink') {
+    // Crisp blackwork double wrist cuff bands + geometric chevron & compass linework
+    const bandY1 = s * 0.28;
+    const bandY2 = s * 0.72;
+    for (const by of [bandY1, bandY2]) {
+      ctx.fillStyle = inkSoft;
+      ctx.fillRect(0, by - 14, s, 28);
+      ctx.fillStyle = inkMain;
+      ctx.fillRect(0, by - 8, s, 7);
+      ctx.fillRect(0, by + 5, s, 4);
+
+      // Geometric chevron teeth & fine dotwork between bands
+      ctx.strokeStyle = inkFine;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      for (let x = 0; x <= s; x += 32) {
+        ctx.moveTo(x, by - 18);
+        ctx.lineTo(x + 16, by - 32);
+        ctx.lineTo(x + 32, by - 18);
+      }
+      ctx.stroke();
+
+      // Fine dotwork diamonds
+      ctx.fillStyle = inkMain;
+      for (let x = 16; x < s; x += 32) {
+        ctx.beginPath();
+        ctx.arc(x, by - 22, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, by + 17, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Minimalist roman numerals / tactical compass motif centered on wrist
+    ctx.strokeStyle = inkMain;
+    ctx.lineWidth = 3.2;
+    for (const cx of [s * 0.25, s * 0.75]) {
+      const cy = s * 0.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 30);
+      ctx.lineTo(cx + 8, cy);
+      ctx.lineTo(cx, cy + 30);
+      ctx.lineTo(cx - 8, cy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(cx - 26, cy);
+      ctx.lineTo(cx + 26, cy);
+      ctx.stroke();
+    }
+  } else if (style === 'tribal_sleeve') {
+    // Bold sweeping Polynesian / Neo-tribal forearm & wrist bands
+    ctx.fillStyle = inkSoft;
+    ctx.fillRect(0, s * 0.14, s, s * 0.72);
+
+    // Repeating interlocking tribal spearheads & wave curves
+    for (let row = 0; row < 4; row++) {
+      const yBase = s * (0.16 + row * 0.22);
+      ctx.fillStyle = inkMain;
+      for (let x = 0; x < s; x += 64) {
+        ctx.beginPath();
+        ctx.moveTo(x, yBase);
+        ctx.quadraticCurveTo(x + 22, yBase - 28, x + 52, yBase - 10);
+        ctx.quadraticCurveTo(x + 32, yBase + 6, x + 64, yBase + 20);
+        ctx.quadraticCurveTo(x + 26, yBase + 26, x, yBase);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Shark-tooth triangle trim
+      ctx.fillStyle = inkFine;
+      for (let x = 0; x < s; x += 24) {
+        ctx.beginPath();
+        ctx.moveTo(x, yBase + 26);
+        ctx.lineTo(x + 12, yBase + 40);
+        ctx.lineTo(x + 24, yBase + 26);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Crisp negative-space tribal contour lines
+    ctx.strokeStyle = 'rgba(214, 168, 138, 0.45)';
+    ctx.lineWidth = 3.5;
+    for (let y = s * 0.22; y < s * 0.85; y += s * 0.22) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      for (let x = 0; x <= s; x += 32) {
+        ctx.lineTo(x, y + Math.sin((x / s) * Math.PI * 4) * 10);
+      }
+      ctx.stroke();
+    }
+  } else if (style === 'syndicate_full') {
+    // Dense Irezumi / Yakuza-inspired full blackwork sleeve with wind-bars, scales & crimson accents
+    ctx.fillStyle = 'rgba(18, 24, 30, 0.56)';
+    ctx.fillRect(0, 0, s, s);
+
+    // Swirling mikiri wind-bars
+    ctx.strokeStyle = inkMain;
+    ctx.lineWidth = 10;
+    for (let i = -2; i < 10; i++) {
+      const y = (i / 8) * s;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.bezierCurveTo(s * 0.33, y - 42, s * 0.66, y + 42, s, y);
+      ctx.stroke();
+    }
+
+    // Dragon / koi scale lattice
+    ctx.strokeStyle = 'rgba(12, 16, 20, 0.88)';
+    ctx.lineWidth = 2.4;
+    const step = 28;
+    for (let row = 0; row < s / step + 2; row++) {
+      const offset = (row % 2) * (step * 0.5);
+      for (let col = -1; col < s / step + 2; col++) {
+        const cx = col * step + offset;
+        const cy = row * (step * 0.78);
+        ctx.beginPath();
+        ctx.arc(cx, cy, step * 0.52, 0.12 * Math.PI, 0.88 * Math.PI);
+        ctx.stroke();
+      }
+    }
+
+    // Subtle muted crimson syndicate lotus / petal accents
+    ctx.fillStyle = 'rgba(136, 28, 32, 0.66)';
+    for (const [cx, cy] of [
+      [s * 0.28, s * 0.32],
+      [s * 0.74, s * 0.68],
+    ]) {
+      for (let p = 0; p < 6; p++) {
+        const a = (p / 6) * Math.PI * 2;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(a);
+        ctx.beginPath();
+        ctx.ellipse(0, -18, 8, 18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = inkMain;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function getOrCreateWristTattooTexture(
+  skinMat: THREE.MeshPhysicalMaterial,
+  tattoo: TattooStyleId
+): THREE.Texture | null {
+  const baseMap = (skinMat.userData.baseSkinMap as THREE.Texture | null | undefined) ?? skinMat.map;
+  if (tattoo === 'none') {
+    return baseMap ?? null;
+  }
+  if (typeof document === 'undefined') {
+    return baseMap ?? null;
+  }
+
+  let cache = skinMat.userData.tattooMaps as
+    | Partial<Record<TattooStyleId, THREE.CanvasTexture>>
+    | undefined;
+  if (!cache) {
+    cache = {};
+    skinMat.userData.tattooMaps = cache;
+  }
+  const existing = cache[tattoo];
+  if (existing) return existing;
+
+  const S = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const baseImg = baseMap?.image as CanvasImageSource | undefined;
+    if (baseImg) {
+      ctx.drawImage(baseImg, 0, 0, S, S);
+    } else {
+      ctx.fillStyle = '#d6a88a';
+      ctx.fillRect(0, 0, S, S);
+    }
+    drawWristTattooInk(ctx, S, tattoo);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 16;
+  tex.needsUpdate = true;
+
+  const tracker = skinMat.userData.tracker as Tracker | undefined;
+  if (tracker) {
+    tracker.tex(tex);
+  }
+  cache[tattoo] = tex;
+  return tex;
+}
+
+/**
+ * Applies player character customization (outfit style, color palette, and wrist tattoo ink)
+ * live onto the first-person operator rig materials.
+ */
+export function applyOperatorCustomization(
+  mats: WeaponMaterialLibrary | null | undefined,
+  custom: CharacterCustomization
+): void {
+  const target = mats ?? activeWeaponMaterials;
+  if (!target) return;
+
+  const pal = OPERATOR_PALETTES[custom.palette] ?? OPERATOR_PALETTES.charcoal;
+  const outfit: OutfitStyleId = custom.outfit ?? 'tactical';
+  const tattoo: TattooStyleId = custom.tattoo ?? 'none';
+
+  // Sleeve, cuff, glove & carrier fabric styling by outfit + palette
+  target.sleeve.color.setHex(pal.sleeveTint);
+  target.sleeve.sheenColor.setHex(pal.sheenHex);
+  target.cuff.color.setHex(pal.cuffTint);
+  target.cuff.sheenColor.setHex(pal.sheenHex);
+  target.glove.color.setHex(pal.gloveTint);
+  target.gloveDark.color.setHex(pal.gloveDarkTint);
+  target.carrier.color.setHex(pal.carrierTint);
+  target.webbing.color.setHex(pal.webbingHex);
+
+  if (outfit === 'tactical') {
+    target.sleeve.roughness = 0.92;
+    target.sleeve.sheen = 0.68;
+    target.sleeve.sheenRoughness = 0.68;
+    target.sleeve.clearcoat = 0.0;
+    target.cuff.roughness = 0.86;
+    target.glove.roughness = 0.84;
+    target.glove.clearcoat = 0.0;
+  } else if (outfit === 'streetwear') {
+    // Heavyweight fleece hoodie / streetwear knit
+    target.sleeve.roughness = 0.96;
+    target.sleeve.sheen = 0.88;
+    target.sleeve.sheenRoughness = 0.84;
+    target.sleeve.clearcoat = 0.0;
+    target.cuff.roughness = 0.94;
+    target.cuff.color.multiplyScalar(0.84);
+    target.glove.roughness = 0.88;
+    target.glove.clearcoat = 0.0;
+  } else if (outfit === 'business_suit') {
+    // Tailored worsted wool suit jacket + crisp white dress shirt cuff + sleek leather gloves
+    target.sleeve.roughness = 0.74;
+    target.sleeve.sheen = 0.56;
+    target.sleeve.sheenRoughness = 0.44;
+    target.sleeve.clearcoat = 0.06;
+    target.cuff.color.setHex(0xeaf0f6);
+    target.cuff.roughness = 0.78;
+    target.cuff.sheenColor.setHex(0xffffff);
+    target.glove.color.setHex(0x4a4c52);
+    target.gloveDark.color.setHex(0x36383d);
+    target.glove.roughness = 0.54;
+    target.glove.clearcoat = 0.22;
+    target.glove.clearcoatRoughness = 0.36;
+  } else if (outfit === 'civilian_jacket') {
+    // Waxed denim / moto leather civilian jacket with subtle clearcoat sheen
+    target.sleeve.roughness = 0.62;
+    target.sleeve.sheen = 0.46;
+    target.sleeve.sheenRoughness = 0.5;
+    target.sleeve.clearcoat = 0.22;
+    target.sleeve.clearcoatRoughness = 0.42;
+    target.cuff.roughness = 0.68;
+    target.glove.roughness = 0.66;
+    target.glove.clearcoat = 0.14;
+  }
+
+  target.sleeve.userData.activeOutfit = outfit;
+  target.sleeve.userData.activePalette = custom.palette;
+  target.sleeve.needsUpdate = true;
+  target.cuff.needsUpdate = true;
+  target.glove.needsUpdate = true;
+  target.gloveDark.needsUpdate = true;
+  target.carrier.needsUpdate = true;
+  target.webbing.needsUpdate = true;
+
+  // Exposed biological wrist skin + procedural tattoo ink overlay
+  const nextSkinMap = getOrCreateWristTattooTexture(target.skin, tattoo);
+  if (target.skin.map !== nextSkinMap) {
+    target.skin.map = nextSkinMap;
+  }
+  target.skin.userData.activeTattoo = tattoo;
+  target.skin.needsUpdate = true;
 }
 
 // ---------------------------------------------------------------------------

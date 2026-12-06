@@ -1,5 +1,21 @@
 import * as THREE from 'three';
 import type { NetPlayerState } from '../types/multiplayer';
+import {
+  DEFAULT_CHARACTER_CUSTOMIZATION,
+  type CharacterCustomization,
+  type OutfitPaletteId,
+  type OutfitStyleId,
+  type TattooStyleId,
+} from '../types/rp';
+
+interface RemoteAvatarMaterials {
+  uniform: THREE.MeshPhysicalMaterial;
+  armor: THREE.MeshPhysicalMaterial;
+  pouch: THREE.MeshPhysicalMaterial;
+  helmet: THREE.MeshStandardMaterial;
+  glove: THREE.MeshPhysicalMaterial;
+  skinInk: THREE.MeshPhysicalMaterial;
+}
 
 interface RemoteOperatorAvatar {
   id: string;
@@ -20,6 +36,8 @@ interface RemoteOperatorAvatar {
   nameCanvas: HTMLCanvasElement;
   nameTexture: THREE.CanvasTexture;
   hitboxes: THREE.Mesh[];
+  avatarMats: RemoteAvatarMaterials;
+  customization: CharacterCustomization;
 
   // Interpolation state
   currentPos: THREE.Vector3;
@@ -197,11 +215,22 @@ function randRange(a: number, b: number): number {
 
 function createBioSkinTextures(): {
   map: THREE.CanvasTexture | null;
+  tattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
   rough: THREE.CanvasTexture | null;
   puff: THREE.CanvasTexture | null;
 } {
   if (typeof document === 'undefined') {
-    return { map: null, rough: null, puff: null };
+    return {
+      map: null,
+      tattooMaps: {
+        none: null,
+        wrist_ink: null,
+        tribal_sleeve: null,
+        syndicate_full: null,
+      },
+      rough: null,
+      puff: null,
+    };
   }
   let s = 0x9b31a7;
   const rnd = () => {
@@ -237,6 +266,70 @@ function createBioSkinTextures(): {
   map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
 
+  const makeRemoteTattoo = (style: Exclude<TattooStyleId, 'none'>): THREE.CanvasTexture => {
+    const tc = document.createElement('canvas');
+    tc.width = S;
+    tc.height = S;
+    const tctx = tc.getContext('2d')!;
+    tctx.drawImage(colC, 0, 0);
+    const inkMain = 'rgba(18, 24, 30, 0.85)';
+    const inkSoft = 'rgba(24, 34, 42, 0.44)';
+
+    if (style === 'wrist_ink') {
+      for (const by of [S * 0.32, S * 0.68]) {
+        tctx.fillStyle = inkSoft;
+        tctx.fillRect(0, by - 5, S, 10);
+        tctx.fillStyle = inkMain;
+        tctx.fillRect(0, by - 2.5, S, 3);
+        tctx.fillRect(0, by + 2, S, 1.8);
+      }
+    } else if (style === 'tribal_sleeve') {
+      tctx.fillStyle = inkSoft;
+      tctx.fillRect(0, S * 0.16, S, S * 0.68);
+      tctx.fillStyle = inkMain;
+      for (let row = 0; row < 3; row++) {
+        const yb = S * (0.22 + row * 0.28);
+        for (let x = 0; x < S; x += 24) {
+          tctx.beginPath();
+          tctx.moveTo(x, yb);
+          tctx.quadraticCurveTo(x + 9, yb - 10, x + 20, yb - 4);
+          tctx.quadraticCurveTo(x + 12, yb + 4, x + 24, yb + 9);
+          tctx.closePath();
+          tctx.fill();
+        }
+      }
+    } else {
+      tctx.fillStyle = 'rgba(18, 24, 30, 0.58)';
+      tctx.fillRect(0, 0, S, S);
+      tctx.strokeStyle = inkMain;
+      tctx.lineWidth = 3.5;
+      for (let i = -1; i < 6; i++) {
+        const y = (i / 5) * S;
+        tctx.beginPath();
+        tctx.moveTo(0, y);
+        tctx.bezierCurveTo(S * 0.35, y - 14, S * 0.65, y + 14, S, y);
+        tctx.stroke();
+      }
+      tctx.fillStyle = 'rgba(136, 28, 32, 0.68)';
+      tctx.beginPath();
+      tctx.arc(S * 0.5, S * 0.5, 10, 0, Math.PI * 2);
+      tctx.fill();
+    }
+
+    const tTex = new THREE.CanvasTexture(tc);
+    tTex.wrapS = THREE.RepeatWrapping;
+    tTex.wrapT = THREE.RepeatWrapping;
+    tTex.colorSpace = THREE.SRGBColorSpace;
+    return tTex;
+  };
+
+  const tattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null> = {
+    none: map,
+    wrist_ink: makeRemoteTattoo('wrist_ink'),
+    tribal_sleeve: makeRemoteTattoo('tribal_sleeve'),
+    syndicate_full: makeRemoteTattoo('syndicate_full'),
+  };
+
   const rC = document.createElement('canvas');
   rC.width = S;
   rC.height = S;
@@ -271,7 +364,7 @@ function createBioSkinTextures(): {
   pc.fillRect(0, 0, 64, 64);
   const puff = new THREE.CanvasTexture(pC);
 
-  return { map, rough, puff };
+  return { map, tattooMaps, rough, puff };
 }
 
 function createTacticalClothTextures(): {
@@ -698,10 +791,63 @@ function createGlovedHandGeo(): THREE.LatheGeometry {
   });
 }
 
+interface RemotePaletteColors {
+  uniformTint: number;
+  armorHex: number;
+  pouchHex: number;
+  helmetHex: number;
+  gloveHex: number;
+  sheenHex: number;
+}
+
+const REMOTE_OUTFIT_PALETTES: Record<OutfitPaletteId, RemotePaletteColors> = {
+  charcoal: {
+    uniformTint: 0x9aa2ad,
+    armorHex: 0x202328,
+    pouchHex: 0x2b2f36,
+    helmetHex: 0x21242b,
+    gloveHex: 0x1a1c20,
+    sheenHex: 0x6b7480,
+  },
+  navy: {
+    uniformTint: 0x6c92d4,
+    armorHex: 0x162033,
+    pouchHex: 0x1c2840,
+    helmetHex: 0x172338,
+    gloveHex: 0x161c26,
+    sheenHex: 0x5c80bd,
+  },
+  olive: {
+    uniformTint: 0xa2b886,
+    armorHex: 0x283021,
+    pouchHex: 0x353f2c,
+    helmetHex: 0x2c3424,
+    gloveHex: 0x22261e,
+    sheenHex: 0x7d9166,
+  },
+  crimson: {
+    uniformTint: 0xd46a72,
+    armorHex: 0x2e181b,
+    pouchHex: 0x422024,
+    helmetHex: 0x291619,
+    gloveHex: 0x1f1618,
+    sheenHex: 0xa84f56,
+  },
+  sand: {
+    uniformTint: 0xe4cfa8,
+    armorHex: 0x4d4332,
+    pouchHex: 0x665944,
+    helmetHex: 0x574c39,
+    gloveHex: 0x332d22,
+    sheenHex: 0xb8a37e,
+  },
+};
+
 export class RemotePlayerManager {
   private readonly scene: THREE.Scene;
   private readonly group = new THREE.Group();
   private readonly avatars = new Map<string, RemoteOperatorAvatar>();
+  private readonly customByPeer = new Map<string, CharacterCustomization>();
 
   // Shared materials
   private readonly matUniform: THREE.MeshPhysicalMaterial;
@@ -723,6 +869,7 @@ export class RemotePlayerManager {
   private readonly matFlashlightLens: THREE.MeshBasicMaterial;
   private readonly matLaser: THREE.MeshBasicMaterial;
   private readonly texSkinMap: THREE.CanvasTexture | null;
+  private readonly texSkinTattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
   private readonly texSkinRough: THREE.CanvasTexture | null;
   private readonly texPuff: THREE.CanvasTexture | null;
   private readonly texClothMap: THREE.CanvasTexture | null;
@@ -787,6 +934,7 @@ export class RemotePlayerManager {
 
     const bioTex = createBioSkinTextures();
     this.texSkinMap = bioTex.map;
+    this.texSkinTattooMaps = bioTex.tattooMaps;
     this.texSkinRough = bioTex.rough;
     this.texPuff = bioTex.puff;
 
@@ -1073,12 +1221,25 @@ export class RemotePlayerManager {
     this.group.add(this.bPoints);
   }
 
-  public upsertPlayer(state: NetPlayerState): void {
+  public upsertPlayer(
+    state: NetPlayerState & { customization?: CharacterCustomization }
+  ): void {
     let avatar = this.avatars.get(state.id);
     if (!avatar) {
       avatar = this.createAvatar(state);
       this.avatars.set(state.id, avatar);
       this.group.add(avatar.root);
+    }
+
+    if (state.customization) {
+      const cur = avatar.customization;
+      if (
+        cur.outfit !== state.customization.outfit ||
+        cur.palette !== state.customization.palette ||
+        cur.tattoo !== state.customization.tattoo
+      ) {
+        this.setPlayerCustomization(state.id, state.customization);
+      }
     }
 
     avatar.targetPos.set(state.x, state.y, state.z);
@@ -1120,11 +1281,90 @@ export class RemotePlayerManager {
     this.refreshNameBadge(avatar);
   }
 
+  /**
+   * Dynamically updates a remote operator's outfit style, color palette, and
+   * visible neck/wrist tattoo ink. Safe to call before or after upsertPlayer().
+   */
+  public setPlayerCustomization(
+    peerId: string,
+    custom: CharacterCustomization
+  ): void {
+    const normalized: CharacterCustomization = {
+      outfit: custom.outfit ?? DEFAULT_CHARACTER_CUSTOMIZATION.outfit,
+      palette: custom.palette ?? DEFAULT_CHARACTER_CUSTOMIZATION.palette,
+      tattoo: custom.tattoo ?? DEFAULT_CHARACTER_CUSTOMIZATION.tattoo,
+    };
+    this.customByPeer.set(peerId, normalized);
+    const avatar = this.avatars.get(peerId);
+    if (avatar) {
+      this.applyAvatarCustomization(avatar, normalized);
+    }
+  }
+
+  private applyAvatarCustomization(
+    avatar: RemoteOperatorAvatar,
+    custom: CharacterCustomization
+  ): void {
+    avatar.customization = { ...custom };
+    const mats = avatar.avatarMats;
+    const pal = REMOTE_OUTFIT_PALETTES[custom.palette] ?? REMOTE_OUTFIT_PALETTES.charcoal;
+    const outfit: OutfitStyleId = custom.outfit ?? 'tactical';
+    const tattoo: TattooStyleId = custom.tattoo ?? 'none';
+
+    mats.uniform.color.setHex(pal.uniformTint);
+    mats.uniform.sheenColor.setHex(pal.sheenHex);
+    mats.armor.color.setHex(pal.armorHex);
+    mats.pouch.color.setHex(pal.pouchHex);
+    mats.helmet.color.setHex(pal.helmetHex);
+    mats.glove.color.setHex(pal.gloveHex);
+
+    if (outfit === 'tactical') {
+      mats.uniform.roughness = 0.9;
+      mats.uniform.sheen = 0.56;
+      mats.uniform.clearcoat = 0.0;
+      mats.glove.roughness = 0.84;
+    } else if (outfit === 'streetwear') {
+      mats.uniform.roughness = 0.96;
+      mats.uniform.sheen = 0.84;
+      mats.uniform.clearcoat = 0.0;
+      mats.glove.roughness = 0.88;
+    } else if (outfit === 'business_suit') {
+      mats.uniform.roughness = 0.72;
+      mats.uniform.sheen = 0.58;
+      mats.uniform.clearcoat = 0.08;
+      mats.armor.color.setHex(0x181a20);
+      mats.glove.color.setHex(0x16171a);
+      mats.glove.roughness = 0.54;
+    } else if (outfit === 'civilian_jacket') {
+      mats.uniform.roughness = 0.62;
+      mats.uniform.sheen = 0.44;
+      mats.uniform.clearcoat = 0.22;
+      mats.uniform.clearcoatRoughness = 0.42;
+      mats.glove.roughness = 0.68;
+    }
+
+    const inkMap = this.texSkinTattooMaps[tattoo] ?? this.texSkinMap;
+    if (mats.skinInk.map !== inkMap) {
+      mats.skinInk.map = inkMap;
+    }
+    mats.skinInk.userData.activeTattoo = tattoo;
+    mats.uniform.userData.activeOutfit = outfit;
+    mats.uniform.userData.activePalette = custom.palette;
+
+    mats.uniform.needsUpdate = true;
+    mats.armor.needsUpdate = true;
+    mats.pouch.needsUpdate = true;
+    mats.helmet.needsUpdate = true;
+    mats.glove.needsUpdate = true;
+    mats.skinInk.needsUpdate = true;
+  }
+
   public removePlayer(id: string): void {
     const avatar = this.avatars.get(id);
     if (!avatar) return;
     this.disposeAvatar(avatar);
     this.avatars.delete(id);
+    this.customByPeer.delete(id);
   }
 
   public triggerMuzzleFlash(id: string): void {
@@ -1535,6 +1775,7 @@ export class RemotePlayerManager {
       this.disposeAvatar(avatar);
     }
     this.avatars.clear();
+    this.customByPeer.clear();
     for (let k = 0; k < RemotePlayerManager.BCOUNT; k++) {
       this.bLife[k] = 0;
       this.bPos[k * 3 + 1] = -100;
@@ -1566,6 +1807,9 @@ export class RemotePlayerManager {
     this.matFlashlightLens.dispose();
     this.matLaser.dispose();
     this.texSkinMap?.dispose();
+    this.texSkinTattooMaps.wrist_ink?.dispose();
+    this.texSkinTattooMaps.tribal_sleeve?.dispose();
+    this.texSkinTattooMaps.syndicate_full?.dispose();
     this.texSkinRough?.dispose();
     this.texPuff?.dispose();
     this.texClothMap?.dispose();
@@ -1612,10 +1856,21 @@ export class RemotePlayerManager {
   // Avatar builder
   // ---------------------------------------------------------------------------
 
-  private createAvatar(state: NetPlayerState): RemoteOperatorAvatar {
+  private createAvatar(
+    state: NetPlayerState & { customization?: CharacterCustomization }
+  ): RemoteOperatorAvatar {
     const root = new THREE.Group();
     root.name = `RemoteOp_${state.id}`;
     const hitboxes: THREE.Mesh[] = [];
+
+    const avatarMats: RemoteAvatarMaterials = {
+      uniform: this.matUniform.clone(),
+      armor: this.matArmor.clone(),
+      pouch: this.matPouch.clone(),
+      helmet: this.matHelmet.clone(),
+      glove: this.matGlove.clone(),
+      skinInk: this.matSkin.clone(),
+    };
 
     const tagHitbox = (mesh: THREE.Mesh, zone: 'head' | 'torso' | 'limb') => {
       mesh.userData.remotePeerId = state.id;
@@ -1631,12 +1886,12 @@ export class RemotePlayerManager {
       pivot.position.set(side * 0.115, 0.84, 0);
 
       // Thigh (hip joint) with organic fabric folds & rounded side cargo pocket
-      const thigh = new THREE.Mesh(this.geoThigh, this.matUniform);
+      const thigh = new THREE.Mesh(this.geoThigh, avatarMats.uniform);
       thigh.position.set(0, -LEG_THIGH * 0.5, 0);
       tagHitbox(thigh, 'limb');
       pivot.add(thigh);
 
-      const cargoPocket = new THREE.Mesh(this.geoCargoPocket, this.matUniform);
+      const cargoPocket = new THREE.Mesh(this.geoCargoPocket, avatarMats.uniform);
       cargoPocket.position.set(side * 0.084, -LEG_THIGH * 0.48, 0.006);
       cargoPocket.rotation.z = side * 0.05;
       cargoPocket.castShadow = true;
@@ -1648,12 +1903,12 @@ export class RemotePlayerManager {
       kneeG.position.set(0, -LEG_THIGH, 0);
       pivot.add(kneeG);
 
-      const shin = new THREE.Mesh(this.geoShin, this.matUniform);
+      const shin = new THREE.Mesh(this.geoShin, avatarMats.uniform);
       shin.position.set(0, -LEG_SHIN * 0.5, 0);
       tagHitbox(shin, 'limb');
       kneeG.add(shin);
 
-      const kneepad = new THREE.Mesh(this.geoKneepad, this.matArmor);
+      const kneepad = new THREE.Mesh(this.geoKneepad, avatarMats.armor);
       kneepad.position.set(0, 0.0, -0.044);
       kneepad.castShadow = true;
       kneepad.receiveShadow = true;
@@ -1688,39 +1943,39 @@ export class RemotePlayerManager {
     upperBody.position.set(0, 0.92, 0);
     root.add(upperBody);
 
-    const torso = new THREE.Mesh(this.geoTorso, this.matUniform);
+    const torso = new THREE.Mesh(this.geoTorso, avatarMats.uniform);
     torso.position.set(0, 0.26, 0);
     tagHitbox(torso, 'torso');
     upperBody.add(torso);
 
     // Rounded deltoid shoulder cloth caps + folded combat collar
     for (const side of [-1, 1]) {
-      const shCap = new THREE.Mesh(this.geoShoulderCap, this.matUniform);
+      const shCap = new THREE.Mesh(this.geoShoulderCap, avatarMats.uniform);
       shCap.position.set(side * 0.192, 0.435, 0.0);
       shCap.castShadow = true;
       shCap.receiveShadow = true;
       upperBody.add(shCap);
     }
-    const collar = new THREE.Mesh(this.geoCollar, this.matUniform);
+    const collar = new THREE.Mesh(this.geoCollar, avatarMats.uniform);
     collar.position.set(0, 0.538, 0.0);
     collar.castShadow = true;
     collar.receiveShadow = true;
     upperBody.add(collar);
 
     // Contoured ergonomic SAPI plate carrier + curved cummerbund + padded shoulder straps
-    const plateCarrier = new THREE.Mesh(this.geoPlateCarrier, this.matArmor);
+    const plateCarrier = new THREE.Mesh(this.geoPlateCarrier, avatarMats.armor);
     plateCarrier.position.set(0, 0.28, 0);
     tagHitbox(plateCarrier, 'torso');
     upperBody.add(plateCarrier);
 
-    const cummerbund = new THREE.Mesh(this.geoCummerbund, this.matPouch);
+    const cummerbund = new THREE.Mesh(this.geoCummerbund, avatarMats.pouch);
     cummerbund.position.set(0, -0.105, 0);
     cummerbund.castShadow = true;
     cummerbund.receiveShadow = true;
     plateCarrier.add(cummerbund);
 
     for (const side of [-1, 1]) {
-      const strap = new THREE.Mesh(this.geoShoulderStrap, this.matArmor);
+      const strap = new THREE.Mesh(this.geoShoulderStrap, avatarMats.armor);
       strap.position.set(side * 0.118, 0.01, 0);
       strap.castShadow = true;
       strap.receiveShadow = true;
@@ -1729,7 +1984,7 @@ export class RemotePlayerManager {
 
     // Front triple beveled magazine pouches (curved across front plate)
     for (let i = -1; i <= 1; i++) {
-      const pouch = new THREE.Mesh(this.geoPouch, this.matPouch);
+      const pouch = new THREE.Mesh(this.geoPouch, avatarMats.pouch);
       pouch.position.set(i * 0.098, 0.195, -0.156 + Math.abs(i) * 0.012);
       pouch.rotation.y = -i * 0.14;
       pouch.castShadow = true;
@@ -1738,7 +1993,7 @@ export class RemotePlayerManager {
     }
 
     // Rear contoured tactical pack + radio antenna
-    const pack = new THREE.Mesh(this.geoPack, this.matPouch);
+    const pack = new THREE.Mesh(this.geoPack, avatarMats.pouch);
     pack.position.set(0, 0.28, 0.175);
     pack.castShadow = true;
     pack.receiveShadow = true;
@@ -1753,8 +2008,8 @@ export class RemotePlayerManager {
     headGroup.position.set(0, 0.62, 0);
     upperBody.add(headGroup);
 
-    // Subtle biological neck/collar skin seam
-    const neckSkin = new THREE.Mesh(this.geoNeckSkin, this.matSkin);
+    // Subtle biological neck/collar skin seam (supports neck tattoo ink)
+    const neckSkin = new THREE.Mesh(this.geoNeckSkin, avatarMats.skinInk);
     neckSkin.position.set(0, -0.055, 0);
     headGroup.add(neckSkin);
 
@@ -1806,7 +2061,7 @@ export class RemotePlayerManager {
     const browL = remEyeL.brow;
     const browR = remEyeR.brow;
 
-    const helmet = new THREE.Mesh(this.geoHelmet, this.matHelmet);
+    const helmet = new THREE.Mesh(this.geoHelmet, avatarMats.helmet);
     helmet.position.set(0, 0.055, 0.005);
     tagHitbox(helmet, 'head');
     headGroup.add(helmet);
@@ -1826,7 +2081,7 @@ export class RemotePlayerManager {
       tube.position.set(side * 0.032, 0.105, -0.168);
       headGroup.add(tube);
 
-      const earcup = new THREE.Mesh(this.geoEarcup, this.matArmor);
+      const earcup = new THREE.Mesh(this.geoEarcup, avatarMats.armor);
       earcup.position.set(side * 0.13, 0.038, 0.008);
       headGroup.add(earcup);
     }
@@ -1840,14 +2095,14 @@ export class RemotePlayerManager {
     const armSegs: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
       const isForearm = i === 1 || i === 3;
-      const seg = new THREE.Mesh(isForearm ? this.geoForearm : this.geoUpperArm, this.matUniform);
+      const seg = new THREE.Mesh(isForearm ? this.geoForearm : this.geoUpperArm, avatarMats.uniform);
       tagHitbox(seg, 'limb');
-      // Subtle exposed wrist skin + sculpted tactical gloved hand on forearm tips (indices 1 & 3)
+      // Subtle exposed wrist skin (supports wrist tattoo ink) + sculpted tactical gloved hand
       if (isForearm) {
-        const wristSkin = new THREE.Mesh(this.geoWristSkin, this.matSkin);
+        const wristSkin = new THREE.Mesh(this.geoWristSkin, avatarMats.skinInk);
         wristSkin.position.set(0, 0.155, 0);
         seg.add(wristSkin);
-        const gloveHand = new THREE.Mesh(this.geoHandGlove, this.matGlove);
+        const gloveHand = new THREE.Mesh(this.geoHandGlove, avatarMats.glove);
         gloveHand.position.set(0, 0.195, 0);
         gloveHand.castShadow = true;
         gloveHand.receiveShadow = true;
@@ -1960,6 +2215,8 @@ export class RemotePlayerManager {
       nameCanvas,
       nameTexture,
       hitboxes,
+      avatarMats,
+      customization: { ...DEFAULT_CHARACTER_CUSTOMIZATION },
       currentPos: new THREE.Vector3(state.x, state.y, state.z),
       targetPos: new THREE.Vector3(state.x, state.y, state.z),
       currentYaw: state.yaw,
@@ -2018,6 +2275,11 @@ export class RemotePlayerManager {
       laser: state.laser && state.alive,
       lastBadgeKey: '',
     };
+
+    const initialCustom = state.customization ?? this.customByPeer.get(state.id);
+    if (initialCustom) {
+      this.applyAvatarCustomization(avatar, initialCustom);
+    }
 
     root.position.copy(avatar.currentPos);
     root.rotation.y = avatar.currentYaw;
@@ -2084,6 +2346,13 @@ export class RemotePlayerManager {
     };
     disposeLocalGeos(avatar.carbineGroup);
     disposeLocalGeos(avatar.pistolGroup);
+
+    avatar.avatarMats.uniform.dispose();
+    avatar.avatarMats.armor.dispose();
+    avatar.avatarMats.pouch.dispose();
+    avatar.avatarMats.helmet.dispose();
+    avatar.avatarMats.glove.dispose();
+    avatar.avatarMats.skinInk.dispose();
 
     avatar.nameTexture.dispose();
     (avatar.nameSprite.material as THREE.SpriteMaterial).dispose();

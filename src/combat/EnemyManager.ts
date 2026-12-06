@@ -7,7 +7,7 @@ import type {
   LevelContext,
 } from '../types/bodycam';
 import type { NetBotState } from '../types/multiplayer';
-import type { RpFaction, RpModeId } from '../types/rp';
+import type { PdRankId, RpFaction, RpModeId, TattooStyleId } from '../types/rp';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -128,6 +128,9 @@ interface Palette {
   stowedNvg: boolean;
   patch?: number;
   lensEmissiveIntensity?: number;
+  tattoo?: TattooStyleId;
+  uniformRoughness?: number;
+  uniformSheen?: number;
 }
 
 const DEFAULT_PATCH_COLOR = 0x46483e;
@@ -179,17 +182,23 @@ interface RpFactionPaletteSet {
 }
 
 const RP_ARMED_ROBBERS_THEME: RpFactionPaletteSet = {
-  // Charcoal/dark hoodie jackets, red-accented black ski masks, tan/olive heist duffel-vests
+  // Varied civilian/streetwear/suit looks: hoodies, waxed leather/denim jackets, dark suits + visible neck/wrist tattoos
   riflemen: [
-    { uniform: 0x23252a, pants: 0x1b1d22, vest: 0x7c6e4e, plate: 0x524834, helmet: 0x18191d, mask: 0x111215, glove: 0x151518, headgear: 'beanie', lens: 0x7a1c20, stowedNvg: false, patch: 0xc9262a, lensEmissiveIntensity: 0.2 },
-    { uniform: 0x2c2e33, pants: 0x22252b, vest: 0x5a6042, plate: 0x3e422e, helmet: 0x1b1c20, mask: 0x101114, glove: 0x161619, headgear: 'beanie', lens: 0x821e22, stowedNvg: false, patch: 0xb82226, lensEmissiveIntensity: 0.2 },
-    { uniform: 0x1e2024, pants: 0x272a32, vest: 0x726447, plate: 0x4a412e, helmet: 0x16171b, mask: 0x121316, glove: 0x141417, headgear: 'beanie', lens: 0x73191d, stowedNvg: false, patch: 0xd42c30, lensEmissiveIntensity: 0.22 },
+    // Charcoal streetwear hoodie + dark denim + tan heist rig + wrist ink
+    { uniform: 0x26282e, pants: 0x232d3d, vest: 0x7c6e4e, plate: 0x524834, helmet: 0x18191d, mask: 0x111215, glove: 0x151518, headgear: 'beanie', lens: 0x7a1c20, stowedNvg: false, patch: 0xc9262a, lensEmissiveIntensity: 0.2, tattoo: 'wrist_ink', uniformRoughness: 0.96, uniformSheen: 0.72 },
+    // Waxed brown leather civilian jacket + charcoal jeans + olive duffel vest + tribal sleeve
+    { uniform: 0x4a3428, pants: 0x22252b, vest: 0x52583d, plate: 0x393d2b, helmet: 0x1b1c20, mask: 0x101114, glove: 0x1c1715, headgear: 'cap', lens: 0x821e22, stowedNvg: false, patch: 0xb82226, lensEmissiveIntensity: 0.2, tattoo: 'tribal_sleeve', uniformRoughness: 0.66, uniformSheen: 0.42 },
+    // Tailored dark charcoal-navy business suit (heist crew) + concealed carrier + syndicate full ink
+    { uniform: 0x1c2029, pants: 0x181c24, vest: 0x1e2129, plate: 0x15171d, helmet: 0x16171b, mask: 0x121316, glove: 0x141417, headgear: 'beanie', lens: 0x73191d, stowedNvg: false, patch: 0xd42c30, lensEmissiveIntensity: 0.22, tattoo: 'syndicate_full', uniformRoughness: 0.76, uniformSheen: 0.56 },
+    // Crimson/burgundy streetwear bomber + washed denim + tan rig + tribal ink
+    { uniform: 0x542126, pants: 0x2a3545, vest: 0x6e6045, plate: 0x473e2c, helmet: 0x1b181b, mask: 0x121013, glove: 0x161416, headgear: 'cap', lens: 0x821e22, stowedNvg: false, patch: 0xd6282e, lensEmissiveIntensity: 0.2, tattoo: 'tribal_sleeve', uniformRoughness: 0.88, uniformSheen: 0.64 },
   ],
   breacher: {
+    // Heavy armored heist enforcer: dark moto leather + heavy plate carrier + syndicate full ink
     uniform: 0x1d1f24,
     pants: 0x17181d,
-    vest: 0x6b5d42,
-    plate: 0x3b3428,
+    vest: 0x594d38,
+    plate: 0x332d22,
     helmet: 0x16171b,
     mask: 0x0e0f12,
     glove: 0x121316,
@@ -198,10 +207,14 @@ const RP_ARMED_ROBBERS_THEME: RpFactionPaletteSet = {
     stowedNvg: false,
     patch: 0xd6282e,
     lensEmissiveIntensity: 0.24,
+    tattoo: 'syndicate_full',
+    uniformRoughness: 0.68,
+    uniformSheen: 0.44,
   },
   marksman: {
-    uniform: 0x26282d,
-    pants: 0x1e2026,
+    // Civilian olive/charcoal parka + dark jeans + wrist ink
+    uniform: 0x333a32,
+    pants: 0x1e232c,
     vest: 0x5e6346,
     plate: 0x424532,
     helmet: 0x1a1c20,
@@ -212,6 +225,125 @@ const RP_ARMED_ROBBERS_THEME: RpFactionPaletteSet = {
     stowedNvg: false,
     patch: 0xc22529,
     lensEmissiveIntensity: 0.18,
+    tattoo: 'wrist_ink',
+    uniformRoughness: 0.9,
+    uniformSheen: 0.6,
+  },
+};
+
+const RP_PD_STREET_PATROL_THEME: RpFactionPaletteSet = {
+  // Street Patrol: navy/light-blue patrol shirts, dark navy duty trousers, black nylon patrol vest, gold/blue badge
+  riflemen: [
+    { uniform: 0x2c4b75, pants: 0x141d2e, vest: 0x12161f, plate: 0x0e1119, helmet: 0x162236, mask: 0x0f141e, glove: 0x11141a, headgear: 'cap', lens: 0x2b84ff, stowedNvg: false, patch: 0xd6b038, lensEmissiveIntensity: 0.2, uniformRoughness: 0.86, uniformSheen: 0.5 },
+    { uniform: 0x375c8c, pants: 0x162033, vest: 0x141924, plate: 0x0f131c, helmet: 0x18253b, mask: 0x101520, glove: 0x12151c, headgear: 'cap', lens: 0x2980ff, stowedNvg: false, patch: 0x2b84ff, lensEmissiveIntensity: 0.2, uniformRoughness: 0.86, uniformSheen: 0.5 },
+  ],
+  breacher: {
+    // Patrol Sergeant / Tactical Response backup
+    uniform: 0x1e3354,
+    pants: 0x121b2b,
+    vest: 0x0f141f,
+    plate: 0x0b0f17,
+    helmet: 0x142033,
+    mask: 0x0d1118,
+    glove: 0x10131a,
+    headgear: 'helmet',
+    lens: 0x2e88ff,
+    stowedNvg: false,
+    patch: 0xe0ba42,
+    lensEmissiveIntensity: 0.24,
+  },
+  marksman: {
+    uniform: 0x284369,
+    pants: 0x141d2e,
+    vest: 0x121721,
+    plate: 0x0d111a,
+    helmet: 0x162236,
+    mask: 0x0e131c,
+    glove: 0x11141a,
+    headgear: 'cap',
+    lens: 0x267cf0,
+    stowedNvg: false,
+    patch: 0xd6b038,
+    lensEmissiveIntensity: 0.2,
+  },
+};
+
+const RP_PD_PRISON_GUARD_THEME: RpFactionPaletteSet = {
+  // Dreadport Correctional Officers: charcoal/khaki-tan correctional vests & shirts, dark duty pants, amber/gold badge
+  riflemen: [
+    { uniform: 0x5c5545, pants: 0x1d2026, vest: 0x23262c, plate: 0x181b20, helmet: 0x1a1d24, mask: 0x121419, glove: 0x15171c, headgear: 'helmet', lens: 0xd99b26, stowedNvg: false, patch: 0xd9a026, lensEmissiveIntensity: 0.22 },
+    { uniform: 0x3a3e45, pants: 0x1b1e24, vest: 0x595140, plate: 0x3b3529, helmet: 0x1c2026, mask: 0x111318, glove: 0x14161b, headgear: 'cap', lens: 0xd99b26, stowedNvg: false, patch: 0xe0aa34, lensEmissiveIntensity: 0.22 },
+  ],
+  breacher: {
+    // Heavy Correctional Riot Guard
+    uniform: 0x2b2e35,
+    pants: 0x181a20,
+    vest: 0x1f2229,
+    plate: 0x13161b,
+    helmet: 0x16191f,
+    mask: 0x0e1014,
+    glove: 0x111317,
+    headgear: 'helmet',
+    lens: 0xf59e0b,
+    stowedNvg: false,
+    patch: 0xe6a82e,
+    lensEmissiveIntensity: 0.28,
+  },
+  marksman: {
+    // Watchtower Correctional Sharpshooter
+    uniform: 0x524c3e,
+    pants: 0x1c1f24,
+    vest: 0x25282e,
+    plate: 0x191c21,
+    helmet: 0x1d2026,
+    mask: 0x121418,
+    glove: 0x14161b,
+    headgear: 'cap',
+    lens: 0xd99b26,
+    stowedNvg: false,
+    patch: 0xd9a026,
+    lensEmissiveIntensity: 0.2,
+  },
+};
+
+const RP_PD_DETECTIVE_THEME: RpFactionPaletteSet = {
+  // Plainclothes Detectives: trench coats & tailored dark suits + gold shield badge
+  riflemen: [
+    { uniform: 0x635949, pants: 0x1e2129, vest: 0x252830, plate: 0x1b1e24, helmet: 0x23252b, mask: 0x16181e, glove: 0x1a191b, headgear: 'cap', lens: 0x4589e6, stowedNvg: false, patch: 0xe8c148, lensEmissiveIntensity: 0.16, uniformRoughness: 0.78, uniformSheen: 0.56 },
+    { uniform: 0x2c303a, pants: 0x1a1d24, vest: 0x20232b, plate: 0x16181f, helmet: 0x1d2026, mask: 0x14161c, glove: 0x17181c, headgear: 'cap', lens: 0x4589e6, stowedNvg: false, patch: 0xe8c148, lensEmissiveIntensity: 0.16, uniformRoughness: 0.74, uniformSheen: 0.58 },
+  ],
+  breacher: {
+    // Undercover Vice / Raid Detective with rapid-don carrier
+    uniform: 0x3b3834,
+    pants: 0x1d2026,
+    vest: 0x141821,
+    plate: 0x0f121a,
+    helmet: 0x1a1e26,
+    mask: 0x12141a,
+    glove: 0x16171c,
+    headgear: 'cap',
+    lens: 0x3682e8,
+    stowedNvg: false,
+    patch: 0xf0ca52,
+    lensEmissiveIntensity: 0.2,
+    uniformRoughness: 0.76,
+    uniformSheen: 0.54,
+  },
+  marksman: {
+    uniform: 0x4d473d,
+    pants: 0x1c1f26,
+    vest: 0x23262e,
+    plate: 0x191c22,
+    helmet: 0x202229,
+    mask: 0x15171c,
+    glove: 0x18181c,
+    headgear: 'beanie',
+    lens: 0x4589e6,
+    stowedNvg: false,
+    patch: 0xe8c148,
+    lensEmissiveIntensity: 0.16,
+    uniformRoughness: 0.8,
+    uniformSheen: 0.54,
   },
 };
 
@@ -445,6 +577,7 @@ interface ThemeMaterials {
   patch: THREE.MeshPhysicalMaterial;
   lens: THREE.MeshStandardMaterial;
   skin: THREE.MeshPhysicalMaterial;
+  skinInk: THREE.MeshPhysicalMaterial;
   sclera: THREE.MeshStandardMaterial;
   iris: THREE.MeshStandardMaterial;
   origSkinHex: number;
@@ -714,6 +847,7 @@ interface TacticalTextures {
   gearNormal: THREE.CanvasTexture | null;
   gearRough: THREE.CanvasTexture | null;
   skinMap: THREE.CanvasTexture | null;
+  skinTattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null>;
   skinNormal: THREE.CanvasTexture | null;
   skinRough: THREE.CanvasTexture | null;
   dispose: () => void;
@@ -733,6 +867,12 @@ function createTacticalTextures(): TacticalTextures {
       gearNormal: null,
       gearRough: null,
       skinMap: null,
+      skinTattooMaps: {
+        none: null,
+        wrist_ink: null,
+        tribal_sleeve: null,
+        syndicate_full: null,
+      },
       skinNormal: null,
       skinRough: null,
       dispose: () => {},
@@ -1145,6 +1285,108 @@ function createTacticalTextures(): TacticalTextures {
   const skinNormal = heightToNormal(skinHeightC, 0.9, 2.0, 2.0);
   const skinRough = makeTex(skinRoughC, 1.6, 1.6, false);
 
+  const makeTattooSkinTex = (style: Exclude<TattooStyleId, 'none'>): THREE.CanvasTexture => {
+    const tc = document.createElement('canvas');
+    tc.width = SS;
+    tc.height = SS;
+    const tctx = tc.getContext('2d')!;
+    tctx.drawImage(skinColC, 0, 0);
+
+    const inkMain = 'rgba(18, 24, 30, 0.84)';
+    const inkSoft = 'rgba(24, 34, 42, 0.42)';
+    const inkFine = 'rgba(14, 19, 24, 0.72)';
+
+    if (style === 'wrist_ink') {
+      // Crisp blackwork double bands & geometric chevrons for wrist/neck
+      for (const by of [SS * 0.3, SS * 0.7]) {
+        tctx.fillStyle = inkSoft;
+        tctx.fillRect(0, by - 7, SS, 14);
+        tctx.fillStyle = inkMain;
+        tctx.fillRect(0, by - 4, SS, 3.5);
+        tctx.fillRect(0, by + 2.5, SS, 2.2);
+        tctx.strokeStyle = inkFine;
+        tctx.lineWidth = 1.6;
+        tctx.beginPath();
+        for (let x = 0; x <= SS; x += 16) {
+          tctx.moveTo(x, by - 9);
+          tctx.lineTo(x + 8, by - 16);
+          tctx.lineTo(x + 16, by - 9);
+        }
+        tctx.stroke();
+      }
+    } else if (style === 'tribal_sleeve') {
+      // Bold sweeping blackwork tribal bands
+      tctx.fillStyle = inkSoft;
+      tctx.fillRect(0, SS * 0.14, SS, SS * 0.72);
+      for (let row = 0; row < 4; row++) {
+        const yBase = SS * (0.16 + row * 0.22);
+        tctx.fillStyle = inkMain;
+        for (let x = 0; x < SS; x += 32) {
+          tctx.beginPath();
+          tctx.moveTo(x, yBase);
+          tctx.quadraticCurveTo(x + 11, yBase - 14, x + 26, yBase - 5);
+          tctx.quadraticCurveTo(x + 16, yBase + 3, x + 32, yBase + 10);
+          tctx.quadraticCurveTo(x + 13, yBase + 13, x, yBase);
+          tctx.closePath();
+          tctx.fill();
+        }
+        tctx.fillStyle = inkFine;
+        for (let x = 0; x < SS; x += 12) {
+          tctx.beginPath();
+          tctx.moveTo(x, yBase + 13);
+          tctx.lineTo(x + 6, yBase + 20);
+          tctx.lineTo(x + 12, yBase + 13);
+          tctx.closePath();
+          tctx.fill();
+        }
+      }
+    } else {
+      // syndicate_full: dense irezumi wind-bars, scales & crimson lotus accents
+      tctx.fillStyle = 'rgba(18, 24, 30, 0.56)';
+      tctx.fillRect(0, 0, SS, SS);
+      tctx.strokeStyle = inkMain;
+      tctx.lineWidth = 5;
+      for (let i = -2; i < 10; i++) {
+        const y = (i / 8) * SS;
+        tctx.beginPath();
+        tctx.moveTo(0, y);
+        tctx.bezierCurveTo(SS * 0.33, y - 20, SS * 0.66, y + 20, SS, y);
+        tctx.stroke();
+      }
+      tctx.strokeStyle = 'rgba(12, 16, 20, 0.86)';
+      tctx.lineWidth = 1.4;
+      const step = 14;
+      for (let row = 0; row < SS / step + 2; row++) {
+        const off = (row % 2) * (step * 0.5);
+        for (let col = -1; col < SS / step + 2; col++) {
+          tctx.beginPath();
+          tctx.arc(col * step + off, row * (step * 0.78), step * 0.52, 0.12 * Math.PI, 0.88 * Math.PI);
+          tctx.stroke();
+        }
+      }
+      tctx.fillStyle = 'rgba(136, 28, 32, 0.68)';
+      for (const [cx, cy] of [
+        [SS * 0.3, SS * 0.34],
+        [SS * 0.72, SS * 0.68],
+      ]) {
+        tctx.beginPath();
+        tctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        tctx.fill();
+      }
+    }
+    return makeTex(tc, 1.6, 1.6, true);
+  };
+
+  const skinTattooWrist = makeTattooSkinTex('wrist_ink');
+  const skinTattooTribal = makeTattooSkinTex('tribal_sleeve');
+  const skinTattooSyndicate = makeTattooSkinTex('syndicate_full');
+  const skinTattooMaps: Record<TattooStyleId, THREE.CanvasTexture | null> = {
+    none: skinMap,
+    wrist_ink: skinTattooWrist,
+    tribal_sleeve: skinTattooTribal,
+    syndicate_full: skinTattooSyndicate,
+  };
+
   return {
     ripstopMap,
     ripstopNormal,
@@ -1157,6 +1399,7 @@ function createTacticalTextures(): TacticalTextures {
     gearNormal,
     gearRough,
     skinMap,
+    skinTattooMaps,
     skinNormal,
     skinRough,
     dispose: () => {
@@ -1171,6 +1414,9 @@ function createTacticalTextures(): TacticalTextures {
       gearNormal.dispose();
       gearRough.dispose();
       skinMap.dispose();
+      skinTattooWrist.dispose();
+      skinTattooTribal.dispose();
+      skinTattooSyndicate.dispose();
       skinNormal.dispose();
       skinRough.dispose();
     },
@@ -1766,6 +2012,8 @@ export class EnemyManager {
   private isAuthoritative = true;
   private rpMode: RpModeId = 'tactical_clear';
   private rpPlayerFaction: RpFaction = 'blue';
+  private cityPrisonGuardsActive = false;
+  private cityPdRank: PdRankId = 'street_patrol';
   private zombieMode = false;
   private zombieWave = 1;
   private zombieGroanGlobalCd = 0;
@@ -2521,6 +2769,28 @@ export class EnemyManager {
     }
   }
 
+  /**
+   * Configures Dreadport City role visuals for Cops & Robbers (Prison Guards when
+   * player is incarcerated / breaking out, or active PD division uniforms: Street Patrol,
+   * Prison Guard, Detective, SWAT).
+   */
+  public setCityRoleVisuals(options: {
+    prisonGuardsActive?: boolean;
+    pdRank?: PdRankId;
+  }): void {
+    if (options.prisonGuardsActive !== undefined) {
+      this.cityPrisonGuardsActive = options.prisonGuardsActive;
+    }
+    if (options.pdRank !== undefined) {
+      this.cityPdRank = options.pdRank;
+    }
+    for (const e of this.enemyPool) {
+      const pal = this.resolvePalette(e.index, e.archetype);
+      e.palette = pal;
+      this.applyPaletteToEnemy(e, pal);
+    }
+  }
+
   public setZombieAudioCallbacks(cbs: {
     onGroan?: (dist: number) => void;
     onAttack?: () => void;
@@ -2567,6 +2837,13 @@ export class EnemyManager {
       tm.skin.color.setHex(decayedSkin);
       tm.skin.roughness = 0.88;
       tm.skin.sheenColor.setHex(0x631919);
+      tm.skinInk.color.setHex(decayedSkin);
+      tm.skinInk.roughness = 0.88;
+      tm.skinInk.sheenColor.setHex(0x631919);
+      if (tm.skinInk.map !== this.textures.skinMap) {
+        tm.skinInk.map = this.textures.skinMap;
+        tm.skinInk.needsUpdate = true;
+      }
 
       // Bloodshot sclera + eerie glowing pale-amber infected eyes
       tm.sclera.color.setHex(0x8a2424);
@@ -2596,6 +2873,15 @@ export class EnemyManager {
       tm.skin.color.setHex(tm.origSkinHex);
       tm.skin.roughness = 0.72;
       tm.skin.sheenColor.setHex(0xdc8872);
+      tm.skinInk.color.setHex(tm.origSkinHex);
+      tm.skinInk.roughness = 0.72;
+      tm.skinInk.sheenColor.setHex(0xdc8872);
+      const tattooId: TattooStyleId = pal.tattoo ?? 'none';
+      const inkMap = this.textures.skinTattooMaps[tattooId] ?? this.textures.skinMap;
+      if (tm.skinInk.map !== inkMap) {
+        tm.skinInk.map = inkMap;
+        tm.skinInk.needsUpdate = true;
+      }
 
       tm.sclera.color.setHex(0xe6e0d8);
       tm.sclera.emissive.setHex(0x000000);
@@ -2622,10 +2908,18 @@ export class EnemyManager {
 
     let themeSet: RpFactionPaletteSet | null = null;
     if (this.rpMode === 'cops_robbers') {
-      themeSet =
-        this.rpPlayerFaction === 'blue'
-          ? RP_ARMED_ROBBERS_THEME
-          : RP_METRO_SWAT_THEME;
+      if (this.rpPlayerFaction === 'blue') {
+        themeSet = RP_ARMED_ROBBERS_THEME;
+      } else if (this.cityPrisonGuardsActive || this.cityPdRank === 'prison_guard') {
+        themeSet = RP_PD_PRISON_GUARD_THEME;
+      } else if (this.cityPdRank === 'detective') {
+        themeSet = RP_PD_DETECTIVE_THEME;
+      } else if (this.cityPdRank === 'swat') {
+        themeSet = RP_METRO_SWAT_THEME;
+      } else {
+        // Street Patrol / Dispatch: patrol officers on riflemen, detectives/SWAT on specialists
+        themeSet = RP_PD_STREET_PATROL_THEME;
+      }
     } else if (this.rpMode === 'swat_vs_swat') {
       themeSet =
         this.rpPlayerFaction === 'blue'
@@ -2655,6 +2949,8 @@ export class EnemyManager {
     const tm = e.themeMats;
     const patchHex = pal.patch ?? DEFAULT_PATCH_COLOR;
     tm.uniform.color.setHex(pal.uniform);
+    tm.uniform.roughness = pal.uniformRoughness ?? 1.0;
+    tm.uniform.sheen = pal.uniformSheen ?? 0.54;
     setClothSheenColor(pal.uniform, tm.uniform.sheenColor, 0.36);
     tm.pants.color.setHex(pal.pants);
     setClothSheenColor(pal.pants, tm.pants.sheenColor, 0.34);
@@ -2673,6 +2969,17 @@ export class EnemyManager {
     tm.lens.emissive.setHex(pal.lens);
     tm.lens.emissiveIntensity =
       pal.lensEmissiveIntensity ?? DEFAULT_LENS_EMISSIVE_INTENSITY;
+
+    // Apply procedural neck/wrist tattoo ink onto exposed dermal skin when not infected
+    if (!this.zombieMode) {
+      const tattooId: TattooStyleId = pal.tattoo ?? 'none';
+      const inkMap = this.textures.skinTattooMaps[tattooId] ?? this.textures.skinMap;
+      if (tm.skinInk.map !== inkMap) {
+        tm.skinInk.map = inkMap;
+        tm.skinInk.needsUpdate = true;
+      }
+      tm.skinInk.userData.activeTattoo = tattooId;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2809,6 +3116,11 @@ export class EnemyManager {
       sheenColor: new THREE.Color(0xdc8872),
     });
     mats.push(mSkin);
+    const mSkinInk = mSkin.clone();
+    const initTattoo: TattooStyleId = pal.tattoo ?? 'none';
+    mSkinInk.map = tex.skinTattooMaps[initTattoo] ?? tex.skinMap;
+    mSkinInk.userData.activeTattoo = initTattoo;
+    mats.push(mSkinInk);
     const mSclera = mk(0xe6e0d8, 0.16, 0.02);
     const irisTones = [0x4c3522, 0x3b4d38, 0x3a4b5c, 0x2b1f16];
     const irisHex = irisTones[index % irisTones.length];
@@ -3061,7 +3373,7 @@ export class EnemyManager {
       0
     );
     // Subtle biological skin collar/throat seam peeking between combat shirt collar and gaiter
-    part(neck, geo.cyl(0.053, 0.057, 0.02, 12), mSkin, 0, 0.022, 0.002);
+    part(neck, geo.cyl(0.053, 0.057, 0.02, 12), mSkinInk, 0, 0.022, 0.002);
     const head = grp(neck, 0, 0.125, 0);
 
     // Unified anatomically sculpted skull, ear/cheekbone taper, jaw & balaclava cloth contour
@@ -3226,7 +3538,7 @@ export class EnemyManager {
         0
       );
       // Exposed biological skin wrist transitioning naturally from gathered cuff into gloved hand
-      part(el, geo.cyl(0.031, 0.03, 0.024, 10), mSkin, 0, -L_FARM + 0.008, 0);
+      part(el, geo.cyl(0.031, 0.03, 0.024, 10), mSkinInk, 0, -L_FARM + 0.008, 0);
       // Tactical wristwatch on left wrist
       if (side < 0) {
         part(el, geo.cyl(0.035, 0.035, 0.02, 10), mRubber, 0, -L_FARM + 0.028, 0);
@@ -3442,6 +3754,7 @@ export class EnemyManager {
         patch: mPatch,
         lens: mLens,
         skin: mSkin,
+        skinInk: mSkinInk,
         sclera: mSclera,
         iris: mIris,
         origSkinHex: skinHex,

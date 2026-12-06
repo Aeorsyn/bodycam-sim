@@ -1,3 +1,5 @@
+import { DualSenseHID, type DualSenseProfileOptions } from './DualSenseHID';
+
 export interface GamepadSnapshot {
   connected: boolean;
   controllerName: string;
@@ -90,6 +92,25 @@ export class GamepadInput {
   private l2AimActive = false;
   private l2FocusAdsActive = false;
   private snapshot: GamepadSnapshot = { ...EMPTY_SNAPSHOT };
+  private readonly dualSense = new DualSenseHID();
+  private autoReconnectAttempted = false;
+
+  public async pairAdaptiveTriggers(): Promise<boolean> {
+    this.autoReconnectAttempted = true;
+    return this.dualSense.requestPair();
+  }
+
+  public isAdaptiveTriggersConnected(): boolean {
+    return this.dualSense.isConnected();
+  }
+
+  public isWebHidSupported(): boolean {
+    return this.dualSense.isSupported();
+  }
+
+  public updateHardwareTriggers(opts: DualSenseProfileOptions): void {
+    this.dualSense.updateProfile(opts);
+  }
 
   public poll(): GamepadSnapshot {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
@@ -133,6 +154,17 @@ export class GamepadInput {
       return this.snapshot;
     }
 
+    // One-shot silent WebHID reconnect for previously paired DualSense controllers
+    if (
+      !this.autoReconnectAttempted &&
+      this.dualSense.isSupported() &&
+      !this.dualSense.isConnected() &&
+      /dualsense|playstation|054c|wireless controller/i.test(gp.id)
+    ) {
+      this.autoReconnectAttempted = true;
+      void this.dualSense.tryAutoReconnect();
+    }
+
     const edge = (idx: number): boolean => {
       const now = isBtnDown(gp!, idx, 0.5);
       const prev = this.prevButtons[idx] ?? false;
@@ -152,22 +184,28 @@ export class GamepadInput {
       1.85
     );
 
-    // PS5 DualSense two-stage L2 analog trigger with hysteresis:
-    // Stage 1 (light squeeze): regular canted aim (engage >= 0.14, release < 0.10)
-    // Stage 2 (full squeeze):  Focus ADS down optic (engage >= 0.78, release < 0.65)
+    // PS5 DualSense two-stage L2 analog trigger with hysteresis aligned to physical detent:
+    // Stage 1 (light squeeze): regular canted aim (engage >= 0.12, release < 0.08)
+    // Stage 2 (full squeeze):  Focus ADS down optic (engage >= 0.76, release < 0.62)
     const rawL2 = gp.buttons[6]?.value ?? (gp.buttons[6]?.pressed ? 1 : 0);
     const l2Analog = Math.min(1, Math.max(0, Number.isFinite(rawL2) ? rawL2 : 0));
 
     if (this.l2AimActive) {
-      if (l2Analog < 0.10) this.l2AimActive = false;
-    } else if (l2Analog >= 0.14) {
+      if (l2Analog < 0.08) this.l2AimActive = false;
+    } else if (l2Analog >= 0.12) {
       this.l2AimActive = true;
     }
 
+    const prevFocusAds = this.l2FocusAdsActive;
     if (this.l2FocusAdsActive) {
-      if (l2Analog < 0.65) this.l2FocusAdsActive = false;
-    } else if (l2Analog >= 0.78) {
+      if (l2Analog < 0.62) this.l2FocusAdsActive = false;
+    } else if (l2Analog >= 0.76) {
       this.l2FocusAdsActive = true;
+    }
+
+    // Fallback tactile detent micro-pulse via standard Gamepad vibrationActuator when WebHID is unpaired
+    if (!prevFocusAds && this.l2FocusAdsActive && !this.dualSense.isConnected()) {
+      this.rumble(0, 0.38, 28);
     }
 
     const l1Now = isBtnDown(gp, 4, 0.5);

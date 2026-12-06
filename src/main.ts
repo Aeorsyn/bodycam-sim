@@ -8,14 +8,24 @@ import {
   type PlayerCombatState,
 } from './types/bodycam';
 import type { NetBotState } from './types/multiplayer';
-import type { RpFaction, RpModeId } from './types/rp';
+import {
+  PLAYSTYLE_LABELS,
+  type BusinessId,
+  type CharacterCustomization,
+  type PdRankId,
+  type PlaystylePreference,
+  type RpFaction,
+  type RpModeId,
+} from './types/rp';
 import { BodycamPostProcess, type TraumaRenderState } from './optics/BodycamPostProcess';
 import { BodycamOSD } from './ui/BodycamOSD';
 import { BodycamController } from './player/BodycamController';
 import { WeaponRig } from './player/WeaponRig';
+import { applyOperatorCustomization, getActiveWeaponMaterials } from './player/WeaponModels';
 import { createCQBLevel } from './world/CQBLevel';
 import { buildHotelLevel } from './world/HotelLevel';
 import { buildForestLevel } from './world/ForestLevel';
+import { buildCityLevel } from './world/CityLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
@@ -110,11 +120,13 @@ function bootstrap(): void {
 
   const buildMapLevel = (mapId: MapId): LevelContext => {
     const built =
-      mapId === 'hotel'
-        ? buildHotelLevel(scene, renderer, settings.lightingPreset)
-        : mapId === 'forest'
-          ? buildForestLevel(scene, renderer, settings.lightingPreset)
-          : createCQBLevel(scene);
+      mapId === 'city'
+        ? buildCityLevel(scene, renderer, settings.lightingPreset)
+        : mapId === 'hotel'
+          ? buildHotelLevel(scene, renderer, settings.lightingPreset)
+          : mapId === 'forest'
+            ? buildForestLevel(scene, renderer, settings.lightingPreset)
+            : createCQBLevel(scene);
     if (mapId === 'warehouse') {
       built.setLightingPreset(settings.lightingPreset);
     }
@@ -122,8 +134,8 @@ function bootstrap(): void {
     return built;
   };
 
-  // Build initial map (Warehouse CQB)
-  let activeMapId: MapId = 'warehouse';
+  // Build initial map (Dreadport City Open-World RP)
+  let activeMapId: MapId = 'city';
   let level: LevelContext = buildMapLevel(activeMapId);
 
   // Player chest-mounted controller & decoupled weapon rig
@@ -156,6 +168,7 @@ function bootstrap(): void {
   touchControls.setHidden(true);
 
   let lobbyFriendlyFire = false;
+  let activePlaystyle: PlaystylePreference = 'balanced';
   let localKills = 0;
   let pendingRemoteBotStates: NetBotState[] | null = null;
   let mp: MultiplayerManager | null = null;
@@ -246,6 +259,20 @@ function bootstrap(): void {
       osd.updateOrdnance(ordnance.getHudState());
       audio.playAmmoResupply();
     },
+    onTeleportPlayer: (pos, yaw) => {
+      controller.resetPosition(pos, yaw ?? level.spawnYaw);
+    },
+    onPrisonStateChange: (inPrison, sentenceSec) => {
+      enemies.setCityRoleVisuals?.({ prisonGuardsActive: inPrison });
+      if (inPrison) {
+        osd.pushKillFeed(`ARRESTED // DREADPORT CORRECTIONAL (${Math.ceil(sentenceSec)}s)`);
+      } else {
+        osd.pushKillFeed('DREADPORT CORRECTIONAL // RELEASED');
+      }
+    },
+    onPdRankChange: (rank) => {
+      enemies.setCityRoleVisuals?.({ pdRank: rank });
+    },
   });
 
   enemies.setZombieAudioCallbacks?.({
@@ -257,11 +284,23 @@ function bootstrap(): void {
   });
 
   const applyRpSelection = (mode: RpModeId, faction: RpFaction): void => {
+    const modeChanged = mode !== activeRpMode;
     activeRpMode = mode;
     activeRpFaction = mode === 'zombie_horde' ? 'blue' : faction;
+
+    // Default Cops & Robbers to Dreadport City open-world map when switching into it
+    if (modeChanged && activeRpMode === 'cops_robbers' && activeMapId !== 'city') {
+      loadMap('city', false);
+      return;
+    }
+
     rpMode!.configure(activeRpMode, activeRpFaction, activeMapId);
     const rpState = rpMode!.getHudState();
     enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+    enemies.setCityRoleVisuals?.({
+      prisonGuardsActive: Boolean(rpState.inPrison),
+      pdRank: rpState.pdRank,
+    });
     enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState.zombieWave ?? 1);
     if (activeRpMode === 'zombie_horde') {
       const waveBots = Math.min(14, 7 + (rpState.zombieWave ?? 1) * 2);
@@ -279,9 +318,42 @@ function bootstrap(): void {
     onModeChange: (mode) => applyRpSelection(mode, activeRpFaction),
     onFactionChange: (faction) => applyRpSelection(activeRpMode, faction),
   });
+
+  osd.setCustomizationCallback((custom: CharacterCustomization) => {
+    applyOperatorCustomization(getActiveWeaponMaterials(), custom);
+  });
+
+  osd.setRpCareerCallbacks({
+    onCreateGang: (name: string) => {
+      if (!rpMode) return;
+      rpMode.createGang(name);
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onBuyBusiness: (bizId: BusinessId) => {
+      if (!rpMode) return;
+      rpMode.buyBusiness(bizId);
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onIncorporate: (name: string) => {
+      if (!rpMode) return;
+      rpMode.incorporateEnterprise(name);
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onSelectPdRank: (rank: PdRankId) => {
+      if (!rpMode) return;
+      rpMode.setPdRank(rank);
+      enemies.setCityRoleVisuals?.({ pdRank: rank });
+      osd.updateRpState(rpMode.getHudState());
+    },
+  });
+
   rpMode.configure(activeRpMode, activeRpFaction, activeMapId);
   const initialRpState = rpMode.getHudState();
   enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
+  enemies.setCityRoleVisuals?.({
+    prisonGuardsActive: Boolean(initialRpState.inPrison),
+    pdRank: initialRpState.pdRank,
+  });
   enemies.setZombieMode(initialRpState.mode === 'zombie_horde', initialRpState.zombieWave ?? 1);
   osd.updateRpState(initialRpState);
   osd.setAdsCallbacks({
@@ -631,7 +703,7 @@ function bootstrap(): void {
 
   // Clicking the canvas engages controls (if paused) or fires/aims (if active)
   canvas.addEventListener('mousedown', (e) => {
-    if (playerCombat.dead) return;
+    if (playerCombat.dead || osd.isTitleScreenVisible()) return;
     if (!controller.isActive()) {
       if (!osd.isDrawerOpen()) {
         setFeedActive(true);
@@ -688,7 +760,7 @@ function bootstrap(): void {
 
   // Weapon & UI hotkeys
   window.addEventListener('keydown', (e) => {
-    if (playerCombat.dead) return;
+    if (playerCombat.dead || osd.isTitleScreenVisible()) return;
 
     if (e.code === 'Escape') {
       if (osd.isDrawerOpen()) {
@@ -818,10 +890,12 @@ function bootstrap(): void {
   let shoutCounter = 0;
   let prevGpFire = false;
   let prevTouchFire = false;
+  let lastHidConnected = gamepad.isAdaptiveTriggersConnected();
   const _netCamEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   const _remoteFireOrigin = new THREE.Vector3();
   const _pvpDir = new THREE.Vector3();
   const _combinedHitboxes: THREE.Object3D[] = [];
+  const _titleLookTarget = new THREE.Vector3();
 
   const applyLocalDamage = (damage: number, towardAttacker: THREE.Vector3, killerLabel?: string): void => {
     if (playerCombat.dead) return;
@@ -838,6 +912,24 @@ function bootstrap(): void {
     pendingRecoil.roll += (Math.random() > 0.5 ? 1 : -1) * 0.075;
 
     if (playerCombat.health <= 0) {
+      // Cops & Robbers criminal arrest: wanted criminal is booked into Dreadport Correctional instead of KIA
+      if (activeRpMode === 'cops_robbers' && activeRpFaction === 'red' && rpMode) {
+        const preArrestState = rpMode.getHudState();
+        if ((preArrestState.wantedLevel ?? 0) > 0 && !preArrestState.inPrison) {
+          const arrested = rpMode.handleCriminalCaught();
+          if (arrested) {
+            playerCombat.health = 100;
+            playerCombat.dead = false;
+            flashWhiteout = 0;
+            concussAmount = 0;
+            traumaState.lowHpAmount = 0;
+            osd.setPlayerHealth(100);
+            osd.updateRpState(rpMode.getHudState());
+            return;
+          }
+        }
+      }
+
       playerCombat.dead = true;
       rpMode?.recordPlayerDeath();
       lmbHeld = false;
@@ -919,6 +1011,69 @@ function bootstrap(): void {
     },
   });
 
+  const applyPlaystylePreference = (pref: PlaystylePreference): void => {
+    activePlaystyle = pref;
+    if (pref === 'pve_npc') {
+      lobbyFriendlyFire = false;
+      osd.setMatchConfig(enemies.getMaxBots(), false);
+      if (mp!.getStatus().role === 'host') {
+        mp!.updateLobbyConfig({ friendlyFire: false });
+      }
+    } else if (pref === 'pvp_hostile') {
+      lobbyFriendlyFire = true;
+      osd.setMatchConfig(enemies.getMaxBots(), true);
+      if (mp!.getStatus().role === 'host') {
+        mp!.updateLobbyConfig({ friendlyFire: true });
+      }
+    } else if (pref === 'criminal_empire') {
+      applyRpSelection('cops_robbers', 'red');
+    } else if (pref === 'pd_career') {
+      applyRpSelection('cops_robbers', 'blue');
+    }
+    osd.setMultiplayerStatus(mp!.getStatus());
+  };
+
+  osd.setAdaptiveTriggersStatus(
+    gamepad.isAdaptiveTriggersConnected(),
+    gamepad.isWebHidSupported()
+  );
+
+  osd.setTitleCallbacks({
+    onEnter: () => {
+      controller.resetPosition(level.spawnPosition, level.spawnYaw);
+    },
+    onQuickPlayCityRp: () => {
+      const targetFaction: RpFaction = activePlaystyle === 'pd_career' ? 'blue' : 'red';
+      activeRpMode = 'cops_robbers';
+      activeRpFaction = targetFaction;
+      if (activeMapId !== 'city') {
+        loadMap('city', false);
+      } else {
+        applyRpSelection('cops_robbers', targetFaction);
+        controller.resetPosition(level.spawnPosition, level.spawnYaw);
+      }
+    },
+    onPairAdaptiveTriggers: async () => {
+      if (!gamepad.isWebHidSupported()) {
+        osd.setAdaptiveTriggersStatus(false, false);
+        osd.pushKillFeed('WEBHID NOT SUPPORTED IN THIS BROWSER — USING RUMBLE FALLBACK');
+        return false;
+      }
+      const ok = await gamepad.pairAdaptiveTriggers();
+      lastHidConnected = ok;
+      osd.setAdaptiveTriggersStatus(ok, true);
+      osd.pushKillFeed(
+        ok
+          ? 'PS5 DUALSENSE ADAPTIVE TRIGGERS PAIRED (WEBHID)'
+          : 'DUALSENSE PAIRING CANCELED'
+      );
+      return ok;
+    },
+    onPlaystyleChange: (pref) => {
+      applyPlaystylePreference(pref);
+    },
+  });
+
   osd.setMultiplayerCallbacks({
     onHostMatch: async (callsign) => {
       enemies.setNetworkAuthority(true);
@@ -929,7 +1084,7 @@ function bootstrap(): void {
           maxBots: enemies.getMaxBots(),
           friendlyFire: lobbyFriendlyFire,
         });
-        osd.pushKillFeed(`HOSTING MATCH // ${code}`);
+        osd.pushKillFeed(`HOSTING MATCH // ${code} [${PLAYSTYLE_LABELS[activePlaystyle]}]`);
       } catch (err) {
         osd.pushKillFeed(`HOST FAILED: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -938,7 +1093,7 @@ function bootstrap(): void {
       try {
         await mp!.joinRoom(roomCode, callsign);
         enemies.setNetworkAuthority(false);
-        osd.pushKillFeed(`CONNECTED TO ${roomCode}`);
+        osd.pushKillFeed(`CONNECTED TO ${roomCode} [${PLAYSTYLE_LABELS[activePlaystyle]}]`);
       } catch (err) {
         enemies.setNetworkAuthority(true);
         osd.pushKillFeed(`JOIN FAILED: ${err instanceof Error ? err.message : String(err)}`);
@@ -1001,7 +1156,74 @@ function bootstrap(): void {
     // 0. Poll PS5 DualSense / Gamepad API & Mobile Touch Controls
     const gp = gamepad.poll();
     osd.setGamepadConnected(gp.connected, gp.controllerName);
+    const hidNow = gamepad.isAdaptiveTriggersConnected();
+    if (hidNow !== lastHidConnected) {
+      lastHidConnected = hidNow;
+      osd.setAdaptiveTriggersStatus(hidNow, gamepad.isWebHidSupported());
+    }
     const touch = touchControls.poll();
+
+    // Cinematic Title Screen: slow atmospheric camera pan over the live 3D bodycam feed
+    if (osd.isTitleScreenVisible()) {
+      if (gp.connected && gp.confirmPressed) {
+        osd.dismissTitleScreen(false);
+      } else {
+        const angle = elapsed * 0.14;
+        const radius = activeMapId === 'city' ? 14 : 6;
+        const centerX = level.spawnPosition.x;
+        const centerZ = level.spawnPosition.z - (activeMapId === 'city' ? 10 : 4);
+        camera.position.set(
+          centerX + Math.sin(angle) * radius,
+          level.spawnPosition.y + (activeMapId === 'city' ? 4.2 : 2.1) + Math.sin(elapsed * 0.35) * 0.25,
+          centerZ + Math.cos(angle) * radius
+        );
+        _titleLookTarget.set(
+          centerX + Math.sin(angle * 0.5) * 3,
+          level.spawnPosition.y + 1.6,
+          centerZ - 4
+        );
+        camera.lookAt(_titleLookTarget);
+        level.update(dt, elapsed);
+
+        const titleAds = weaponRig.getAdsRenderState();
+        postProcess.render(
+          scene,
+          camera,
+          dt,
+          elapsed,
+          settings,
+          0.12,
+          0,
+          titleAds,
+          traumaState
+        );
+        osd.update(
+          elapsed,
+          postProcess.getCurrentExposure(),
+          weaponRig.getState(),
+          {
+            isMoving: false,
+            isSprinting: false,
+            isCrouching: false,
+            leanAmount: 0,
+            speed: 0,
+            stridePhase: 0,
+            footstepTriggered: false,
+            footstepSide: 'left',
+            turnVelocityX: 0.12,
+            turnVelocityY: 0,
+            breathPhase: elapsed,
+            freeAimX: 0,
+            freeAimY: 0,
+          },
+          0.08,
+          level.targetsHitCount,
+          level.totalTargets,
+          titleAds
+        );
+        return;
+      }
+    }
 
     if (touch.menuPressed && !playerCombat.dead) {
       if (osd.isDrawerOpen()) {
@@ -1155,7 +1377,9 @@ function bootstrap(): void {
 
     // Synchronized heel-strike footsteps, indoor/outdoor acoustics & fatigue breathing
     const isOutdoor =
-      activeMapId === 'forest' || (activeMapId === 'hotel' && camera.position.z > 3.2);
+      activeMapId === 'forest' ||
+      activeMapId === 'city' ||
+      (activeMapId === 'hotel' && camera.position.z > 3.2);
     audio.setIndoorAcoustic(!isOutdoor);
     const step = controller.consumeFootstep();
     if (!playerCombat.dead && step.stepped) {
@@ -1422,6 +1646,30 @@ function bootstrap(): void {
     audio.update(dt, movement, settings);
 
     const adsRenderState = weaponRig.getAdsRenderState();
+
+    // 8b. Update PS5 DualSense WebHID Adaptive Triggers & dynamic lightbar RGB
+    let lightbarRgb: [number, number, number] = [32, 135, 255];
+    if (rpHud?.alarmActive || (rpHud?.wantedLevel ?? 0) > 0) {
+      lightbarRgb = Math.floor(elapsed * 6) % 2 === 0 ? [255, 22, 22] : [22, 95, 255];
+    } else if (rpHud?.inPrison) {
+      lightbarRgb = Math.floor(elapsed * 3) % 2 === 0 ? [255, 138, 16] : [180, 56, 12];
+    } else if (playerCombat.dead || playerCombat.health < 35) {
+      lightbarRgb = [235, 18, 24];
+    } else if (activeRpMode === 'zombie_horde') {
+      lightbarRgb = [255, 96, 20];
+    } else if (activeRpFaction === 'red') {
+      lightbarRgb = [210, 40, 50];
+    }
+    gamepad.updateHardwareTriggers({
+      weapon: weaponResult.state.weaponType,
+      firing:
+        !playerCombat.dead &&
+        (weaponResult.shots.length > 0 ||
+          (isFiringIntent && weaponResult.state.ammo > 0 && !weaponResult.state.isReloading)),
+      emptyOrReloading: weaponResult.state.isReloading || weaponResult.state.ammo <= 0,
+      focusAds: preAdsState.focusAdsActive || adsRenderState.adsBlend > 0.55,
+      lightbarRgb,
+    });
 
     // 9. Render HDR scene through Bodycam Optics Post-Processing pipeline
     postProcess.render(
