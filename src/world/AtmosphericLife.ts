@@ -2189,10 +2189,26 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
   }
 
   // ==========================================================================
-  // Per-frame Update (strictly zero allocations)
+  // Per-frame Update (strictly zero allocations + clean micro-update throttling)
   // ==========================================================================
+  const MICRO_INTERVAL = 1 / 30;
+  let debrisDtAccum = 0;
+  let microDtAccum = 0;
+  let frameParity = 0;
+
   function update(dt: number, elapsed: number): void {
+    if (dt <= 1e-5) return;
     const safeDt = Math.min(dt, 0.05);
+    frameParity ^= 1;
+    debrisDtAccum += safeDt;
+    microDtAccum += safeDt;
+    const runMicro = microDtAccum >= MICRO_INTERVAL;
+    if (runMicro) {
+      microDtAccum = microDtAccum % MICRO_INTERVAL;
+    }
+
+    const elapsed135 = elapsed * 1.35;
+    const elapsed048 = elapsed * 0.48;
 
     // 1. Dust motes swirling in gentle 3D air currents
     if (dustPositions && dustPosAttr && dustPhase && dustSpeed) {
@@ -2227,7 +2243,7 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         const dr = pollenDrift[i];
         const px = pollenPositions[i3];
         const pz = pollenPositions[i3 + 2];
-        const gustWave = Math.sin(elapsed * 1.35 + px * 0.14 + pz * 0.11);
+        const gustWave = Math.sin(elapsed135 + px * 0.14 + pz * 0.11);
 
         let x = px + ((0.28 * dr + gustWave * 0.12) * windScale + Math.sin(elapsed * 0.6 + p) * 0.14) * safeDt;
         let y = pollenPositions[i3 + 1] + (Math.sin(elapsed * 0.85 + p * 1.7) * 0.09 + gustWave * 0.035) * safeDt;
@@ -2247,8 +2263,9 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       pollenPosAttr.needsUpdate = true;
     }
 
-    // 2b. Slow-tumbling airborne forest debris / fallen pine needles (zero allocations)
+    // 2b. Slow-tumbling airborne forest debris / fallen pine needles (30Hz throttled, zero allocs)
     if (
+      debrisDtAccum >= MICRO_INTERVAL &&
       debrisTotal > 0 &&
       debrisX &&
       debrisY &&
@@ -2264,6 +2281,8 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       debrisPhase &&
       debrisScale
     ) {
+      const stepDt = Math.min(debrisDtAccum, 0.1);
+      debrisDtAccum = 0;
       const minY = bounds.minY + 0.18;
       const topY = bounds.maxY - 0.35;
       for (let i = 0; i < debrisTotal; i++) {
@@ -2273,12 +2292,12 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         let y = debrisY[i];
         let z = debrisZ[i];
 
-        const localGust = Math.sin(elapsed * 1.35 + x * 0.14 + z * 0.11);
+        const localGust = Math.sin(elapsed135 + x * 0.14 + z * 0.11);
         const swirl = Math.sin(elapsed * 0.72 + p);
 
-        x += ((0.32 * dr + localGust * 0.22) * windScale + swirl * 0.18) * safeDt;
-        y += (-debrisFall[i] + Math.cos(elapsed * 1.05 + p * 1.4) * 0.09 + Math.max(0, localGust) * 0.08 * windScale) * safeDt;
-        z += ((0.18 * dr + localGust * 0.14) * windScale + Math.cos(elapsed * 0.66 + p * 0.9) * 0.16) * safeDt;
+        x += ((0.32 * dr + localGust * 0.22) * windScale + swirl * 0.18) * stepDt;
+        y += (-debrisFall[i] + Math.cos(elapsed * 1.05 + p * 1.4) * 0.09 + Math.max(0, localGust) * 0.08 * windScale) * stepDt;
+        z += ((0.18 * dr + localGust * 0.14) * windScale + Math.cos(elapsed * 0.66 + p * 0.9) * 0.16) * stepDt;
 
         if (x > bounds.maxX) x -= spanX;
         else if (x < bounds.minX) x += spanX;
@@ -2292,9 +2311,9 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         debrisZ[i] = z;
 
         const spinBoost = 1.0 + Math.abs(localGust) * 0.45 * windScale;
-        const rx = debrisRotX[i] + debrisSpinX[i] * spinBoost * safeDt;
-        const ry = debrisRotY[i] + debrisSpinY[i] * spinBoost * safeDt;
-        const rz = debrisRotZ[i] + debrisSpinZ[i] * spinBoost * safeDt;
+        const rx = debrisRotX[i] + debrisSpinX[i] * spinBoost * stepDt;
+        const ry = debrisRotY[i] + debrisSpinY[i] * spinBoost * stepDt;
+        const rz = debrisRotZ[i] + debrisSpinZ[i] * spinBoost * stepDt;
         debrisRotX[i] = rx;
         debrisRotY[i] = ry;
         debrisRotZ[i] = rz;
@@ -2315,10 +2334,14 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
     }
 
     // 3. Low-lying mist wisps with subtle wind-aligned drift & organic breathing
-    for (let i = 0; i < mistEntries.length; i++) {
+    const mistLen = mistEntries.length;
+    const mistStep = mistLen > 24 ? 2 : 1;
+    const mistStart = mistLen > 24 ? frameParity : 0;
+    const mistWindFactor = 0.75 + 0.25 * windScale;
+    for (let i = mistStart; i < mistLen; i += mistStep) {
       const m = mistEntries[i];
-      const ang = m.phase + elapsed * m.speed * (0.75 + 0.25 * windScale);
-      const mistGust = Math.sin(elapsed * 0.48 + m.cx * 0.08 + m.cz * 0.07) * 0.35;
+      const ang = m.phase + elapsed * m.speed * mistWindFactor;
+      const mistGust = Math.sin(elapsed048 + m.cx * 0.08 + m.cz * 0.07) * 0.35;
       m.sprite.position.set(
         m.cx + Math.cos(ang) * m.orbitR + mistGust,
         m.cy + m.heightOffset + Math.sin(elapsed * 0.35 + m.phase) * 0.14,
@@ -2329,9 +2352,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       m.sprite.scale.set(m.baseScale * 1.48 * breatheX, m.baseScale * 0.72 * breatheY, 1);
     }
 
-    // 4. Moths orbiting lamp anchors with wing-beat oscillation
+    // 4. Moths orbiting lamp anchors with throttled wing-beat micro-updates on high counts
     const mTime = elapsed * mothSpeedScale;
-    for (let i = 0; i < mothEntries.length; i++) {
+    const mothLen = mothEntries.length;
+    const staggerMothWings = mothLen > 16;
+    for (let i = 0; i < mothLen; i++) {
       const m = mothEntries[i];
       const a1 = mTime * m.freqA + m.phase;
       const a2 = mTime * m.freqB + m.phase * 1.7;
@@ -2349,9 +2374,11 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       m.prevX = nx;
       m.prevZ = nz;
 
-      const flap = Math.sin(elapsed * m.wingFreq + m.phase) * 0.92;
-      m.leftWing.rotation.z = -flap;
-      m.rightWing.rotation.z = flap;
+      if (!staggerMothWings || (i & 1) === frameParity) {
+        const flap = Math.sin(elapsed * m.wingFreq + m.phase) * 0.92;
+        m.leftWing.rotation.z = -flap;
+        m.rightWing.rotation.z = flap;
+      }
     }
 
     // 5. Urban birds (perched pecking, takeoff, circling overhead, landing)
@@ -2360,16 +2387,14 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
       b.stateTimer += safeDt;
 
       if (b.state === 'perched') {
-        const peckWave = Math.sin(elapsed * 2.6 + b.peckPhase);
-        const peckDip = peckWave > 0.72 ? (peckWave - 0.72) * 2.6 : 0;
-        b.headGroup.rotation.x = peckDip;
-        b.bodyGroup.rotation.x = peckDip * 0.25;
-        b.bodyGroup.rotation.z = 0;
-        b.root.rotation.y = b.yaw + Math.sin(elapsed * 0.45 + b.peckPhase) * 0.35;
-
-        // Folded wing pose
-        b.leftWingPivot.rotation.set(0.15, 0.35, -1.15);
-        b.rightWingPivot.rotation.set(0.15, -0.35, 1.15);
+        if (runMicro) {
+          const peckWave = Math.sin(elapsed * 2.6 + b.peckPhase);
+          const peckDip = peckWave > 0.72 ? (peckWave - 0.72) * 2.6 : 0;
+          b.headGroup.rotation.x = peckDip;
+          b.bodyGroup.rotation.x = peckDip * 0.25;
+          b.bodyGroup.rotation.z = 0;
+          b.root.rotation.y = b.yaw + Math.sin(elapsed * 0.45 + b.peckPhase) * 0.35;
+        }
 
         if (b.stateTimer >= b.stateDuration) {
           b.state = 'takeoff';
@@ -2495,11 +2520,14 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
           b.curZ = b.perchZ;
           b.root.position.set(b.perchX, b.perchY, b.perchZ);
           b.legsGroup.visible = true;
+          // Folded wing pose set once on perch transition
+          b.leftWingPivot.rotation.set(0.15, 0.35, -1.15);
+          b.rightWingPivot.rotation.set(0.15, -0.35, 1.15);
         }
       }
     }
 
-    // 6. Scurrying ground rats
+    // 6. Scurrying ground rats (throttled idle tail twitch micro-updates)
     for (let i = 0; i < ratEntries.length; i++) {
       const r = ratEntries[i];
       if (r.boostTimer > 0) {
@@ -2508,10 +2536,12 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
 
       if (r.state === 'pausing') {
         r.pauseTimer -= safeDt;
-        // Subtle idle nose/tail twitch
-        r.tailBase.rotation.y = Math.sin(elapsed * 4.2 + r.phase) * 0.14;
-        r.tailTip.rotation.y = Math.sin(elapsed * 5.8 + r.phase) * 0.2;
-        r.bodyGroup.position.y = 0.045;
+        if (runMicro) {
+          // Subtle idle nose/tail twitch at 30Hz
+          r.tailBase.rotation.y = Math.sin(elapsed * 4.2 + r.phase) * 0.14;
+          r.tailTip.rotation.y = Math.sin(elapsed * 5.8 + r.phase) * 0.2;
+          r.bodyGroup.position.y = 0.045;
+        }
 
         if (r.pauseTimer <= 0) {
           r.state = 'scurrying';
@@ -2551,26 +2581,32 @@ export function createAtmosphericLife(config: AtmosphericLifeConfig): Atmospheri
         // Rapid scurrying hop & whipping tail
         const scurry = elapsed * 24 * speedMult + r.phase;
         r.bodyGroup.position.y = 0.045 + Math.abs(Math.sin(scurry)) * 0.018;
-        r.tailBase.rotation.y = Math.sin(scurry * 0.7) * 0.38;
-        r.tailTip.rotation.y = Math.sin(scurry * 0.7 - 0.8) * 0.52;
+        if (runMicro) {
+          r.tailBase.rotation.y = Math.sin(scurry * 0.7) * 0.38;
+          r.tailTip.rotation.y = Math.sin(scurry * 0.7 - 0.8) * 0.52;
+        }
       }
     }
 
-    // 7. Continuous organic wind sway on foliage (traveling spatial gust wave + local flutter)
-    for (let i = 0; i < swayEntries.length; i++) {
+    // 7. Continuous organic wind sway on foliage (staggered on high-count scenes)
+    const swayLen = swayEntries.length;
+    const swayStep = swayLen > 48 ? 2 : 1;
+    const swayStart = swayLen > 48 ? frameParity : 0;
+    const elapsed108 = elapsed * 1.08;
+    for (let i = swayStart; i < swayLen; i += swayStep) {
       const s = swayEntries[i];
       const spatial = s.worldX * 0.14 + s.worldZ * 0.11;
       const gw = (s.gustWeight ?? 1.0) * windScale;
 
       // Macro traveling gust front rolling across the forest floor in sync with trees
-      const gustFront = Math.sin(elapsed * 1.35 + spatial);
-      const gustEnvelope = 0.68 + 0.42 * Math.sin(elapsed * 0.48 + s.worldX * 0.055 + s.worldZ * 0.045);
+      const gustFront = Math.sin(elapsed135 + spatial);
+      const gustEnvelope = 0.68 + 0.42 * Math.sin(elapsed048 + s.worldX * 0.055 + s.worldZ * 0.045);
       const localFlutter = Math.sin(elapsed * (s.freq * 1.65) + s.phase) * 0.28;
       const microRipple = Math.sin(elapsed * (s.freq * 2.4) + spatial * 0.6 + s.phase * 1.5) * 0.14;
 
       const gust = (gustFront * gustEnvelope * 0.82 + localFlutter + microRipple) * gw;
       const cross =
-        (Math.cos(elapsed * 1.08 + spatial * 0.92) * gustEnvelope * 0.68 +
+        (Math.cos(elapsed108 + spatial * 0.92) * gustEnvelope * 0.68 +
           Math.cos(elapsed * (s.freq * 1.2) + s.phase) * 0.3) *
         gw;
 

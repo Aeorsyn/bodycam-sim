@@ -349,7 +349,7 @@ interface PuddleRipple {
 
 interface ForestLightFixture {
   light: THREE.PointLight;
-  bulbMat: THREE.MeshStandardMaterial;
+  bulbMat?: THREE.MeshStandardMaterial;
   kind: 'lantern' | 'beacon' | 'flare' | 'worklight' | 'fire';
   baseIntensity: number;
   phase: number;
@@ -2833,22 +2833,26 @@ export function buildForestLevel(
     kind: ForestLightFixture['kind'],
     colorHex: number,
     intensity: number,
-    distance: number
+    distance: number,
+    withBulb = true
   ): void => {
-    const bulbMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: colorHex,
-        emissive: colorHex,
-        emissiveIntensity: 2.6,
-        roughness: 0.22,
-      })
-    );
-    const bulb = new THREE.Mesh(
-      kind === 'beacon' || kind === 'flare' ? beaconGeo : lanternGeo,
-      bulbMat
-    );
-    bulb.position.set(x, y, z);
-    group.add(bulb);
+    let bulbMat: THREE.MeshStandardMaterial | undefined;
+    if (withBulb) {
+      bulbMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: colorHex,
+          emissive: colorHex,
+          emissiveIntensity: 2.6,
+          roughness: 0.22,
+        })
+      );
+      const bulb = new THREE.Mesh(
+        kind === 'beacon' || kind === 'flare' ? beaconGeo : lanternGeo,
+        bulbMat
+      );
+      bulb.position.set(x, y, z);
+      group.add(bulb);
+    }
 
     const light = new THREE.PointLight(colorHex, intensity, distance, 2.0);
     light.position.set(x, y - 0.08, z);
@@ -2877,6 +2881,13 @@ export function buildForestLevel(
   addForestLight(16.2, 2.38, 18.8, 'worklight', 0xd8ecff, 12.0, 24.0);
   // 7. Footbridge south-west trail marker lantern
   addForestLight(-3.72, 1.32, 1.2, 'lantern', 0xffbe68, 5.5, 14.0);
+  // 8-9. Subtle flickering red trench chemical-flare lights (Central-South & NW trenches)
+  addForestLight(6.8, 0.28, 7.8, 'flare', 0xff2c1a, 6.0, 12.5, false);
+  addForestLight(-8.6, 0.28, -8.8, 'flare', 0xff2c1a, 6.0, 12.5, false);
+  // 10-12. Warm crackling burning-brazier firelights (Trench junction, NW zigzag, Creek East)
+  addForestLight(3.2, 1.38, 11.2, 'fire', 0xff7426, 9.0, 15.5, false);
+  addForestLight(-13.8, 1.38, -9.2, 'fire', 0xff7426, 9.0, 15.5, false);
+  addForestLight(2.8, 1.38, 1.6, 'fire', 0xff7426, 8.5, 15.0, false);
 
   // Volumetric Golden Sunbeam Shafts (visible in harsh_sun preset)
   const sunbeamTex = trackTex(createSunbeamTexture());
@@ -3504,9 +3515,16 @@ export function buildForestLevel(
       puddleMat.opacity = 0.68;
 
       for (const f of fixtures) {
-        const boost = f.kind === 'beacon' ? 1.35 : f.kind === 'flare' ? 1.25 : 1.15;
+        const boost =
+          f.kind === 'beacon'
+            ? 1.35
+            : f.kind === 'fire'
+              ? 1.3
+              : f.kind === 'flare'
+                ? 1.25
+                : 1.15;
         f.light.intensity = f.baseIntensity * boost;
-        f.bulbMat.emissiveIntensity = 3.2;
+        if (f.bulbMat) f.bulbMat.emissiveIntensity = 3.2;
       }
     } else if (preset === 'overcast_cqb') {
       // Gloomy, misty Pacific Northwest wet overcast day
@@ -3534,9 +3552,16 @@ export function buildForestLevel(
       puddleMat.opacity = 0.62;
 
       for (const f of fixtures) {
-        const scale = f.kind === 'beacon' ? 0.95 : f.kind === 'worklight' ? 0.72 : 0.82;
+        const scale =
+          f.kind === 'beacon'
+            ? 0.95
+            : f.kind === 'fire'
+              ? 0.9
+              : f.kind === 'worklight'
+                ? 0.72
+                : 0.82;
         f.light.intensity = f.baseIntensity * scale;
-        f.bulbMat.emissiveIntensity = 2.1;
+        if (f.bulbMat) f.bulbMat.emissiveIntensity = 2.1;
       }
     } else {
       // harsh_sun — Piercing sunlit morning forest with volumetric golden god-rays!
@@ -3565,9 +3590,9 @@ export function buildForestLevel(
       puddleMat.opacity = 0.48;
 
       for (const f of fixtures) {
-        const scale = f.kind === 'beacon' ? 0.7 : 0.35;
+        const scale = f.kind === 'beacon' ? 0.7 : f.kind === 'fire' ? 0.45 : 0.35;
         f.light.intensity = f.baseIntensity * scale;
-        f.bulbMat.emissiveIntensity = f.kind === 'beacon' ? 1.8 : 0.85;
+        if (f.bulbMat) f.bulbMat.emissiveIntensity = f.kind === 'beacon' ? 1.8 : 0.85;
       }
     }
 
@@ -3645,23 +3670,57 @@ export function buildForestLevel(
         t.canopy.rotation.x = Math.cos(elapsed * t.speed * 0.8 + t.phase) * t.amp * 0.6 * windBoost;
       }
 
-      // 4. Flickering cabin lanterns, pulsing bunker red beacons & camp road-flare
+      // 4. Flickering cabin lanterns, pulsing bunker beacons, trench flares & crackling brazier fires
       const presetScale =
         currentPreset === 'night_raid' ? 1.2 : currentPreset === 'overcast_cqb' ? 0.85 : 0.4;
       for (const f of fixtures) {
         if (f.kind === 'lantern') {
           const fl = 0.88 + Math.sin(elapsed * 7.3 + f.phase) * 0.07 + Math.sin(elapsed * 19.1 + f.phase) * 0.05;
           f.light.intensity = f.baseIntensity * presetScale * fl;
-          f.bulbMat.emissiveIntensity = (currentPreset === 'night_raid' ? 3.1 : 1.9) * fl;
+          if (f.bulbMat) f.bulbMat.emissiveIntensity = (currentPreset === 'night_raid' ? 3.1 : 1.9) * fl;
         } else if (f.kind === 'beacon') {
           const pulse = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * 3.8 + f.phase), 2.0);
           f.light.intensity = f.baseIntensity * (currentPreset === 'night_raid' ? 1.45 : 0.9) * pulse;
-          f.bulbMat.emissiveIntensity = 0.8 + 3.4 * pulse;
+          if (f.bulbMat) f.bulbMat.emissiveIntensity = 0.8 + 3.4 * pulse;
         } else if (f.kind === 'flare') {
-          const sputter = 0.78 + Math.sin(elapsed * 17.5) * 0.12 + Math.sin(elapsed * 31.3) * 0.1;
+          const sputter =
+            0.74 +
+            Math.sin(elapsed * 15.8 + f.phase) * 0.13 +
+            Math.sin(elapsed * 31.3 + f.phase * 1.4) * 0.11 +
+            (Math.sin(elapsed * 47.0 + f.phase * 2.1) > 0.82 ? 0.16 : 0);
           f.light.intensity = f.baseIntensity * presetScale * 1.15 * sputter;
-          f.bulbMat.emissiveIntensity = 3.6 * sputter;
+          if (f.bulbMat) f.bulbMat.emissiveIntensity = 3.6 * sputter;
+        } else if (f.kind === 'fire') {
+          const breathe = 0.86 + Math.sin(elapsed * 5.4 + f.phase) * 0.1 + Math.sin(elapsed * 11.7 + f.phase * 1.3) * 0.07;
+          const crackleWave = Math.sin(elapsed * 23.7 + f.phase) * Math.sin(elapsed * 37.3 + f.phase * 1.7);
+          const cracklePop = crackleWave > 0.58 ? (crackleWave - 0.58) * 0.95 : 0;
+          f.light.intensity = f.baseIntensity * presetScale * 1.12 * (breathe + cracklePop);
         }
+      }
+
+      // Subtle flickering red chemical trench-flare tip glow & warm brazier ember breathe
+      const trenchFlarePulse =
+        0.78 +
+        Math.sin(elapsed * 14.2) * 0.14 +
+        Math.sin(elapsed * 29.7 + 0.8) * 0.1 +
+        (Math.sin(elapsed * 43.1) > 0.85 ? 0.18 : 0);
+      flareTipMat.emissiveIntensity = (currentPreset === 'night_raid' ? 3.8 : 2.6) * trenchFlarePulse;
+
+      const coalBreathe = 0.88 + Math.sin(elapsed * 6.2) * 0.1 + Math.sin(elapsed * 17.3) * 0.06;
+      coalEmberMat.emissiveIntensity = (currentPreset === 'night_raid' ? 2.6 : 1.9) * coalBreathe;
+
+      // Animated brazier & wrecked-jeep flame tongues
+      for (let i = 0; i < fireFlames.length; i++) {
+        const fl = fireFlames[i];
+        const t = elapsed * fl.speed + fl.phase;
+        const stretchY = 0.82 + Math.sin(t) * 0.16 + Math.sin(t * 2.3 + 0.7) * 0.09;
+        const squashXZ = 0.9 + Math.cos(t * 1.4) * 0.12;
+        fl.mesh.scale.set(
+          fl.baseScaleXZ * squashXZ,
+          fl.baseScaleY * stretchY,
+          fl.baseScaleXZ * squashXZ
+        );
+        fl.mesh.rotation.y = fl.phase + elapsed * 1.6;
       }
 
       // 5. Atmospheric particles, mist, lamp moths, forest crows, critters & foliage
@@ -3790,6 +3849,34 @@ export function buildForestLevel(
       shootableMeshes.length = 0;
     },
   };
+
+  // Freeze static world matrices (~3,900+ static meshes) while keeping animated subtrees dynamic
+  const dynamicObjects = new Set<THREE.Object3D>([
+    sunLight,
+    sunLight.target,
+    rainPoints,
+    life.group,
+  ]);
+  for (const cw of creekWaterMeshes) dynamicObjects.add(cw);
+  for (const rip of puddleRipples) dynamicObjects.add(rip.mesh);
+  for (const rib of fogRibbons) dynamicObjects.add(rib.mesh);
+  for (const t of swayingTrees) dynamicObjects.add(t.canopy);
+  for (const fl of fireFlames) dynamicObjects.add(fl.mesh);
+  for (const target of targetList) dynamicObjects.add(target.pivot);
+  for (const decal of decalPool) dynamicObjects.add(decal);
+  for (const p of impactParticles) dynamicObjects.add(p.mesh);
+
+  group.updateMatrixWorld(true);
+  const freezeStatic = (obj: THREE.Object3D): void => {
+    if (dynamicObjects.has(obj)) return;
+    obj.matrixAutoUpdate = false;
+    obj.updateMatrix();
+    obj.matrixWorldAutoUpdate = false;
+    for (let i = 0; i < obj.children.length; i++) {
+      freezeStatic(obj.children[i]);
+    }
+  };
+  freezeStatic(group);
 
   setLightingPreset(initialPreset);
   return levelContext;

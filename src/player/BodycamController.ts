@@ -39,6 +39,17 @@ const LEAN_MAX_ROLL = THREE.MathUtils.degToRad(11);
 
 const MOUSE_RAD_PER_PX = 0.0021;
 
+interface Spring1D {
+  value: number;
+  velocity: number;
+}
+
+/** Zero-allocation in-place 1D spring-damper integrator. */
+function stepSpring(s: Spring1D, target: number, stiffness: number, damping: number, dt: number): void {
+  s.velocity += (stiffness * (target - s.value) - damping * s.velocity) * dt;
+  s.value += s.velocity * dt;
+}
+
 export class BodycamController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly domElement: HTMLElement;
@@ -88,17 +99,16 @@ export class BodycamController {
   private smoothTurnVelX = 0;
   private smoothTurnVelY = 0;
 
-  // Extra organic motion springs (footstep impact, accel lean, head lag, settle, tremor)
-  private stepDip = 0;
-  private stepDipVel = 0;
-  private accelPitch = 0;
-  private accelPitchVel = 0;
-  private accelRoll = 0;
-  private accelRollVel = 0;
-  private headLagYaw = 0;
-  private headLagYawVel = 0;
-  private settleY = 0;
-  private settleYVel = 0;
+  // Extra organic motion springs (footstep impact, accel lean, head lag, settle, chest-rig micro-oscillation, tremor)
+  private readonly stepDip: Spring1D = { value: 0, velocity: 0 };
+  private readonly accelPitch: Spring1D = { value: 0, velocity: 0 };
+  private readonly accelRoll: Spring1D = { value: 0, velocity: 0 };
+  private readonly headLagYaw: Spring1D = { value: 0, velocity: 0 };
+  private readonly settleY: Spring1D = { value: 0, velocity: 0 };
+  private readonly rigSettleY: Spring1D = { value: 0, velocity: 0 };
+  private readonly rigSettlePitch: Spring1D = { value: 0, velocity: 0 };
+  private readonly rigSettleRoll: Spring1D = { value: 0, velocity: 0 };
+  private recentSprintMomentum = 0;
   private prevSpeedVec = new THREE.Vector2();
   private prevMoving = false;
   private tremorT = 0;
@@ -110,12 +120,9 @@ export class BodycamController {
   private extraRoll = 0;
 
   // Concussive trauma shockwave spring + decaying tremor rattle
-  private traumaPitch = 0;
-  private traumaPitchVel = 0;
-  private traumaRoll = 0;
-  private traumaRollVel = 0;
-  private traumaYaw = 0;
-  private traumaYawVel = 0;
+  private readonly traumaPitch: Spring1D = { value: 0, velocity: 0 };
+  private readonly traumaRoll: Spring1D = { value: 0, velocity: 0 };
+  private readonly traumaYaw: Spring1D = { value: 0, velocity: 0 };
   private traumaRattle = 0;
 
   // Synchronized footstep latch (consumed by audio foley)
@@ -261,16 +268,22 @@ export class BodycamController {
     this.exertion = 0;
     this.smoothTurnVelX = 0;
     this.smoothTurnVelY = 0;
-    this.stepDip = this.stepDipVel = 0;
-    this.accelPitch = this.accelPitchVel = this.accelRoll = this.accelRollVel = 0;
-    this.headLagYaw = this.headLagYawVel = this.settleY = this.settleYVel = 0;
+    this.stepDip.value = this.stepDip.velocity = 0;
+    this.accelPitch.value = this.accelPitch.velocity = 0;
+    this.accelRoll.value = this.accelRoll.velocity = 0;
+    this.headLagYaw.value = this.headLagYaw.velocity = 0;
+    this.settleY.value = this.settleY.velocity = 0;
+    this.rigSettleY.value = this.rigSettleY.velocity = 0;
+    this.rigSettlePitch.value = this.rigSettlePitch.velocity = 0;
+    this.rigSettleRoll.value = this.rigSettleRoll.velocity = 0;
+    this.recentSprintMomentum = 0;
     this.prevSpeedVec.set(0, 0);
     this.prevMoving = false;
     this.breathHold = 0;
     this.extraX = this.extraY = this.extraPitch = this.extraYaw = this.extraRoll = 0;
-    this.traumaPitch = this.traumaPitchVel = 0;
-    this.traumaRoll = this.traumaRollVel = 0;
-    this.traumaYaw = this.traumaYawVel = 0;
+    this.traumaPitch.value = this.traumaPitch.velocity = 0;
+    this.traumaRoll.value = this.traumaRoll.velocity = 0;
+    this.traumaYaw.value = this.traumaYaw.velocity = 0;
     this.traumaRattle = 0;
     this.pendingFootstep = false;
     this.pendingFootstepSprint = false;
@@ -317,11 +330,11 @@ export class BodycamController {
       }
     }
 
-    this.traumaPitchVel += pitchDir * mag * 1.65;
-    this.traumaPitch += pitchDir * mag * 0.042;
-    this.traumaRollVel += rollDir * mag * 2.15;
-    this.traumaRoll += rollDir * mag * 0.055;
-    this.traumaYawVel += yawDir * mag * 1.1;
+    this.traumaPitch.velocity += pitchDir * mag * 1.65;
+    this.traumaPitch.value += pitchDir * mag * 0.042;
+    this.traumaRoll.velocity += rollDir * mag * 2.15;
+    this.traumaRoll.value += rollDir * mag * 0.055;
+    this.traumaYaw.velocity += yawDir * mag * 1.1;
     this.traumaRattle = Math.min(1.5, this.traumaRattle + mag * 0.95);
   }
 
@@ -737,11 +750,15 @@ export class BodycamController {
     const bobPitch = (stepPitch + breathPitch) * adsBobDamp;
     const bobRoll = (stepRoll + breathRoll) * adsBobDamp;
 
-    // Extra organic motion layers
-    const spr = (x: number, v: number, target: number, k: number, c: number): [number, number] => {
-      const nv = v + (k * (target - x) - c * v) * dt;
-      return [x + nv * dt, nv];
-    };
+    // Track recent sprint momentum so braking from a sprint triggers a grounded chest-rig settle
+    if (isSprinting) {
+      this.recentSprintMomentum = Math.max(this.recentSprintMomentum, this.sprintIntensity);
+    } else if (this.recentSprintMomentum > 0) {
+      this.recentSprintMomentum *= Math.exp(-2.2 * dt);
+      if (this.recentSprintMomentum < 0.005) this.recentSprintMomentum = 0;
+    }
+
+    // Extra organic motion layers (zero-allocation in-place spring-dampers)
     const fwdSpeed = this.velocity.x * this.tempForward.x + this.velocity.z * this.tempForward.z;
     const sideSpeed = this.velocity.x * this.tempRight.x + this.velocity.z * this.tempRight.z;
     const accX = (this.velocity.x - this.prevSpeedVec.x) / dt;
@@ -752,27 +769,55 @@ export class BodycamController {
 
     // Footstep impact impulse (small camera dip on heel strike)
     if (footstepTriggered) {
-      this.stepDipVel -= (0.22 + this.sprintIntensity * 0.35) * Math.min(1.4, this.moveIntensity) * (isCrouching ? 0.6 : 1);
+      this.stepDip.velocity -= (0.22 + this.sprintIntensity * 0.35) * Math.min(1.4, this.moveIntensity) * (isCrouching ? 0.6 : 1);
     }
-    [this.stepDip, this.stepDipVel] = spr(this.stepDip, this.stepDipVel, 0, 420, 26);
+    stepSpring(this.stepDip, 0, 420, 26, dt);
 
-    // Stop settle: small downward bump when movement ceases
+    // Stop settle: small downward bump + subtle gear/chest-rig micro-oscillation when halting from a sprint
     if (this.prevMoving && !isMoving) {
-      this.settleYVel -= 0.18 + this.sprintIntensity * 0.25;
-      this.accelPitchVel += 0.25 + this.sprintIntensity * 0.3;
+      this.settleY.velocity -= 0.18 + this.sprintIntensity * 0.25;
+      this.accelPitch.velocity += 0.25 + this.sprintIntensity * 0.3;
+
+      const sprintStop = Math.max(this.sprintIntensity, this.recentSprintMomentum);
+      if (sprintStop > 0.2) {
+        const stopMag = THREE.MathUtils.clamp((sprintStop - 0.15) / 0.85, 0, 1);
+        const stopSide = this.lastStepIndex % 2 === 0 ? 1 : -1;
+        this.rigSettleY.velocity -= 0.16 * stopMag;
+        this.rigSettlePitch.velocity += 0.15 * stopMag;
+        this.rigSettleRoll.velocity += stopSide * 0.12 * stopMag;
+        this.recentSprintMomentum = 0;
+      }
     }
     this.prevMoving = isMoving;
-    [this.settleY, this.settleYVel] = spr(this.settleY, this.settleYVel, 0, 180, 11);
+    stepSpring(this.settleY, 0, 180, 11, dt);
+    stepSpring(this.rigSettleY, 0, 135, 7.8, dt);
+    stepSpring(this.rigSettlePitch, 0, 115, 7.2, dt);
+    stepSpring(this.rigSettleRoll, 0, 96, 6.8, dt);
 
     // Acceleration/decel body lean (pitch forward on accel, roll on strafe accel), underdamped
-    [this.accelPitch, this.accelPitchVel] = spr(
-      this.accelPitch, this.accelPitchVel, -accFwd * 0.0016 + fwdSpeed * 0.0025 * (isSprinting ? 1.6 : 0.6), 60, 7.5);
-    [this.accelRoll, this.accelRollVel] = spr(
-      this.accelRoll, this.accelRollVel, -accSide * 0.0012 - sideSpeed * 0.004, 60, 8);
+    stepSpring(
+      this.accelPitch,
+      -accFwd * 0.0016 + fwdSpeed * 0.0025 * (isSprinting ? 1.6 : 0.6),
+      60,
+      7.5,
+      dt
+    );
+    stepSpring(
+      this.accelRoll,
+      -accSide * 0.0012 - sideSpeed * 0.004,
+      60,
+      8,
+      dt
+    );
 
     // Head lag behind turning
-    [this.headLagYaw, this.headLagYawVel] = spr(
-      this.headLagYaw, this.headLagYawVel, THREE.MathUtils.clamp(this.smoothTurnVelX * 0.018, -0.07, 0.07), 90, 10);
+    stepSpring(
+      this.headLagYaw,
+      THREE.MathUtils.clamp(this.smoothTurnVelX * 0.018, -0.07, 0.07),
+      90,
+      10,
+      dt
+    );
     const turnRoll = THREE.MathUtils.clamp(-this.smoothTurnVelX * 0.012, -0.05, 0.05);
 
     // Held breath during ADS, deeper breathing afterwards
@@ -788,9 +833,9 @@ export class BodycamController {
     const trR = Math.sin(tt * 11.1 + 0.4) * tremAmp * 0.8;
 
     // Concussive shockwave spring-damper + decaying tremor rattle
-    [this.traumaPitch, this.traumaPitchVel] = spr(this.traumaPitch, this.traumaPitchVel, 0, 58, 8.6);
-    [this.traumaRoll, this.traumaRollVel] = spr(this.traumaRoll, this.traumaRollVel, 0, 52, 8.0);
-    [this.traumaYaw, this.traumaYawVel] = spr(this.traumaYaw, this.traumaYawVel, 0, 62, 9.2);
+    stepSpring(this.traumaPitch, 0, 58, 8.6, dt);
+    stepSpring(this.traumaRoll, 0, 52, 8.0, dt);
+    stepSpring(this.traumaYaw, 0, 62, 9.2, dt);
     this.traumaRattle *= Math.exp(-2.6 * dt);
     if (this.traumaRattle < 0.001) this.traumaRattle = 0;
 
@@ -804,11 +849,11 @@ export class BodycamController {
     // Figure-8 lateral sway with stride + sprint roll
     const fig8 = Math.sin(2 * p + 0.6) * 0.004 * this.moveIntensity * moveGate * (isCrouching ? 0.7 : 1);
 
-    this.extraY = (this.stepDip * 0.02 + this.settleY * 0.05) * moveGate;
+    this.extraY = (this.stepDip.value * 0.02 + this.settleY.value * 0.05 + this.rigSettleY.value * 0.045) * moveGate;
     this.extraX = fig8;
-    this.extraPitch = (this.accelPitch + this.stepDip * 0.18) * moveGate + trP + this.traumaPitch * traumaScale + rattleP;
-    this.extraYaw = this.headLagYaw * moveGate + trY + this.traumaYaw * traumaScale + rattleY;
-    this.extraRoll = (this.accelRoll + turnRoll * (1 - adsBlend * 0.7)) * moveGate + trR + this.traumaRoll * traumaScale + rattleR;
+    this.extraPitch = (this.accelPitch.value + this.stepDip.value * 0.18 + this.rigSettlePitch.value * 0.065) * moveGate + trP + this.traumaPitch.value * traumaScale + rattleP;
+    this.extraYaw = this.headLagYaw.value * moveGate + trY + this.traumaYaw.value * traumaScale + rattleY;
+    this.extraRoll = (this.accelRoll.value + this.rigSettleRoll.value * 0.055 + turnRoll * (1 - adsBlend * 0.7)) * moveGate + trR + this.traumaRoll.value * traumaScale + rattleR;
 
     // 9. Apply final transform to chest-mounted camera
     this.syncCameraTransform(
@@ -950,6 +995,26 @@ export class BodycamController {
     return this.collidesAt(x, resolved, height, colliders) ? oldZ : resolved;
   }
 
+  private leanProbeCollides(
+    offset: number,
+    rightX: number,
+    rightZ: number,
+    camY: number,
+    colliders: ColliderBox[]
+  ): boolean {
+    const probeR = 0.22;
+    const px = this.position.x + rightX * (CHEST_MOUNT_RIGHT_OFFSET + offset);
+    const pz = this.position.z + rightZ * (CHEST_MOUNT_RIGHT_OFFSET + offset);
+    this.tempBox.min.set(px - probeR, camY - 0.18, pz - probeR);
+    this.tempBox.max.set(px + probeR, camY + 0.18, pz + probeR);
+    for (let i = 0; i < colliders.length; i++) {
+      if (this.tempBox.intersectsBox(colliders[i].box)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private computeSafeLeanOffset(
     desiredOffset: number,
     camHeight: number,
@@ -961,24 +1026,10 @@ export class BodycamController {
 
     const rightX = Math.cos(this.bodyYaw);
     const rightZ = -Math.sin(this.bodyYaw);
-    const probeR = 0.22;
     const camY = this.position.y + camHeight;
 
     // Test full desired lean first (fast path)
-    const testOffset = (offset: number): boolean => {
-      const px = this.position.x + rightX * (CHEST_MOUNT_RIGHT_OFFSET + offset);
-      const pz = this.position.z + rightZ * (CHEST_MOUNT_RIGHT_OFFSET + offset);
-      this.tempBox.min.set(px - probeR, camY - 0.18, pz - probeR);
-      this.tempBox.max.set(px + probeR, camY + 0.18, pz + probeR);
-      for (let i = 0; i < colliders.length; i++) {
-        if (this.tempBox.intersectsBox(colliders[i].box)) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    if (!testOffset(desiredOffset)) {
+    if (!this.leanProbeCollides(desiredOffset, rightX, rightZ, camY, colliders)) {
       return desiredOffset;
     }
 
@@ -987,7 +1038,7 @@ export class BodycamController {
     let hi = 1;
     for (let iter = 0; iter < 5; iter++) {
       const mid = (lo + hi) * 0.5;
-      if (testOffset(desiredOffset * mid)) {
+      if (this.leanProbeCollides(desiredOffset * mid, rightX, rightZ, camY, colliders)) {
         hi = mid;
       } else {
         lo = mid;

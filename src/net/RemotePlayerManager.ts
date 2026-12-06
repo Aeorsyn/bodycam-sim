@@ -1812,7 +1812,7 @@ export class RemotePlayerManager {
     const fwdAmt = sat(-a.velZ / 4);
     const backAmt = sat(a.velZ / 3);
     const woundHunch = -wounded * 0.135; // -X pitches torso forward in remote operator frame
-    const aimRaiseBlend = aim;
+    const aimRaiseBlend = aim * aim * (3 - 2 * aim);
     const leanX =
       -(0.04 + 0.1 * run) * fwdAmt * w -
       crouch * 0.22 -

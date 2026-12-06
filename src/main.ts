@@ -68,10 +68,18 @@ function bootstrap(): void {
   const isMobileCoarse =
     (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
     /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+  const ADAPTIVE_DPR_MIN = 0.85;
+  const ADAPTIVE_DPR_STEP = 0.15;
+  const ADAPTIVE_WINDOW_SEC = 1.5;
+  const ADAPTIVE_HIGH_MS = 26;
+  const ADAPTIVE_LOW_MS = 15;
   const getTargetDpr = (): number =>
     isSoftwareGL ? 0.55 : Math.min(window.devicePixelRatio || 1, isMobileCoarse ? 1.5 : 2.0);
+  let currentDpr = getTargetDpr();
+  let frameTimeEmaMs = 16.67;
+  let adaptiveWindowTimer = 0;
 
-  renderer.setPixelRatio(getTargetDpr());
+  renderer.setPixelRatio(currentDpr);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = !isSoftwareGL;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -923,13 +931,29 @@ function bootstrap(): void {
     }
   });
 
-  // Resize handling
+  // Resize & Adaptive DPR handling (hardware/mobile WebGL only; disabled on software GL)
+  const applyAdaptiveDpr = (nextDpr: number): void => {
+    const maxDpr = getTargetDpr();
+    const minDpr = isSoftwareGL ? maxDpr : Math.min(ADAPTIVE_DPR_MIN, maxDpr);
+    const rounded = Math.round(THREE.MathUtils.clamp(nextDpr, minDpr, maxDpr) * 100) / 100;
+    if (Math.abs(rounded - currentDpr) < 0.01) return;
+    currentDpr = rounded;
+    const width = window.innerWidth;
+    const height = Math.max(1, window.innerHeight);
+    renderer.setPixelRatio(currentDpr);
+    renderer.setSize(width, height, false);
+    postProcess.resize(width, height);
+  };
+
   const onResize = (): void => {
     const width = window.innerWidth;
     const height = Math.max(1, window.innerHeight);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(getTargetDpr());
+    const maxDpr = getTargetDpr();
+    const minDpr = isSoftwareGL ? maxDpr : Math.min(ADAPTIVE_DPR_MIN, maxDpr);
+    currentDpr = isSoftwareGL ? maxDpr : THREE.MathUtils.clamp(currentDpr, minDpr, maxDpr);
+    renderer.setPixelRatio(currentDpr);
     renderer.setSize(width, height, false);
     postProcess.resize(width, height);
   };
@@ -968,7 +992,7 @@ function bootstrap(): void {
   const gamepad = new GamepadInput();
   let lastTime = performance.now();
   let elapsed = 0;
-  let pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
+  const pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
   let shoutCounter = 0;
   let prevGpFire = false;
   let prevTouchFire = false;
@@ -978,12 +1002,76 @@ function bootstrap(): void {
   const _pvpDir = new THREE.Vector3();
   const _combinedHitboxes: THREE.Object3D[] = [];
   const _titleLookTarget = new THREE.Vector3();
+  const _deadPlayerPos = new THREE.Vector3(0, -100, 0);
+  const _enemyHitDir = new THREE.Vector3();
+  const _lastDamageDir = new THREE.Vector3();
+  const _playerCapsule = { position: _playerFeetPos, radius: 0.36, height: 1.75 };
+  const _lightbarRgb: [number, number, number] = [32, 135, 255];
+  const _titleMovement = {
+    isMoving: false,
+    isSprinting: false,
+    isCrouching: false,
+    leanAmount: 0,
+    speed: 0,
+    stridePhase: 0,
+    footstepTriggered: false,
+    footstepSide: 'left' as const,
+    turnVelocityX: 0.12,
+    turnVelocityY: 0,
+    breathPhase: 0,
+    freeAimX: 0,
+    freeAimY: 0,
+  };
+
+  // Crisp subtle transition when deploying from the Title Screen into the live feed
+  const DEPLOY_TRANSITION_SEC = 0.55;
+  let deployTransition = 0;
+  const _deployStartPos = new THREE.Vector3();
+  const _deployStartQuat = new THREE.Quaternion();
+  const _deployTargetPos = new THREE.Vector3();
+  const _deployTargetQuat = new THREE.Quaternion();
+  const deployVeil = document.createElement('div');
+  deployVeil.style.cssText =
+    'position:fixed;inset:0;pointer-events:none;z-index:25;background:radial-gradient(circle at 50% 50%,rgba(6,10,14,0.22) 0%,rgba(3,5,8,0.68) 100%);opacity:0;transition:opacity 380ms cubic-bezier(0.22,1,0.36,1);';
+  osdRoot.appendChild(deployVeil);
+
+  const triggerDeployTransition = (mapSwitched = false): void => {
+    if (mapSwitched) {
+      _deployStartPos.set(
+        level.spawnPosition.x,
+        level.spawnPosition.y + 2.2,
+        level.spawnPosition.z + 4.5
+      );
+      _titleLookTarget.set(
+        level.spawnPosition.x,
+        level.spawnPosition.y + 1.45,
+        level.spawnPosition.z - 2
+      );
+      const prevPos = _deployTargetPos.copy(camera.position);
+      const prevQuat = _deployTargetQuat.copy(camera.quaternion);
+      camera.position.copy(_deployStartPos);
+      camera.lookAt(_titleLookTarget);
+      _deployStartQuat.copy(camera.quaternion);
+      camera.position.copy(prevPos);
+      camera.quaternion.copy(prevQuat);
+    } else {
+      _deployStartPos.copy(camera.position);
+      _deployStartQuat.copy(camera.quaternion);
+    }
+    deployTransition = 1;
+    deployVeil.style.transition = 'none';
+    deployVeil.style.opacity = '0.62';
+    void deployVeil.offsetWidth;
+    deployVeil.style.transition = 'opacity 380ms cubic-bezier(0.22,1,0.36,1)';
+    deployVeil.style.opacity = '0';
+  };
 
   const applyLocalDamage = (damage: number, towardAttacker: THREE.Vector3, killerLabel?: string): void => {
     if (playerCombat.dead) return;
     playerCombat.health = Math.max(0, playerCombat.health - damage);
     playerCombat.lastDamageTime = elapsed;
-    playerCombat.lastDamageDir = towardAttacker.clone();
+    _lastDamageDir.copy(towardAttacker);
+    playerCombat.lastDamageDir = _lastDamageDir;
 
     osd.showDamageIndicator(computeRelativeAngleRad(towardAttacker));
     audio.playPlayerHurt(THREE.MathUtils.clamp(damage / 25, 0.25, 1));
@@ -1122,6 +1210,7 @@ function bootstrap(): void {
 
   osd.setTitleCallbacks({
     onEnter: () => {
+      triggerDeployTransition(false);
       controller.resetPosition(level.spawnPosition, level.spawnYaw);
     },
     onQuickPlayCityRp: () => {
@@ -1130,7 +1219,9 @@ function bootstrap(): void {
       activeRpFaction = targetFaction;
       if (activeMapId !== 'city') {
         loadMap('city', false);
+        triggerDeployTransition(true);
       } else {
+        triggerDeployTransition(false);
         applyRpSelection('cops_robbers', targetFaction);
         controller.resetPosition(level.spawnPosition, level.spawnYaw);
       }
@@ -1235,6 +1326,23 @@ function bootstrap(): void {
     const dt = Math.min(Math.max(rawDt, 0.0001), 0.05);
     elapsed += dt;
 
+    // Adaptive DPR scaling on hardware/mobile WebGL (disabled on software GL)
+    if (!isSoftwareGL && !document.hidden && rawDt > 0 && rawDt < 0.25) {
+      const emaAlpha = 1 - Math.exp(-dt / 0.4);
+      frameTimeEmaMs += (rawDt * 1000 - frameTimeEmaMs) * emaAlpha;
+      adaptiveWindowTimer += dt;
+      if (adaptiveWindowTimer >= ADAPTIVE_WINDOW_SEC) {
+        adaptiveWindowTimer = 0;
+        const maxDpr = getTargetDpr();
+        const minDpr = Math.min(ADAPTIVE_DPR_MIN, maxDpr);
+        if (frameTimeEmaMs > ADAPTIVE_HIGH_MS && currentDpr > minDpr + 0.005) {
+          applyAdaptiveDpr(Math.max(minDpr, currentDpr - ADAPTIVE_DPR_STEP));
+        } else if (frameTimeEmaMs < ADAPTIVE_LOW_MS && currentDpr < maxDpr - 0.005) {
+          applyAdaptiveDpr(Math.min(maxDpr, currentDpr + ADAPTIVE_DPR_STEP));
+        }
+      }
+    }
+
     // 0. Poll PS5 DualSense / Gamepad API & Mobile Touch Controls
     const gp = gamepad.poll();
     osd.setGamepadConnected(gp.connected, gp.controllerName);
@@ -1279,25 +1387,12 @@ function bootstrap(): void {
           titleAds,
           traumaState
         );
+        _titleMovement.breathPhase = elapsed;
         osd.update(
           elapsed,
           postProcess.getCurrentExposure(),
           weaponRig.getState(),
-          {
-            isMoving: false,
-            isSprinting: false,
-            isCrouching: false,
-            leanAmount: 0,
-            speed: 0,
-            stridePhase: 0,
-            footstepTriggered: false,
-            footstepSide: 'left',
-            turnVelocityX: 0.12,
-            turnVelocityY: 0,
-            breathPhase: elapsed,
-            freeAimX: 0,
-            freeAimY: 0,
-          },
+          _titleMovement,
           0.08,
           level.targetsHitCount,
           level.totalTargets,
@@ -1455,7 +1550,9 @@ function bootstrap(): void {
       preAdsState,
       isFiringIntent
     );
-    pendingRecoil = { pitch: 0, yaw: 0, roll: 0 };
+    pendingRecoil.pitch = 0;
+    pendingRecoil.yaw = 0;
+    pendingRecoil.roll = 0;
 
     // Synchronized heel-strike footsteps, indoor/outdoor acoustics & fatigue breathing
     const isOutdoor =
@@ -1540,7 +1637,7 @@ function bootstrap(): void {
     const enemyUpdate = enemies.update(
       dt,
       elapsed,
-      playerCombat.dead ? new THREE.Vector3(0, -100, 0) : camera.position,
+      playerCombat.dead ? _deadPlayerPos : camera.position,
       level.colliders,
       level.shootableMeshes,
       fireEnemyBullet
@@ -1580,13 +1677,8 @@ function bootstrap(): void {
     remotePlayers.update(dt);
 
     // 5. Step ballistic projectiles (gravity, falloff, penetration, ricochet, near-miss)
-    const playerCapsule = playerCombat.dead
-      ? null
-      : {
-          position: _playerFeetPos,
-          radius: 0.36,
-          height: movement.isCrouching ? 1.15 : 1.75,
-        };
+    _playerCapsule.height = movement.isCrouching ? 1.15 : 1.75;
+    const playerCapsule = playerCombat.dead ? null : _playerCapsule;
 
     _combinedHitboxes.length = 0;
     for (const hb of enemies.hitboxes) _combinedHitboxes.push(hb);
@@ -1683,7 +1775,8 @@ function bootstrap(): void {
       } else {
         // Enemy projectile hit
         if (hit.zone === 'head' || hit.zone === 'torso' || hit.zone === 'limb') {
-          applyLocalDamage(hit.damage, hit.direction.clone().negate());
+          _enemyHitDir.copy(hit.direction).negate();
+          applyLocalDamage(hit.damage, _enemyHitDir);
         } else {
           level.registerBulletImpact({
             hit: true,
@@ -1734,18 +1827,45 @@ function bootstrap(): void {
     const adsRenderState = weaponRig.getAdsRenderState();
 
     // 8b. Update PS5 DualSense WebHID Adaptive Triggers & dynamic lightbar RGB
-    let lightbarRgb: [number, number, number] = [32, 135, 255];
+    let lbR = 32;
+    let lbG = 135;
+    let lbB = 255;
     if (rpHud?.alarmActive || (rpHud?.wantedLevel ?? 0) > 0) {
-      lightbarRgb = Math.floor(elapsed * 6) % 2 === 0 ? [255, 22, 22] : [22, 95, 255];
+      if (Math.floor(elapsed * 6) % 2 === 0) {
+        lbR = 255;
+        lbG = 22;
+        lbB = 22;
+      } else {
+        lbR = 22;
+        lbG = 95;
+        lbB = 255;
+      }
     } else if (rpHud?.inPrison) {
-      lightbarRgb = Math.floor(elapsed * 3) % 2 === 0 ? [255, 138, 16] : [180, 56, 12];
+      if (Math.floor(elapsed * 3) % 2 === 0) {
+        lbR = 255;
+        lbG = 138;
+        lbB = 16;
+      } else {
+        lbR = 180;
+        lbG = 56;
+        lbB = 12;
+      }
     } else if (playerCombat.dead || playerCombat.health < 35) {
-      lightbarRgb = [235, 18, 24];
+      lbR = 235;
+      lbG = 18;
+      lbB = 24;
     } else if (activeRpMode === 'zombie_horde') {
-      lightbarRgb = [255, 96, 20];
+      lbR = 255;
+      lbG = 96;
+      lbB = 20;
     } else if (activeRpFaction === 'red') {
-      lightbarRgb = [210, 40, 50];
+      lbR = 210;
+      lbG = 40;
+      lbB = 50;
     }
+    _lightbarRgb[0] = lbR;
+    _lightbarRgb[1] = lbG;
+    _lightbarRgb[2] = lbB;
     gamepad.updateHardwareTriggers({
       weapon: weaponResult.state.weaponType,
       firing:
@@ -1754,10 +1874,21 @@ function bootstrap(): void {
           (isFiringIntent && weaponResult.state.ammo > 0 && !weaponResult.state.isReloading)),
       emptyOrReloading: weaponResult.state.isReloading || weaponResult.state.ammo <= 0,
       focusAds: preAdsState.focusAdsActive || adsRenderState.adsBlend > 0.55,
-      lightbarRgb,
+      lightbarRgb: _lightbarRgb,
     });
 
     // 9. Render HDR scene through Bodycam Optics Post-Processing pipeline
+    const hasDeployGlide = deployTransition > 0;
+    if (hasDeployGlide) {
+      deployTransition = Math.max(0, deployTransition - dt / DEPLOY_TRANSITION_SEC);
+      const t = 1 - deployTransition;
+      const ease = 1 - (1 - t) * (1 - t) * (1 - t);
+      _deployTargetPos.copy(camera.position);
+      _deployTargetQuat.copy(camera.quaternion);
+      camera.position.lerpVectors(_deployStartPos, _deployTargetPos, ease);
+      camera.quaternion.slerpQuaternions(_deployStartQuat, _deployTargetQuat, ease);
+    }
+
     postProcess.render(
       scene,
       camera,
@@ -1769,6 +1900,11 @@ function bootstrap(): void {
       adsRenderState,
       traumaState
     );
+
+    if (hasDeployGlide) {
+      camera.position.copy(_deployTargetPos);
+      camera.quaternion.copy(_deployTargetQuat);
+    }
 
     // 10. Update Axon Body 4 OSD, combat indicators, ordnance strip & bloom reticle
     osd.setPlayerHealth(playerCombat.health);

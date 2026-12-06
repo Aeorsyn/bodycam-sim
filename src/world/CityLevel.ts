@@ -166,6 +166,28 @@ function createSignTexture(
   return tex;
 }
 
+/** Soft radial translucent vapor puff texture for rising avenue manhole steam wisps */
+function createSteamPuffTexture(): THREE.CanvasTexture {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const half = size * 0.5;
+  const g = ctx.createRadialGradient(half, half, 2, half, half, half);
+  g.addColorStop(0.0, 'rgba(235, 242, 248, 0.85)');
+  g.addColorStop(0.4, 'rgba(220, 230, 240, 0.42)');
+  g.addColorStop(0.75, 'rgba(205, 218, 230, 0.12)');
+  g.addColorStop(1.0, 'rgba(200, 215, 228, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 interface SteelTargetEntity {
   id: string;
   pivot: THREE.Group;
@@ -475,6 +497,8 @@ export function buildCityLevel(
   };
 
   const signMaterials: THREE.MeshStandardMaterial[] = [];
+  let martSignMat: THREE.MeshStandardMaterial | null = null;
+  let gunsmithSignMat: THREE.MeshStandardMaterial | null = null;
   const addSignboard = (
     title: string,
     subtitle: string,
@@ -634,6 +658,57 @@ export function buildCityLevel(
     group.add(mh);
   }
 
+  // Faint rising manhole steam wisps along Broad St & Harbor Blvd (single draw call, zero-alloc update)
+  const STEAM_PER_MANHOLE = 8;
+  const steamTotal = manholePositions.length * STEAM_PER_MANHOLE;
+  const steamPositions = new Float32Array(steamTotal * 3);
+  const steamColors = new Float32Array(steamTotal * 3);
+  const steamOriginX = new Float32Array(steamTotal);
+  const steamOriginZ = new Float32Array(steamTotal);
+  const steamAge = new Float32Array(steamTotal);
+  const steamLife = new Float32Array(steamTotal);
+  const steamPhase = new Float32Array(steamTotal);
+
+  for (let m = 0; m < manholePositions.length; m++) {
+    const [mx, mz] = manholePositions[m];
+    for (let k = 0; k < STEAM_PER_MANHOLE; k++) {
+      const idx = m * STEAM_PER_MANHOLE + k;
+      const life = 2.8 + ((idx * 17) % 10) * 0.16;
+      steamOriginX[idx] = mx;
+      steamOriginZ[idx] = mz;
+      steamLife[idx] = life;
+      steamAge[idx] = (k / STEAM_PER_MANHOLE) * life;
+      steamPhase[idx] = idx * 1.37;
+      const i3 = idx * 3;
+      steamPositions[i3] = mx;
+      steamPositions[i3 + 1] = 0.08 + (steamAge[idx] / life) * 2.2;
+      steamPositions[i3 + 2] = mz;
+      steamColors[i3] = 0.78;
+      steamColors[i3 + 1] = 0.84;
+      steamColors[i3 + 2] = 0.9;
+    }
+  }
+  const steamGeo = new THREE.BufferGeometry();
+  const steamPosAttr = new THREE.BufferAttribute(steamPositions, 3);
+  const steamColAttr = new THREE.BufferAttribute(steamColors, 3);
+  steamGeo.setAttribute('position', steamPosAttr);
+  steamGeo.setAttribute('color', steamColAttr);
+  const steamTex = trackTex(createSteamPuffTexture());
+  const steamMat = trackMat(
+    new THREE.PointsMaterial({
+      size: 0.72,
+      map: steamTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.17,
+      depthWrite: false,
+      sizeAttenuation: true,
+    })
+  );
+  const steamPoints = new THREE.Points(steamGeo, steamMat);
+  steamPoints.frustumCulled = false;
+  group.add(steamPoints);
+
   // ==========================================================================
   // 2. PERIMETER CITY-BLOCK HIGH-RISE FACADE WALLS (±55m ENCLOSURE)
   // ==========================================================================
@@ -787,7 +862,7 @@ export function buildCityLevel(
     addBox(0.18, 2.1, 4.6, 15.85, 2.1, 26.8, mats.storefrontGlass, { collide: false });
 
     // Glowing Neon "24/7 MART" Sign facing Broad St (West)
-    addSignboard(
+    martSignMat = addSignboard(
       '24/7 MART',
       'OPEN ALL NIGHT  •  ATM & LIQUOR',
       '#0b141a',
@@ -1115,7 +1190,7 @@ export function buildCityLevel(
     addWallZ(35, 45, 32, T, 0, H, mats.commercialFacade, 2.8, 'gunsmith-wall');
 
     // Glowing amber "GUNSMITH // ARMORY" storefront sign facing North
-    addSignboard(
+    gunsmithSignMat = addSignboard(
       'GUNSMITH // ARMORY',
       'CUSTOM OPTICS  •  BARRELS  •  TACTICAL BENCH',
       '#1a1208',
@@ -1267,36 +1342,94 @@ export function buildCityLevel(
   addCeilingLight(38, 6.2, 0, 0xffdca0, 20, 26, 'street');
   addCeilingLight(0, 6.2, -32, 0xffdca0, 20, 26, 'street');
 
-  // 4 Intersection Traffic Lights
-  const trafficCoords: Array<[number, number, number]> = [
-    [10.2, -10.2, 0],
-    [-10.2, -10.2, Math.PI * 0.5],
-    [10.2, 10.2, -Math.PI * 0.5],
-    [-10.2, 10.2, Math.PI],
+  // 4 Intersection Traffic Lights (alternating N-S & E-W signal phases + crosswalk signals)
+  const nsRedMat = redBeaconMat;
+  const nsAmberMat = amberSignalMat;
+  const nsGreenMat = greenSignalMat;
+  const ewRedMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff2828,
+      emissive: 0xff1e1e,
+      emissiveIntensity: 3.0,
+      roughness: 0.2,
+    })
+  );
+  const ewAmberMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffa624,
+      emissive: 0xff9818,
+      emissiveIntensity: 0.08,
+      roughness: 0.25,
+    })
+  );
+  const ewGreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x28e868,
+      emissive: 0x1fd85c,
+      emissiveIntensity: 0.08,
+      roughness: 0.25,
+    })
+  );
+  const nsWalkMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xeaf4ff,
+      emissive: 0xd8ecff,
+      emissiveIntensity: 1.8,
+      roughness: 0.25,
+    })
+  );
+  const ewWalkMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xff6228,
+      emissive: 0xff4818,
+      emissiveIntensity: 1.8,
+      roughness: 0.25,
+    })
+  );
+
+  const trafficPoleGeo = new THREE.CylinderGeometry(0.1, 0.13, 5.4, 8);
+  const trafficHousingGeo = new THREE.BoxGeometry(0.38, 1.15, 0.36);
+  const trafficLensGeo = new THREE.CircleGeometry(0.11, 10);
+  const crosswalkBoxGeo = new THREE.BoxGeometry(0.28, 0.3, 0.22);
+  const crosswalkFaceGeo = new THREE.PlaneGeometry(0.2, 0.22);
+
+  const trafficCoords: Array<[number, number, number, boolean]> = [
+    [10.2, -10.2, 0, true],
+    [-10.2, -10.2, Math.PI * 0.5, false],
+    [10.2, 10.2, -Math.PI * 0.5, false],
+    [-10.2, 10.2, Math.PI, true],
   ];
-  for (const [tx, tz, rotY] of trafficCoords) {
+  for (const [tx, tz, rotY, isNS] of trafficCoords) {
     const tGroup = new THREE.Group();
     tGroup.position.set(tx, 0, tz);
     tGroup.rotation.y = rotY;
     group.add(tGroup);
 
-    const tPole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 5.4, 8), mats.darkMetal);
+    const tPole = new THREE.Mesh(trafficPoleGeo, mats.darkMetal);
     tPole.position.y = 2.7;
     tGroup.add(tPole);
 
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.15, 0.36), mats.darkMetal);
+    const housing = new THREE.Mesh(trafficHousingGeo, mats.darkMetal);
     housing.position.set(0, 4.8, 0.25);
     tGroup.add(housing);
 
-    const rLens = new THREE.Mesh(new THREE.CircleGeometry(0.11, 10), redBeaconMat);
+    const rLens = new THREE.Mesh(trafficLensGeo, isNS ? nsRedMat : ewRedMat);
     rLens.position.set(0, 5.15, 0.44);
     tGroup.add(rLens);
-    const aLens = new THREE.Mesh(new THREE.CircleGeometry(0.11, 10), amberSignalMat);
+    const aLens = new THREE.Mesh(trafficLensGeo, isNS ? nsAmberMat : ewAmberMat);
     aLens.position.set(0, 4.8, 0.44);
     tGroup.add(aLens);
-    const gLens = new THREE.Mesh(new THREE.CircleGeometry(0.11, 10), greenSignalMat);
+    const gLens = new THREE.Mesh(trafficLensGeo, isNS ? nsGreenMat : ewGreenMat);
     gLens.position.set(0, 4.45, 0.44);
     tGroup.add(gLens);
+
+    // Pedestrian crosswalk WALK / DON'T WALK signal box
+    const cwBox = new THREE.Mesh(crosswalkBoxGeo, mats.darkMetal);
+    cwBox.position.set(0, 2.65, 0.2);
+    tGroup.add(cwBox);
+    const cwFace = new THREE.Mesh(crosswalkFaceGeo, isNS ? nsWalkMat : ewWalkMat);
+    cwFace.position.set(0, 2.65, 0.32);
+    tGroup.add(cwFace);
 
     tPole.updateMatrixWorld(true);
     colliders.push({ box: new THREE.Box3().setFromObject(tPole), tag: 'traffic-light' });
@@ -1894,6 +2027,7 @@ export function buildCityLevel(
   // 16. LIGHTING PRESET CONTROLLER (OVERCAST CQB / NIGHT RAID / HARSH SUN)
   // ==========================================================================
   let currentPreset: BodycamSettings['lightingPreset'] = initialPreset;
+  let signBaseEmissive = 1.75;
 
   const setLightingPreset = (preset: BodycamSettings['lightingPreset']): void => {
     currentPreset = preset;
@@ -1911,7 +2045,9 @@ export function buildCityLevel(
 
       mats.storefrontGlass.emissiveIntensity = 0.72;
       glowConeMat.opacity = 0.075;
-      for (const sm of signMaterials) sm.emissiveIntensity = 1.75;
+      steamMat.opacity = 0.17;
+      signBaseEmissive = 1.75;
+      for (const sm of signMaterials) sm.emissiveIntensity = signBaseEmissive;
       for (const b of streetlampBulbs) b.emissiveIntensity = 2.4;
 
       for (const f of fixtures) {
@@ -1931,7 +2067,9 @@ export function buildCityLevel(
 
       mats.storefrontGlass.emissiveIntensity = 1.35;
       glowConeMat.opacity = 0.145;
-      for (const sm of signMaterials) sm.emissiveIntensity = 2.8;
+      steamMat.opacity = 0.22;
+      signBaseEmissive = 2.8;
+      for (const sm of signMaterials) sm.emissiveIntensity = signBaseEmissive;
       for (const b of streetlampBulbs) b.emissiveIntensity = 3.4;
 
       for (const f of fixtures) {
@@ -1953,7 +2091,9 @@ export function buildCityLevel(
 
       mats.storefrontGlass.emissiveIntensity = 0.25;
       glowConeMat.opacity = 0.0;
-      for (const sm of signMaterials) sm.emissiveIntensity = 0.9;
+      steamMat.opacity = 0.08;
+      signBaseEmissive = 0.9;
+      for (const sm of signMaterials) sm.emissiveIntensity = signBaseEmissive;
       for (const b of streetlampBulbs) b.emissiveIntensity = 0.4;
 
       for (const f of fixtures) {
@@ -2005,6 +2145,133 @@ export function buildCityLevel(
       for (const bMat of policeBlueBars) {
         bMat.emissiveIntensity = strobePhase ? 0.35 : 4.2;
       }
+
+      // 1b. Alternating N-S / E-W intersection traffic & pedestrian crosswalk signals (18s cycle)
+      const sigBright =
+        currentPreset === 'night_raid' ? 3.2 : currentPreset === 'harsh_sun' ? 1.25 : 2.3;
+      const sigDim = 0.08;
+      const cycle = elapsed % 18.0;
+      const walkBlink = Math.floor(elapsed * 3.2) % 2 === 0;
+      if (cycle < 6.5) {
+        // N-S Green, E-W Red
+        nsGreenMat.emissiveIntensity = sigBright;
+        nsAmberMat.emissiveIntensity = sigDim;
+        nsRedMat.emissiveIntensity = sigDim;
+        ewGreenMat.emissiveIntensity = sigDim;
+        ewAmberMat.emissiveIntensity = sigDim;
+        ewRedMat.emissiveIntensity = sigBright;
+        nsWalkMat.color.setHex(0xeaf4ff);
+        nsWalkMat.emissive.setHex(0xd8ecff);
+        nsWalkMat.emissiveIntensity = sigBright * 0.72;
+        ewWalkMat.color.setHex(0xff5220);
+        ewWalkMat.emissive.setHex(0xff3c14);
+        ewWalkMat.emissiveIntensity = sigBright * 0.65;
+      } else if (cycle < 8.5) {
+        // N-S Amber (flashing crosswalk), E-W Red
+        nsGreenMat.emissiveIntensity = sigDim;
+        nsAmberMat.emissiveIntensity = sigBright;
+        nsRedMat.emissiveIntensity = sigDim;
+        ewGreenMat.emissiveIntensity = sigDim;
+        ewAmberMat.emissiveIntensity = sigDim;
+        ewRedMat.emissiveIntensity = sigBright;
+        nsWalkMat.color.setHex(0xff6228);
+        nsWalkMat.emissive.setHex(0xff4818);
+        nsWalkMat.emissiveIntensity = walkBlink ? sigBright * 0.78 : sigDim;
+        ewWalkMat.color.setHex(0xff5220);
+        ewWalkMat.emissive.setHex(0xff3c14);
+        ewWalkMat.emissiveIntensity = sigBright * 0.65;
+      } else if (cycle < 9.0) {
+        // All-red intersection clearance
+        nsGreenMat.emissiveIntensity = sigDim;
+        nsAmberMat.emissiveIntensity = sigDim;
+        nsRedMat.emissiveIntensity = sigBright;
+        ewGreenMat.emissiveIntensity = sigDim;
+        ewAmberMat.emissiveIntensity = sigDim;
+        ewRedMat.emissiveIntensity = sigBright;
+        nsWalkMat.color.setHex(0xff5220);
+        nsWalkMat.emissive.setHex(0xff3c14);
+        nsWalkMat.emissiveIntensity = sigBright * 0.65;
+        ewWalkMat.color.setHex(0xff5220);
+        ewWalkMat.emissive.setHex(0xff3c14);
+        ewWalkMat.emissiveIntensity = sigBright * 0.65;
+      } else if (cycle < 15.5) {
+        // E-W Green, N-S Red
+        nsGreenMat.emissiveIntensity = sigDim;
+        nsAmberMat.emissiveIntensity = sigDim;
+        nsRedMat.emissiveIntensity = sigBright;
+        ewGreenMat.emissiveIntensity = sigBright;
+        ewAmberMat.emissiveIntensity = sigDim;
+        ewRedMat.emissiveIntensity = sigDim;
+        nsWalkMat.color.setHex(0xff5220);
+        nsWalkMat.emissive.setHex(0xff3c14);
+        nsWalkMat.emissiveIntensity = sigBright * 0.65;
+        ewWalkMat.color.setHex(0xeaf4ff);
+        ewWalkMat.emissive.setHex(0xd8ecff);
+        ewWalkMat.emissiveIntensity = sigBright * 0.72;
+      } else if (cycle < 17.5) {
+        // E-W Amber (flashing crosswalk), N-S Red
+        nsGreenMat.emissiveIntensity = sigDim;
+        nsAmberMat.emissiveIntensity = sigDim;
+        nsRedMat.emissiveIntensity = sigBright;
+        ewGreenMat.emissiveIntensity = sigDim;
+        ewAmberMat.emissiveIntensity = sigBright;
+        ewRedMat.emissiveIntensity = sigDim;
+        nsWalkMat.color.setHex(0xff5220);
+        nsWalkMat.emissive.setHex(0xff3c14);
+        nsWalkMat.emissiveIntensity = sigBright * 0.65;
+        ewWalkMat.color.setHex(0xff6228);
+        ewWalkMat.emissive.setHex(0xff4818);
+        ewWalkMat.emissiveIntensity = walkBlink ? sigBright * 0.78 : sigDim;
+      } else {
+        // All-red intersection clearance
+        nsGreenMat.emissiveIntensity = sigDim;
+        nsAmberMat.emissiveIntensity = sigDim;
+        nsRedMat.emissiveIntensity = sigBright;
+        ewGreenMat.emissiveIntensity = sigDim;
+        ewAmberMat.emissiveIntensity = sigDim;
+        ewRedMat.emissiveIntensity = sigBright;
+        nsWalkMat.color.setHex(0xff5220);
+        nsWalkMat.emissive.setHex(0xff3c14);
+        nsWalkMat.emissiveIntensity = sigBright * 0.65;
+        ewWalkMat.color.setHex(0xff5220);
+        ewWalkMat.emissive.setHex(0xff3c14);
+        ewWalkMat.emissiveIntensity = sigBright * 0.65;
+      }
+
+      // 1c. Subtle neon tube micro-flicker on "24/7 MART" & "GUNSMITH // ARMORY" signs
+      if (martSignMat) {
+        const mDip = Math.sin(elapsed * 3.1 + Math.sin(elapsed * 7.7)) > 0.91 ? 0.56 : 1.0;
+        const mHum = 0.96 + Math.sin(elapsed * 43.0) * 0.04;
+        martSignMat.emissiveIntensity = signBaseEmissive * mDip * mHum;
+      }
+      if (gunsmithSignMat) {
+        const gDip = Math.sin(elapsed * 2.3 + 1.9 + Math.sin(elapsed * 5.9)) > 0.93 ? 0.62 : 1.0;
+        const gHum = 0.97 + Math.sin(elapsed * 37.0 + 1.1) * 0.03;
+        gunsmithSignMat.emissiveIntensity = signBaseEmissive * gDip * gHum;
+      }
+
+      // 1d. Faint rising manhole steam wisps along Broad St & Harbor Blvd
+      for (let i = 0; i < steamTotal; i++) {
+        let age = steamAge[i] + clampedDt;
+        const lifeSpan = steamLife[i];
+        if (age >= lifeSpan) {
+          age -= lifeSpan;
+        }
+        steamAge[i] = age;
+        const frac = age / lifeSpan;
+        const ph = steamPhase[i];
+        const i3 = i * 3;
+        const drift = frac * frac * 0.65;
+        steamPositions[i3] = steamOriginX[i] + Math.sin(elapsed * 1.1 + ph) * (0.14 + frac * 0.28) + drift;
+        steamPositions[i3 + 1] = 0.06 + frac * 2.35;
+        steamPositions[i3 + 2] = steamOriginZ[i] + Math.cos(elapsed * 0.9 + ph * 1.3) * (0.12 + frac * 0.24) + drift * 0.4;
+        const fade = Math.min(1, frac * 4.5) * (1 - frac * frac);
+        steamColors[i3] = 0.78 * fade;
+        steamColors[i3 + 1] = 0.84 * fade;
+        steamColors[i3 + 2] = 0.9 * fade;
+      }
+      steamPosAttr.needsUpdate = true;
+      steamColAttr.needsUpdate = true;
 
       // 2. Ambient walking civilian pedestrians along sidewalk loops
       for (const ped of pedestrians) {
@@ -2155,6 +2422,25 @@ export function buildCityLevel(
       shootableMeshes.length = 0;
     },
   };
+
+  // Freeze static world matrices so Three.js skips redundant per-frame matrix updates
+  const dynamicObjects = new Set<THREE.Object3D>([sunLight, life.group, steamPoints]);
+  for (const ped of pedestrians) dynamicObjects.add(ped.root);
+  for (const target of targetList) dynamicObjects.add(target.pivot);
+  for (const decal of decalPool) dynamicObjects.add(decal);
+  for (const p of impactParticles) dynamicObjects.add(p.mesh);
+
+  group.updateMatrixWorld(true);
+  const freezeStatic = (obj: THREE.Object3D): void => {
+    if (dynamicObjects.has(obj)) return;
+    obj.matrixAutoUpdate = false;
+    obj.updateMatrix();
+    obj.matrixWorldAutoUpdate = false;
+    for (let i = 0; i < obj.children.length; i++) {
+      freezeStatic(obj.children[i]);
+    }
+  };
+  freezeStatic(group);
 
   setLightingPreset(initialPreset);
   return levelContext;

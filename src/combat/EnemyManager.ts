@@ -675,6 +675,7 @@ interface Enemy {
   lastKnown: THREE.Vector3;
   alertT: number;
   waypoint: THREE.Vector3 | null;
+  waypointBuf: THREE.Vector3;
   idleT: number;
   stuckT: number;
   repathT: number;
@@ -689,6 +690,9 @@ interface Enemy {
   blinkTimer: number;
   blinkPhase: number;
   breathPhase: number;
+  lodBreathWave: number;
+  lodBreathAmp: number;
+  lodShoulderSway: number;
   scanTargetYaw: number;
   scanTargetPitch: number;
   scanHoldT: number;
@@ -713,6 +717,7 @@ interface Enemy {
   coverCd: number;
   // flank
   flankTarget: THREE.Vector3 | null;
+  flankBuf: THREE.Vector3;
   // death
   joints: Joint[];
   deadT: number;
@@ -730,12 +735,19 @@ interface Enemy {
 }
 
 // ---------------------------------------------------------------------------
-// Scratch objects
+// Scratch objects & LOD constants
 // ---------------------------------------------------------------------------
+const ANIM_LOD_DIST_SQ = 28 * 28; // >28m: update secondary micro-animations at half-rate
+const STEER_OFFSETS = [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9] as const;
+const EMPTY_SHOUTS: string[] = [];
+
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _v4 = new THREE.Vector3();
+const _vShotOrigin = new THREE.Vector3();
+const _vFree = new THREE.Vector3();
+const _vMeleeDir = new THREE.Vector3();
 const _q1 = new THREE.Quaternion();
 const _q2 = new THREE.Quaternion();
 const _e1 = new THREE.Euler();
@@ -1995,6 +2007,7 @@ export class EnemyManager {
   private shouts: string[] = [];
   private shotsThisFrame = 0;
   private shoutGlobalCd = 0;
+  private animFrameCount = 0;
   private lastPlayerPos = PLAYER_SPAWN.clone();
   private colliders: ColliderBox[] = [];
   private boundsMinX = -BOUNDS_X;
@@ -2407,6 +2420,7 @@ export class EnemyManager {
     fireAtPlayer: (origin: THREE.Vector3, direction: THREE.Vector3) => void
   ): { shotsFired: number; shoutLines: string[] } {
     dt = Math.min(dt, 0.05);
+    this.animFrameCount = (this.animFrameCount + 1) | 0;
     this.colliders = colliders;
     this.refreshRelevant(colliders);
     if (!this.spawnsReady) this.computeSpawns();
@@ -2446,7 +2460,7 @@ export class EnemyManager {
         }
       }
       this.updateParticles(dt);
-      return { shotsFired: 0, shoutLines: [] };
+      return { shotsFired: 0, shoutLines: EMPTY_SHOUTS };
     }
 
     let respawnedAny = false;
@@ -2479,8 +2493,8 @@ export class EnemyManager {
     }
     this.updateParticles(dt);
 
-    const lines = this.shouts;
-    this.shouts = [];
+    const lines = this.shouts.length > 0 ? this.shouts : EMPTY_SHOUTS;
+    if (this.shouts.length > 0) this.shouts = [];
     return { shotsFired: this.shotsThisFrame, shoutLines: lines };
   }
 
@@ -3959,6 +3973,7 @@ export class EnemyManager {
       lastKnown: new THREE.Vector3(),
       alertT: 0,
       waypoint: null,
+      waypointBuf: new THREE.Vector3(),
       idleT: rand(0.5, 3),
       stuckT: 0,
       repathT: 0,
@@ -3972,6 +3987,9 @@ export class EnemyManager {
       blinkTimer: rand(1.2, 4.8),
       blinkPhase: 0,
       breathPhase: Math.random() * Math.PI * 2,
+      lodBreathWave: 0,
+      lodBreathAmp: 1,
+      lodShoulderSway: 0,
       scanTargetYaw: 0,
       scanTargetPitch: 0,
       scanHoldT: rand(0.8, 2.5),
@@ -3993,6 +4011,7 @@ export class EnemyManager {
       peekSide: 1,
       coverCd: 0,
       flankTarget: null,
+      flankBuf: new THREE.Vector3(),
       joints,
       deadT: 0,
       toppleAng: 0,
@@ -4297,15 +4316,15 @@ export class EnemyManager {
     this.syncHitboxes();
   }
 
-  private findFree(x: number, z: number, r: number): THREE.Vector3 | null {
-    if (!this.blockedAt(x, z, r)) return new THREE.Vector3(x, 0, z);
+  private findFree(x: number, z: number, r: number, out?: THREE.Vector3): THREE.Vector3 | null {
+    if (!this.blockedAt(x, z, r)) return out ? out.set(x, 0, z) : new THREE.Vector3(x, 0, z);
     for (let ring = 1; ring <= 8; ring++) {
       const rad = ring * 0.5;
       for (let k = 0; k < 12; k++) {
         const a = (k / 12) * Math.PI * 2;
         const px = x + Math.cos(a) * rad;
         const pz = z + Math.sin(a) * rad;
-        if (!this.blockedAt(px, pz, r)) return new THREE.Vector3(px, 0, pz);
+        if (!this.blockedAt(px, pz, r)) return out ? out.set(px, 0, pz) : new THREE.Vector3(px, 0, pz);
       }
     }
     return null;
@@ -4455,7 +4474,7 @@ export class EnemyManager {
     if (!this.blockedAt(p.x, p.z + dz, ENEMY_RADIUS)) p.z += dz;
     // Escape if overlapping (e.g. due to knockback)
     if (this.blockedAt(p.x, p.z, ENEMY_RADIUS * 0.8)) {
-      const f = this.findFree(p.x, p.z, ENEMY_RADIUS);
+      const f = this.findFree(p.x, p.z, ENEMY_RADIUS, _vFree);
       if (f) {
         p.x = f.x;
         p.z = f.z;
@@ -4468,10 +4487,9 @@ export class EnemyManager {
   private steer(e: Enemy, dir: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     const p = e.root.position;
     const base = Math.atan2(dir.x, dir.z);
-    const offs = [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9];
     // prefer previous avoidance side first
-    for (const o of offs) {
-      const a = base + o;
+    for (let i = 0; i < STEER_OFFSETS.length; i++) {
+      const a = base + STEER_OFFSETS[i];
       const sx = Math.sin(a);
       const sz = Math.cos(a);
       if (!this.blockedAt(p.x + sx * 0.9, p.z + sz * 0.9, ENEMY_RADIUS) &&
@@ -4784,7 +4802,7 @@ export class EnemyManager {
           e.archetype === 'marksman' ? 28 : e.archetype === 'breacher' ? 16 : 20;
         this.zombieAudioCallbacks.onAttack?.();
         if (this.zombieAudioCallbacks.onPlayerHit) {
-          this.zombieAudioCallbacks.onPlayerHit(meleeDmg, toPlayer.clone());
+          this.zombieAudioCallbacks.onPlayerHit(meleeDmg, _vMeleeDir.copy(toPlayer));
         } else {
           // Deliver melee claw hit into player capsule via short-range ballistic ray
           const strikeDir = _v2
@@ -4856,12 +4874,17 @@ export class EnemyManager {
         if (e.patrolRoute.length > 0) {
           const next = e.patrolRoute[e.patrolIndex % e.patrolRoute.length];
           e.patrolIndex = (e.patrolIndex + 1) % e.patrolRoute.length;
-          const free = this.findFree(next.x, next.z, ENEMY_RADIUS + 0.05);
-          e.waypoint = free ? new THREE.Vector3(free.x, next.y, free.z) : next.clone();
+          const free = this.findFree(next.x, next.z, ENEMY_RADIUS + 0.05, e.waypointBuf);
+          if (free) {
+            e.waypointBuf.y = next.y;
+          } else {
+            e.waypointBuf.copy(next);
+          }
+          e.waypoint = e.waypointBuf;
         } else {
           const a = Math.random() * Math.PI * 2;
           const r = rand(2, 5);
-          const w = this.findFree(e.home.x + Math.cos(a) * r, e.home.z + Math.sin(a) * r, ENEMY_RADIUS + 0.1);
+          const w = this.findFree(e.home.x + Math.cos(a) * r, e.home.z + Math.sin(a) * r, ENEMY_RADIUS + 0.1, e.waypointBuf);
           if (w) e.waypoint = w;
           else e.idleT = 1;
         }
@@ -5001,7 +5024,7 @@ export class EnemyManager {
 
     // origin
     e.root.updateMatrixWorld(true);
-    const origin = e.gun.muzzle.getWorldPosition(new THREE.Vector3());
+    const origin = e.gun.muzzle.getWorldPosition(_vShotOrigin);
     const target = _v1.set(player.x, clamp(player.y - 0.25, 0.5, 1.7), player.z);
     const dir = target.sub(origin);
     const d = dir.length();
@@ -5034,8 +5057,7 @@ export class EnemyManager {
     const p = e.root.position;
     let best: ColliderBox | null = null;
     let bestScore = Infinity;
-    const bestPt = _v4;
-    const keep = new THREE.Vector3();
+    const keep = _v4;
     for (const c of this.colliders) {
       const b = c.box;
       const sx = b.max.x - b.min.x;
@@ -5067,7 +5089,6 @@ export class EnemyManager {
         keep.set(px, 0, pz);
       }
     }
-    void bestPt;
     if (!best) return false;
     e.cover = best;
     e.coverPoint.copy(keep);
@@ -5163,7 +5184,7 @@ export class EnemyManager {
     for (let k = 0; k < 8; k++) {
       const a = base + side * (1.1 + k * 0.15);
       const r = rand(6, 11);
-      const t = this.findFree(player.x + Math.sin(a) * r, player.z + Math.cos(a) * r, ENEMY_RADIUS + 0.2);
+      const t = this.findFree(player.x + Math.sin(a) * r, player.z + Math.cos(a) * r, ENEMY_RADIUS + 0.2, e.flankBuf);
       if (t) {
         e.flankTarget = t;
         e.mode = 'flank';
@@ -5236,6 +5257,14 @@ export class EnemyManager {
     const fwd = e.vel.x * fx + e.vel.z * fz;
     const rgt = e.vel.x * fz - e.vel.z * fx;
 
+    // Distance to player for lightweight animation LOD (>28m updates secondary micro-animations at half-rate)
+    const dxp = player.x - e.root.position.x;
+    const dzp = player.z - e.root.position.z;
+    const distSq = dxp * dxp + dzp * dzp;
+    const isFarLod = distSq > ANIM_LOD_DIST_SQ;
+    const updateMicro = !isFarLod || ((this.animFrameCount + e.index) & 1) === 0;
+    const microDt = isFarLod ? dt * 2 : dt;
+
     // smoothed local velocity (x right, z forward) drives the whole gait
     const vk = 1 - Math.exp(-10 * dt);
     e.svx += (rgt - e.svx) * vk;
@@ -5252,41 +5281,46 @@ export class EnemyManager {
     const wounded = clamp((0.45 - hpRatio) / 0.45, 0, 1);
     const alerted = e.mode !== 'patrol' || e.netAlerted;
 
-    // Organic breathing (faster & deeper when alerted, exerting, or wounded)
-    const arousal = (alerted ? 0.55 : 0) + clamp(speed / 3.5, 0, 0.45) + wounded * 0.85;
-    e.breathPhase = (e.breathPhase + dt * (1.75 + arousal * 2.15)) % (Math.PI * 200);
-    const breathWave = Math.sin(e.breathPhase) + 0.18 * Math.sin(e.breathPhase * 2 - 0.6);
-    const breathAmp = 1.0 + arousal * 0.95;
+    // Secondary micro-animations (fine breathing, idle weight-shift, peripheral glances) — half-rate beyond 28m
+    if (updateMicro) {
+      // Organic breathing (faster & deeper when alerted, exerting, or wounded)
+      const arousal = (alerted ? 0.55 : 0) + clamp(speed / 3.5, 0, 0.45) + wounded * 0.85;
+      e.breathPhase = (e.breathPhase + microDt * (1.75 + arousal * 2.15)) % (Math.PI * 200);
+      e.lodBreathWave = Math.sin(e.breathPhase) + 0.18 * Math.sin(e.breathPhase * 2 - 0.6);
+      e.lodBreathAmp = 1.0 + arousal * 0.95;
 
-    // Natural standing weight-shift (subtle alternating hip/knee load shift when idle)
-    const idleFactor = (1 - w) * (1 - c * 0.75);
-    e.weightShiftHoldT -= dt;
-    if (e.weightShiftHoldT <= 0) {
-      const nextSign = e.weightShiftTarget >= 0 ? -1 : 1;
-      e.weightShiftTarget = nextSign * rand(0.55, 1.0);
-      e.weightShiftHoldT = rand(2.4, 5.2);
-    }
-    e.weightShiftCur = damp(e.weightShiftCur, e.weightShiftTarget * idleFactor, 2.2, dt);
-    const ws = e.weightShiftCur;
-
-    // Lifelike human head-scanning / peripheral glances (organic asymmetric look pauses)
-    e.scanHoldT -= dt;
-    if (e.scanHoldT <= 0) {
-      if (Math.abs(e.scanTargetYaw) > 0.16 && Math.random() < 0.55) {
-        // Return near center briefly
-        e.scanTargetYaw = rand(-0.1, 0.1);
-        e.scanTargetPitch = rand(-0.03, 0.04);
-        e.scanHoldT = alerted ? rand(0.8, 1.8) : rand(1.5, 3.4);
-      } else {
-        // Asymmetric peripheral glance left or right
-        const glanceSide = Math.random() < 0.5 ? -1 : 1;
-        e.scanTargetYaw = glanceSide * rand(0.2, alerted ? 0.56 : 0.44);
-        e.scanTargetPitch = rand(-0.07, 0.09);
-        e.scanHoldT = alerted ? rand(0.7, 1.6) : rand(1.1, 2.8);
+      // Natural standing weight-shift (subtle alternating hip/knee load shift when idle)
+      const idleFactor = (1 - w) * (1 - c * 0.75);
+      e.weightShiftHoldT -= microDt;
+      if (e.weightShiftHoldT <= 0) {
+        const nextSign = e.weightShiftTarget >= 0 ? -1 : 1;
+        e.weightShiftTarget = nextSign * rand(0.55, 1.0);
+        e.weightShiftHoldT = rand(2.4, 5.2);
       }
+      e.weightShiftCur = damp(e.weightShiftCur, e.weightShiftTarget * idleFactor, 2.2, microDt);
+
+      // Lifelike human head-scanning / peripheral glances (organic asymmetric look pauses)
+      e.scanHoldT -= microDt;
+      if (e.scanHoldT <= 0) {
+        if (Math.abs(e.scanTargetYaw) > 0.16 && Math.random() < 0.55) {
+          // Return near center briefly
+          e.scanTargetYaw = rand(-0.1, 0.1);
+          e.scanTargetPitch = rand(-0.03, 0.04);
+          e.scanHoldT = alerted ? rand(0.8, 1.8) : rand(1.5, 3.4);
+        } else {
+          // Asymmetric peripheral glance left or right
+          const glanceSide = Math.random() < 0.5 ? -1 : 1;
+          e.scanTargetYaw = glanceSide * rand(0.2, alerted ? 0.56 : 0.44);
+          e.scanTargetPitch = rand(-0.07, 0.09);
+          e.scanHoldT = alerted ? rand(0.7, 1.6) : rand(1.1, 2.8);
+        }
+      }
+      e.scanYaw = damp(e.scanYaw, e.scanTargetYaw, alerted ? 7.0 : 4.8, microDt);
+      e.scanPitch = damp(e.scanPitch, e.scanTargetPitch, 5.0, microDt);
     }
-    e.scanYaw = damp(e.scanYaw, e.scanTargetYaw, alerted ? 7.0 : 4.8, dt);
-    e.scanPitch = damp(e.scanPitch, e.scanTargetPitch, 5.0, dt);
+    const breathWave = e.lodBreathWave;
+    const breathAmp = e.lodBreathAmp;
+    const ws = e.weightShiftCur;
 
     // stride length matches ground speed -> planted feet don't slide
     const stride = Math.min(1.25, (0.4 + 0.2 * speed) * g.stride * (1 - 0.35 * c) * (1 - 0.14 * wounded));
@@ -5303,35 +5337,37 @@ export class EnemyManager {
     e.prevFlash = e.flashT;
     e.recoil = Math.max(0, e.recoil - dt * 12);
     const rc = e.recoil;
-
-    // Organic blinking every 2.5–5.5s (plus occasional double-blink & flinch reflex blink)
-    e.blinkTimer -= dt;
-    if (e.blinkTimer <= 0) {
-      e.blinkPhase = 1.0;
-      e.blinkTimer = Math.random() < 0.12 ? rand(0.24, 0.42) : rand(2.5, 5.5);
-    }
-    if (e.blinkPhase > 0) {
-      e.blinkPhase = Math.max(0, e.blinkPhase - dt / 0.14);
-    }
-    const blinkClose = Math.max(
-      Math.sin(e.blinkPhase * Math.PI),
-      flK > 0.35 ? 0.9 : 0,
-      smoothstep(0, 0.9, e.blindTimer) * 0.96
-    );
-    const lidScaleY = lerp(0.16, 1.04, blinkClose);
-    const lidY = lerp(0.0115, 0.0062, blinkClose);
-    e.eyelidL.scale.set(1.14, lidScaleY, 0.82);
-    e.eyelidR.scale.set(1.14, lidScaleY, 0.82);
-    e.eyelidL.position.y = lidY;
-    e.eyelidR.position.y = lidY;
-
-    // Subtle eyebrow furrow when alerted, aiming, wounded, or blinded
     const blindW = smoothstep(0, 0.9, e.blindTimer);
-    const furrow = clamp((alerted ? 0.45 : 0) + aim * 0.35 + wounded * 0.55 + blindW * 0.7, 0, 1);
-    e.browL.rotation.z = -0.14 * furrow;
-    e.browR.rotation.z = 0.14 * furrow;
-    e.browL.position.y = 0.0205 - 0.0022 * furrow;
-    e.browR.position.y = 0.0205 - 0.0022 * furrow;
+
+    // Organic blinking & eyebrow furrow — half-rate beyond 28m
+    if (updateMicro) {
+      e.blinkTimer -= microDt;
+      if (e.blinkTimer <= 0) {
+        e.blinkPhase = 1.0;
+        e.blinkTimer = Math.random() < 0.12 ? rand(0.24, 0.42) : rand(2.5, 5.5);
+      }
+      if (e.blinkPhase > 0) {
+        e.blinkPhase = Math.max(0, e.blinkPhase - microDt / 0.14);
+      }
+      const blinkClose = Math.max(
+        Math.sin(e.blinkPhase * Math.PI),
+        flK > 0.35 ? 0.9 : 0,
+        blindW * 0.96
+      );
+      const lidScaleY = lerp(0.16, 1.04, blinkClose);
+      const lidY = lerp(0.0115, 0.0062, blinkClose);
+      e.eyelidL.scale.set(1.14, lidScaleY, 0.82);
+      e.eyelidR.scale.set(1.14, lidScaleY, 0.82);
+      e.eyelidL.position.y = lidY;
+      e.eyelidR.position.y = lidY;
+
+      // Subtle eyebrow furrow when alerted, aiming, wounded, or blinded
+      const furrow = clamp((alerted ? 0.45 : 0) + aim * 0.35 + wounded * 0.55 + blindW * 0.7, 0, 1);
+      e.browL.rotation.z = -0.14 * furrow;
+      e.browR.rotation.z = 0.14 * furrow;
+      e.browL.position.y = 0.0205 - 0.0022 * furrow;
+      e.browR.position.y = 0.0205 - 0.0022 * furrow;
+    }
 
     e.root.position.y = e.home.y;
     e.root.rotation.set(0, e.yaw, 0);
@@ -5388,9 +5424,7 @@ export class EnemyManager {
     }
 
     // look: head/spine turn toward the target when engaged, organic peripheral glances when idle/patrolling
-    const dxp = player.x - e.root.position.x;
-    const dzp = player.z - e.root.position.z;
-    const horiz = Math.max(1, Math.hypot(dxp, dzp));
+    const horiz = Math.max(1, Math.sqrt(distSq));
     const aimPitch = Math.atan2(clamp(player.y - 1.3, -2, 2), horiz);
     let bearing = angDiff(e.yaw, Math.atan2(dxp, dzp));
     bearing = clamp(bearing, -1.2, 1.2);
@@ -5404,15 +5438,18 @@ export class EnemyManager {
     const gunPitchUp = -aimPitch * 0.25;
     const woundHunch = wounded * 0.145;
 
-    // Visible ribcage/chest breathing expansion & shoulder rise/fall
-    e.torsoMesh.scale.set(
-      1.24 * (1 + breathWave * 0.018 * breathAmp),
-      1.0 + breathWave * 0.008 * breathAmp,
-      0.78 * (1 + breathWave * 0.032 * breathAmp)
-    );
-    const shBreath = breathWave * 0.0068 * breathAmp;
-    e.shoulderL.position.y = 0.44 + shBreath - (e.limpSide < 0 ? wounded * 0.014 : 0);
-    e.shoulderR.position.y = 0.44 + shBreath - (e.limpSide > 0 ? wounded * 0.014 : 0);
+    // Visible ribcage/chest breathing expansion & shoulder rise/fall — half-rate beyond 28m
+    if (updateMicro) {
+      e.torsoMesh.scale.set(
+        1.24 * (1 + breathWave * 0.018 * breathAmp),
+        1.0 + breathWave * 0.008 * breathAmp,
+        0.78 * (1 + breathWave * 0.032 * breathAmp)
+      );
+      const shBreath = breathWave * 0.0068 * breathAmp;
+      e.shoulderL.position.y = 0.44 + shBreath - (e.limpSide < 0 ? wounded * 0.014 : 0);
+      e.shoulderR.position.y = 0.44 + shBreath - (e.limpSide > 0 ? wounded * 0.014 : 0);
+      e.lodShoulderSway = Math.sin(2 * Math.PI * p0 + 0.4) * 0.018 * w + ws * 0.025;
+    }
 
     if (this.zombieMode) {
       // Infected posture: hunched spine, eerie tilted twitching head, outstretched clawing arms + frantic melee lunge swipes
@@ -5432,10 +5469,12 @@ export class EnemyManager {
       const shambleYaw = Math.cos(elapsed * (isSprinter ? 8.0 : 3.6) + e.index * 1.3) * 0.12;
 
       // Wide unblinking infected stare
-      e.eyelidL.scale.set(1.14, 0.1, 0.82);
-      e.eyelidR.scale.set(1.14, 0.1, 0.82);
-      e.eyelidL.position.y = 0.0125;
-      e.eyelidR.position.y = 0.0125;
+      if (updateMicro) {
+        e.eyelidL.scale.set(1.14, 0.1, 0.82);
+        e.eyelidR.scale.set(1.14, 0.1, 0.82);
+        e.eyelidL.position.y = 0.0125;
+        e.eyelidR.position.y = 0.0125;
+      }
 
       e.chest.rotation.set(
         baseHunch + lean * 1.15 + lungePitch + woundHunch * 0.6 + e.flinchDir.y * 0.48 * flAmp + 0.14 * blindW,
@@ -5504,7 +5543,7 @@ export class EnemyManager {
     }
 
     const aimRaiseBlend = aim;
-    const shoulderWeightSway = Math.sin(2 * Math.PI * p0 + 0.4) * 0.018 * w + ws * 0.025;
+    const shoulderWeightSway = e.lodShoulderSway;
     const cheekWeldCant = 0.092 * aimRaiseBlend; // subtle right-cheek weld onto buttstock
     const cheekWeldNod = 0.034 * aimRaiseBlend;
 

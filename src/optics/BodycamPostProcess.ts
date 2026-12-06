@@ -1171,8 +1171,14 @@ export class BodycamPostProcess {
   private rtWidth = 1;
   private rtHeight = 1;
   private disposed = false;
+  private static readonly DEFAULT_ADS_STATE: AdsRenderState = {
+    adsBlend: 0,
+    opticType: 'iron',
+    focusAdsActive: false,
+  };
   private readonly prevCamQuat = new THREE.Quaternion();
   private readonly deltaQuat = new THREE.Quaternion();
+  private readonly relQuat = new THREE.Quaternion();
   private hasPrevCamQuat = false;
   private smoothedMotionX = 0;
   private smoothedMotionY = 0;
@@ -1341,7 +1347,7 @@ export class BodycamPostProcess {
     settings: BodycamSettings,
     turnVelocityX: number,
     muzzleFlashIntensity: number,
-    adsState: AdsRenderState = { adsBlend: 0, opticType: 'iron', focusAdsActive: false },
+    adsState: AdsRenderState = BodycamPostProcess.DEFAULT_ADS_STATE,
     traumaState?: TraumaRenderState,
   ): void {
     if (this.disposed) return;
@@ -1455,7 +1461,7 @@ export class BodycamPostProcess {
     let motionX = 0;
     let motionY = 0;
     if (this.hasPrevCamQuat) {
-      const rel = this.prevCamQuat.clone().invert().multiply(this.deltaQuat);
+      const rel = this.relQuat.copy(this.prevCamQuat).invert().multiply(this.deltaQuat);
       if (rel.w < 0) {
         rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
       }
