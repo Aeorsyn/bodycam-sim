@@ -8,6 +8,16 @@ import type {
 } from '../types/bodycam';
 import { createCityMaterialLibrary, type CityMaterialLibrary } from './CityTextures';
 import { createAtmosphericLife } from './AtmosphericLife';
+import {
+  buildAnatomicalPedestrian,
+  type AnatomicalPedestrianOptions,
+  type AnatomicalPedestrianRig,
+} from './AnatomicalHumanoid';
+import {
+  createDestructibleWallSystem,
+  type DestructibleWallSpec,
+} from './DestructibleWalls';
+import { createWorldHorizon } from './WorldHorizon';
 
 // ============================================================================
 // Exported Open-World Landmarks Contract (consumed by RpModeManager)
@@ -424,10 +434,7 @@ interface LightFixture {
 
 interface AnimatedPedestrian {
   root: THREE.Group;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
+  rig: AnatomicalPedestrianRig;
   waypoints: Array<[number, number]>;
   currentIdx: number;
   speed: number;
@@ -592,7 +599,9 @@ export function buildCityLevel(
             material === mats.policeCarPaint ||
             material === mats.carPaintDark ||
             material === mats.carPaintSilver ||
-            material === mats.vanPaint
+            material === mats.vanPaint ||
+            material === mats.yellowCabPaint ||
+            material === mats.castIronFacade
           ? 'metal'
           : 'concrete';
     group.add(mesh);
@@ -1104,6 +1113,169 @@ export function buildCityLevel(
     group.add(fe);
   };
 
+  // Classic 1900s NYC industrial rooftop steam / boiler exhaust stack
+  const steamStackPipeGeo = new THREE.CylinderGeometry(0.24, 0.3, 3.6, 10);
+  const steamStackCapGeo = new THREE.ConeGeometry(0.42, 0.32, 10);
+  const addSteamStack = (x: number, y: number, z: number): void => {
+    const ss = new THREE.Group();
+    ss.position.set(x, y, z);
+    const base = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.65, 1.1), mats.bodegaBrick);
+    base.position.y = 0.325;
+    ss.add(base);
+    const pipe = new THREE.Mesh(steamStackPipeGeo, mats.darkMetal);
+    pipe.position.y = 2.4;
+    ss.add(pipe);
+    const cap = new THREE.Mesh(steamStackCapGeo, mats.darkMetal);
+    cap.position.y = 4.42;
+    ss.add(cap);
+    group.add(ss);
+  };
+
+  // 1900s NYC Row-Building Builder (brownstone / SoHo cast-iron / brick / limestone)
+  const addNycRowBuilding = (opts: {
+    x1: number;
+    x2: number;
+    z1: number;
+    z2: number;
+    height: number;
+    facadeMat: THREE.Material;
+    faceDir: 'north' | 'south' | 'east' | 'west';
+    fireEscape?: boolean;
+    waterTower?: boolean;
+    steamStack?: boolean;
+    stoops?: boolean;
+    tag?: string;
+  }): void => {
+    const w = opts.x2 - opts.x1;
+    const d = opts.z2 - opts.z1;
+    const cx = (opts.x1 + opts.x2) * 0.5;
+    const cz = (opts.z1 + opts.z2) * 0.5;
+    const H = opts.height;
+
+    // Main architectural body
+    addBox(w, H, d, cx, H * 0.5, cz, opts.facadeMat, {
+      tileSize: 3.4,
+      tag: opts.tag ?? 'nyc-row-building',
+      castShadow: true,
+      receiveShadow: true,
+    });
+
+    // Ornate projecting 1900s terracotta roof cornice & mid-floor belt molding
+    addBox(w + 0.62, 0.44, d + 0.62, cx, H + 0.22, cz, mats.terracottaTrim, {
+      tileSize: 2.2,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+    addBox(w + 0.34, 0.24, d + 0.34, cx, H * 0.48, cz, mats.terracottaTrim, {
+      tileSize: 2.4,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+    // Rusticated stone plinth base
+    addBox(w + 0.16, 1.35, d + 0.16, cx, 0.675, cz, mats.nycBrownstone, {
+      tileSize: 2.8,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+
+    // Front facade window bays with carved terracotta arched lintels & stone sills
+    const isZFace = opts.faceDir === 'north' || opts.faceDir === 'south';
+    const span = isZFace ? w : d;
+    const bays = Math.max(2, Math.floor(span / 3.4));
+    const stories = Math.max(2, Math.floor((H - 2.0) / 3.1));
+    const faceSign = opts.faceDir === 'south' || opts.faceDir === 'east' ? 1 : -1;
+    const faceCoord = isZFace
+      ? faceSign > 0
+        ? opts.z2 + 0.08
+        : opts.z1 - 0.08
+      : faceSign > 0
+        ? opts.x2 + 0.08
+        : opts.x1 - 0.08;
+
+    for (let st = 0; st < stories; st++) {
+      const wy = 2.6 + st * 3.05;
+      if (wy + 1.2 > H) break;
+      for (let b = 0; b < bays; b++) {
+        const frac = (b + 0.5) / bays - 0.5;
+        const offset = frac * (span - 1.6);
+        const wx = isZFace ? cx + offset : faceCoord;
+        const wz = isZFace ? faceCoord : cz + offset;
+        const gw = isZFace ? 1.45 : 0.14;
+        const gd = isZFace ? 0.14 : 1.45;
+        addBox(gw, 1.85, gd, wx, wy, wz, mats.storefrontGlass, {
+          collide: false,
+          shootable: false,
+          castShadow: false,
+        });
+        // Projecting terracotta arched window lintel & sill
+        const lw = isZFace ? 1.72 : 0.24;
+        const ld = isZFace ? 0.24 : 1.72;
+        addBox(lw, 0.26, ld, wx, wy + 1.04, wz, mats.terracottaTrim, {
+          collide: false,
+          shootable: false,
+          castShadow: false,
+        });
+        addBox(lw, 0.14, ld, wx, wy - 0.98, wz, mats.terracottaTrim, {
+          collide: false,
+          shootable: false,
+          castShadow: false,
+        });
+      }
+    }
+
+    // Classic exterior zig-zag steel fire escape on street-facing facade
+    if (opts.fireEscape) {
+      const feRot =
+        opts.faceDir === 'south'
+          ? 0
+          : opts.faceDir === 'north'
+            ? Math.PI
+            : opts.faceDir === 'east'
+              ? Math.PI * 0.5
+              : -Math.PI * 0.5;
+      const feX = isZFace ? cx + span * 0.18 : faceCoord;
+      const feZ = isZFace ? faceCoord : cz + span * 0.18;
+      addFireEscape(feX, 3.2, feZ, feRot, Math.min(3, Math.max(2, stories)));
+    }
+
+    // Decorative front stoop & wrought-iron railings
+    if (opts.stoops) {
+      const stoopCoord = isZFace
+        ? faceSign > 0
+          ? opts.z2 + 0.55
+          : opts.z1 - 0.55
+        : faceSign > 0
+          ? opts.x2 + 0.55
+          : opts.x1 - 0.55;
+      const sx = isZFace ? cx - span * 0.18 : stoopCoord;
+      const sz = isZFace ? stoopCoord : cz - span * 0.18;
+      addBox(isZFace ? 2.4 : 1.1, 0.42, isZFace ? 1.1 : 2.4, sx, 0.21, sz, mats.nycBrownstone, {
+        collide: false,
+        shootable: false,
+      });
+      // Wrought-iron balustrade posts & rails
+      for (const side of [-1.1, 1.1]) {
+        const rx = isZFace ? sx + side : sx;
+        const rz = isZFace ? sz : sz + side;
+        addBox(isZFace ? 0.08 : 1.15, 0.92, isZFace ? 1.15 : 0.08, rx, 0.68, rz, mats.darkMetal, {
+          collide: false,
+          shootable: false,
+        });
+      }
+    }
+
+    // Rooftop timber water tower, steam stack & HVAC
+    if (opts.waterTower) {
+      addWaterTower(cx - w * 0.2, H, cz - d * 0.15);
+    }
+    if (opts.steamStack) {
+      addSteamStack(cx + w * 0.24, H, cz + d * 0.18);
+    }
+  };
+
   // ==========================================================================
   // 1. OPEN-WORLD GROUND, ASPHALT ROADS, MARKINGS, CROSSWALKS & SIDEWALKS
   // ==========================================================================
@@ -1337,19 +1509,21 @@ export function buildCityLevel(
       col.updateMatrixWorld(true);
       colliders.push({ box: new THREE.Box3().setFromObject(col), tag: 'bank-column' });
     }
-    // Portico pediment overhang & architectural roof cornice
-    addBox(18.5, 0.65, 2.6, 26, H - 0.15, -13.1, mats.bankLimestone, { collide: false });
-    addBox(21.2, 0.34, 21.2, 26, H + 0.52, -24, mats.bankLimestone, { collide: false, shootable: false });
+    // Portico pediment overhang & architectural terracotta roof cornice
+    addBox(18.5, 0.65, 2.6, 26, H - 0.15, -13.1, mats.terracottaTrim, { collide: false });
+    addBox(21.2, 0.34, 21.2, 26, H + 0.52, -24, mats.terracottaTrim, { collide: false, shootable: false });
     addBox(20.9, 0.12, 20.9, 26, H + 0.72, -24, mats.brassTrim, { collide: false, shootable: false });
-    // Rooftop HVAC & classic timber water tower
+    // Rooftop HVAC, classic timber water tower & steam stack
     addRooftopHvac(21.5, H + 0.45, -28.5, 0);
     addRooftopHvac(31.0, H + 0.45, -27.5, Math.PI * 0.5);
     addWaterTower(31.8, H + 0.45, -18.5);
+    addSteamStack(19.2, H + 0.45, -20.5);
 
-    // Recessed exterior side windows with warm interior depth
+    // Recessed exterior side windows with terracotta arched lintels
     for (const wz of [-28.5, -24.5, -16.5]) {
       addBox(0.24, 2.5, 2.2, 15.86, 3.8, wz, mats.darkMetal, { collide: false });
       addBox(0.14, 2.2, 1.9, 15.8, 3.8, wz, mats.storefrontGlass, { collide: false });
+      addBox(0.32, 0.28, 2.45, 15.82, 5.15, wz, mats.terracottaTrim, { collide: false });
     }
 
     // Glowing "FIRST NATIONAL BANK" facade sign
@@ -1436,8 +1610,9 @@ export function buildCityLevel(
     addPottedPlant(28.8, 0, -14.9, 1.05);
 
     // Open Steel Vault Chamber (X: 21..31, Z: -33..-27) with 3.4m wide open vault entrance at Z=-27
+    // West flank leaves a 2.8m cutout (Z -31.6..-28.8) filled by breachable concrete destructible wall!
     addWallXWithDoor(21, 31, -27, 26, 3.4, 3.2, 4.4, 0.48, mats.darkMetal, 'bank-vault');
-    addWallZ(-33.6, -27, 21, 0.45, 0, 4.4, mats.darkMetal, 2.5, 'bank-vault');
+    addWallZWithDoor(-33.6, -27, 21, -30.2, 2.8, 3.8, 4.4, 0.45, mats.darkMetal, 'bank-vault');
     addWallZ(-33.6, -27, 31, 0.45, 0, 4.4, mats.darkMetal, 2.5, 'bank-vault');
     // Swung-open circular/heavy vault door leaf on left jamb
     addBox(0.32, 2.7, 1.85, 23.8, 1.35, -26.1, mats.darkMetal, {
@@ -2129,6 +2304,316 @@ export function buildCityLevel(
   }
 
   // ==========================================================================
+  // 9D. ENTERABLE 1900s NYC BROWNSTONE WALK-UP APARTMENT BUILDING
+  //     East-North Broad St Avenue Row: X 16..34, Z -52..-37 (3-Story Townhouse)
+  //     Wide 3.4m street doorway at X=16, Z=-44.5; tiled vestibule foyer,
+  //     mahogany staircase rail, lavishly furnished living room & master bedroom!
+  // ==========================================================================
+  {
+    const H = 10.6;
+    const T = 0.42;
+    // Warm hardwood living/bedroom floor + polished marble tiled vestibule foyer
+    addBox(17.6, 0.06, 14.6, 25.0, 0.03, -44.5, mats.mahoganyWood, {
+      tileSize: 2.6,
+      collide: false,
+      castShadow: false,
+    });
+    addBox(4.4, 0.065, 5.2, 18.4, 0.035, -44.5, mats.bankMarble, {
+      tileSize: 1.8,
+      collide: false,
+      castShadow: false,
+    });
+    // Interior ground-floor ceiling slab + roof slab
+    addBox(18.0, 0.24, 15.0, 25.0, 4.15, -44.5, mats.terracottaTrim, {
+      collide: false,
+      shootable: false,
+    });
+    addBox(18.6, 0.45, 15.6, 25.0, H + 0.22, -44.5, mats.nycBrownstone, { collide: false });
+
+    // Ornate projecting terracotta cornice, mid-story belt courses, water tower & steam stack
+    addBox(19.2, 0.44, 16.2, 25.0, H + 0.56, -44.5, mats.terracottaTrim, {
+      tileSize: 2.2,
+      collide: false,
+      shootable: false,
+    });
+    addBox(18.5, 0.22, 15.5, 25.0, 4.28, -44.5, mats.terracottaTrim, {
+      collide: false,
+      shootable: false,
+    });
+    addBox(18.5, 0.22, 15.5, 25.0, 7.45, -44.5, mats.terracottaTrim, {
+      collide: false,
+      shootable: false,
+    });
+    addWaterTower(29.8, H + 0.45, -48.2);
+    addSteamStack(21.5, H + 0.45, -49.5);
+
+    // Exterior Brownstone walls:
+    // West facade (Broad St): wide 3.4m doorway at Z=-44.5
+    // South alley wall (Z=-37): 3.4m cutout at X=26 filled by breachable brick destructible wall!
+    addWallZWithDoor(-52, -37, 16, -44.5, 3.4, 3.3, H, T, mats.nycBrownstone, 'brownstone-wall');
+    addWallXWithDoor(16, 34, -37, 26.0, 3.4, 3.4, H, T, mats.nycBrownstone, 'brownstone-wall');
+    addWallX(16, 34, -52, T, 0, H, mats.nycBrownstone, 3.0, 'brownstone-wall');
+    addWallZ(-52, -37, 34, T, 0, H, mats.nycBrownstone, 3.0, 'brownstone-wall');
+
+    // Classic NYC Brownstone Stoop Cheeks & Wrought-Iron Railings flanking the entrance (walkable flush at Y=0)
+    for (const sz of [-46.65, -42.35]) {
+      addBox(1.35, 0.68, 0.44, 15.25, 0.34, sz, mats.nycBrownstone, { tag: 'brownstone-stoop' });
+      addBox(1.42, 0.08, 0.52, 15.25, 0.72, sz, mats.terracottaTrim, { collide: false });
+      // Wrought-iron balustrade rail & newel posts
+      addBox(1.32, 0.06, 0.06, 15.25, 1.32, sz, mats.darkMetal, { collide: false });
+      for (const px of [14.68, 15.25, 15.8]) {
+        addBox(0.06, 0.66, 0.06, px, 1.02, sz, mats.darkMetal, { collide: false });
+      }
+    }
+    // Carved terracotta doorway pediment lintel & upper-story arched window bays
+    addBox(0.42, 0.38, 4.3, 15.72, 3.58, -44.5, mats.terracottaTrim, { collide: false });
+    for (const wy of [5.65, 8.65]) {
+      for (const wz of [-49.2, -46.0, -43.0, -39.8]) {
+        addBox(0.16, 1.95, 1.48, 15.76, wy, wz, mats.storefrontGlass, {
+          collide: false,
+          shootable: false,
+        });
+        addBox(0.28, 0.28, 1.76, 15.72, wy + 1.08, wz, mats.terracottaTrim, {
+          collide: false,
+          shootable: false,
+        });
+        addBox(0.24, 0.14, 1.68, 15.74, wy - 1.02, wz, mats.terracottaTrim, {
+          collide: false,
+          shootable: false,
+        });
+      }
+    }
+    // Exterior zig-zag steel fire escape on Broad St facade (north bay)
+    addFireEscape(15.72, 3.8, -49.2, -Math.PI * 0.5, 2);
+
+    // Classic brass-framed NYC Brownstone address plaque signboard
+    addSignboard(
+      '142 BROAD ST',
+      'BROWNSTONE WALK-UP  •  EST. 1904',
+      '#1a1410',
+      '#d4a854',
+      '#f8e8c4',
+      'rgba(228, 180, 88, 0.85)',
+      0xdca84c,
+      4.8,
+      1.05,
+      15.68,
+      4.25,
+      -44.5,
+      -Math.PI * 0.5
+    );
+
+    // --- Vestibule Foyer (X 16.4..20.4, Z -47..-42) ---
+    // Brass apartment mailbox bank on North vestibule wall + potted palm
+    addBox(1.5, 0.95, 0.18, 18.2, 1.45, -51.65, mats.brassTrim, { collide: false });
+    addPottedPlant(17.1, 0, -47.6, 1.05);
+    addPottedPlant(17.1, 0, -41.4, 1.05);
+
+    // --- Interior Mahogany Staircase & Balustrade Rail along North Wall (Z -51.4..-49.6) ---
+    for (let step = 0; step < 8; step++) {
+      addBox(0.42, 0.24 + step * 0.24, 1.45, 21.8 + step * 0.42, (0.24 + step * 0.24) * 0.5, -50.85, mats.mahoganyWood, {
+        collide: false,
+        shootable: false,
+      });
+    }
+    // Sloped mahogany handrail & turned brass balusters
+    const stairRail = addBox(3.6, 0.08, 0.08, 23.3, 2.05, -50.15, mats.mahoganyWood, {
+      collide: false,
+      shootable: false,
+    });
+    stairRail.rotation.z = 0.52;
+    for (let b = 0; b < 7; b++) {
+      addBox(0.05, 1.0, 0.05, 21.85 + b * 0.48, 0.72 + b * 0.24, -50.15, mats.brassTrim, {
+        collide: false,
+        shootable: false,
+      });
+    }
+
+    // --- Richly Furnished Living Room (X 20.6..26.5, Z -49..-37.5) ---
+    const brownstoneRug = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 3.8), mats.rugPersian);
+    brownstoneRug.rotation.x = -Math.PI * 0.5;
+    brownstoneRug.position.set(23.6, 0.068, -41.6);
+    brownstoneRug.receiveShadow = true;
+    group.add(brownstoneRug);
+
+    // Plush burgundy velvet sofa + mahogany trim & low coffee table with sculpted ceramic vase
+    addBox(3.1, 0.46, 1.02, 23.6, 0.23, -39.2, mats.velvetFabric, { tag: 'brownstone-sofa' });
+    addBox(3.1, 0.9, 0.24, 23.6, 0.45, -38.76, mats.velvetFabric, { collide: false });
+    addBox(0.24, 0.64, 1.02, 22.15, 0.32, -39.2, mats.mahoganyWood, { collide: false });
+    addBox(0.24, 0.64, 1.02, 25.05, 0.32, -39.2, mats.mahoganyWood, { collide: false });
+
+    addBox(1.85, 0.44, 0.92, 23.6, 0.22, -41.4, mats.mahoganyWood, { tag: 'brownstone-table' });
+    addCeramicVase(23.2, 0.44, -41.4, 0, 0.78);
+    addBox(0.38, 0.08, 0.28, 24.0, 0.48, -41.35, mats.velvetFabric, { collide: false });
+
+    // Stocked mahogany bookshelf along West-South living wall (X 17.5..20.2, Z -37.65)
+    addBox(2.6, 2.35, 0.52, 18.8, 1.175, -37.65, mats.mahoganyWood, { tag: 'brownstone-bookshelf' });
+    const bsBookMats = [mats.velvetFabric, newsBlueMat, cashGreenMat, mats.brassTrim, vaseTerracottaMat];
+    for (let shelf = 0; shelf < 4; shelf++) {
+      for (let bk = 0; bk < 5; bk++) {
+        addBox(0.32, 0.32, 0.24, 17.85 + bk * 0.46, 0.42 + shelf * 0.52, -37.82, bsBookMats[(shelf + bk) % bsBookMats.length], {
+          collide: false,
+          shootable: false,
+          castShadow: false,
+        });
+      }
+    }
+
+    // Framed oil paintings, marble pedestals with ceramic vases & warm brass floor lamps
+    addFramedPainting(16.28, 2.35, -39.5, Math.PI * 0.5, 1.85, 1.28, 1, true);
+    addFramedPainting(16.28, 2.35, -49.2, Math.PI * 0.5, 1.85, 1.28, 0, true);
+    addFramedPainting(23.6, 2.45, -51.72, 0, 2.1, 1.38, 2, true);
+    addBox(0.5, 0.92, 0.5, 25.8, 0.46, -48.6, mats.bankMarble, { tag: 'brownstone-pedestal' });
+    addCeramicVase(25.8, 0.92, -48.6, 1, 1.05);
+    addFloorLamp(21.4, -38.8);
+    addFloorLamp(25.8, -38.8);
+
+    // --- Master Bedroom (X 27.5..33.6, Z -51.5..-37.5) ---
+    // Separated from Living Room at X=27.0 by destructible drywall partition (open doorway Z -48..-44)
+    const bedRug = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 3.6), mats.rugPersian);
+    bedRug.rotation.x = -Math.PI * 0.5;
+    bedRug.position.set(30.6, 0.068, -43.5);
+    bedRug.receiveShadow = true;
+    group.add(bedRug);
+
+    // Queen mahogany bedframe + mattress + crimson velvet quilt + pillows
+    addBox(2.25, 0.42, 1.9, 32.1, 0.21, -43.5, mats.mahoganyWood, { tag: 'brownstone-bed' });
+    addBox(0.18, 1.35, 2.0, 33.25, 0.675, -43.5, mats.mahoganyWood, { collide: false });
+    addBox(2.1, 0.24, 1.78, 32.05, 0.54, -43.5, mattressMat, { collide: false });
+    addBox(1.42, 0.12, 1.8, 31.7, 0.68, -43.5, mats.velvetFabric, { collide: false });
+    addBox(0.42, 0.14, 0.62, 32.82, 0.72, -43.0, stashWrapMat, { collide: false });
+    addBox(0.42, 0.14, 0.62, 32.82, 0.72, -44.0, stashWrapMat, { collide: false });
+
+    // Flanking mahogany nightstands with warm bedside lamps
+    for (const nz of [-41.8, -45.2]) {
+      addBox(0.58, 0.58, 0.58, 32.95, 0.29, nz, mats.mahoganyWood, { collide: false });
+      addBox(0.14, 0.22, 0.14, 32.95, 0.69, nz, mats.brassTrim, { collide: false });
+      addBox(0.26, 0.24, 0.26, 32.95, 0.9, nz, lampShadeWarmMat, { collide: false });
+    }
+    // Bedroom dresser, framed painting, ceramic vase & floor lamp
+    addBox(2.1, 0.92, 0.65, 30.8, 0.46, -51.1, mats.mahoganyWood, { tag: 'brownstone-dresser' });
+    addCeramicVase(30.8, 0.92, -51.1, 2, 0.85);
+    addFramedPainting(33.72, 2.35, -43.5, -Math.PI * 0.5, 1.9, 1.3, 5, true);
+    addFloorLamp(32.8, -38.4);
+
+    // Warm residential ceiling lights
+    addCeilingLight(21.5, 3.85, -44.5, 0xffe0ad, 20, 18, 'interior');
+    addCeilingLight(30.5, 3.85, -43.5, 0xffdca0, 16, 16, 'interior');
+  }
+
+  // ==========================================================================
+  // 9E. ICONIC 1900s–MODERN NYC ROW-BUILDING STREETSCAPE
+  //     Continuous brownstone, brick & SoHo cast-iron avenue blocks lining
+  //     North-West, North-East, East Alley, South-West & South-East frontages
+  // ==========================================================================
+  // North-West Row (strictly north of PRISON_BOUNDS minZ=-44.5)
+  addNycRowBuilding({
+    x1: -46,
+    x2: -34,
+    z1: -53.8,
+    z2: -46.8,
+    height: 12.6,
+    facadeMat: mats.bodegaBrick,
+    faceDir: 'south',
+    fireEscape: true,
+    waterTower: true,
+  });
+  addNycRowBuilding({
+    x1: -34,
+    x2: -23,
+    z1: -53.8,
+    z2: -46.8,
+    height: 11.2,
+    facadeMat: mats.nycBrownstone,
+    faceDir: 'south',
+    stoops: true,
+  });
+  addNycRowBuilding({
+    x1: -23,
+    x2: -12,
+    z1: -53.8,
+    z2: -46.8,
+    height: 13.8,
+    facadeMat: mats.castIronFacade,
+    faceDir: 'south',
+    fireEscape: true,
+    steamStack: true,
+  });
+
+  // North-East Row (adjacent east of Enterable Brownstone)
+  addNycRowBuilding({
+    x1: 35.0,
+    x2: 44.2,
+    z1: -53.5,
+    z2: -37.0,
+    height: 13.4,
+    facadeMat: mats.castIronFacade,
+    faceDir: 'south',
+    fireEscape: true,
+    waterTower: true,
+  });
+  addNycRowBuilding({
+    x1: 44.2,
+    x2: 53.5,
+    z1: -53.5,
+    z2: -37.0,
+    height: 11.8,
+    facadeMat: mats.bodegaBrick,
+    faceDir: 'south',
+    steamStack: true,
+  });
+
+  // East Alley Brownstone Tenement Row (east of Bank, clear of dumpster & parked sedan)
+  addNycRowBuilding({
+    x1: 44.0,
+    x2: 53.5,
+    z1: -34.0,
+    z2: -14.0,
+    height: 12.2,
+    facadeMat: mats.nycBrownstone,
+    faceDir: 'west',
+    fireEscape: true,
+    stoops: true,
+  });
+
+  // South-West Avenue Cast-Iron & Brownstone Row (south of Drug House, west of Metro PD)
+  addNycRowBuilding({
+    x1: -48.0,
+    x2: -33.5,
+    z1: 38.0,
+    z2: 53.5,
+    height: 12.8,
+    facadeMat: mats.castIronFacade,
+    faceDir: 'north',
+    waterTower: true,
+  });
+  addNycRowBuilding({
+    x1: -33.5,
+    x2: -18.5,
+    z1: 38.0,
+    z2: 53.5,
+    height: 11.2,
+    facadeMat: mats.nycBrownstone,
+    faceDir: 'north',
+    fireEscape: true,
+    stoops: true,
+  });
+
+  // South-East SoHo Cast-Iron Loft Block (east of Gunsmith, south of Helipad)
+  addNycRowBuilding({
+    x1: 36.5,
+    x2: 53.5,
+    z1: 36.5,
+    z2: 53.5,
+    height: 13.0,
+    facadeMat: mats.castIronFacade,
+    faceDir: 'north',
+    fireEscape: true,
+    waterTower: true,
+    steamStack: true,
+  });
+
+  // ==========================================================================
   // 10. STREETLAMPS (WITH VOLUMETRIC CONES), TRAFFIC LIGHTS & URBAN PROPS
   // ==========================================================================
   const poleGeo = new THREE.CylinderGeometry(0.11, 0.15, 6.2, 10);
@@ -2297,7 +2782,7 @@ export function buildCityLevel(
     x: number,
     z: number,
     rotY: number,
-    kind: 'police' | 'sedan_dark' | 'sedan_silver' | 'van'
+    kind: 'police' | 'sedan_dark' | 'sedan_silver' | 'van' | 'taxi'
   ): void => {
     const vGroup = new THREE.Group();
     vGroup.position.set(x, 0, z);
@@ -2311,11 +2796,13 @@ export function buildCityLevel(
     const bodyMat =
       kind === 'police'
         ? mats.policeCarPaint
-        : kind === 'sedan_dark'
-          ? mats.carPaintDark
-          : kind === 'sedan_silver'
-            ? mats.carPaintSilver
-            : mats.vanPaint;
+        : kind === 'taxi'
+          ? mats.yellowCabPaint
+          : kind === 'sedan_dark'
+            ? mats.carPaintDark
+            : kind === 'sedan_silver'
+              ? mats.carPaintSilver
+              : mats.vanPaint;
 
     const lower = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, bodyL), bodyMat);
     lower.position.y = 0.34 + bodyH * 0.5;
@@ -2345,6 +2832,21 @@ export function buildCityLevel(
         const w = new THREE.Mesh(wheelGeo, mats.darkMetal);
         w.position.set(wx, 0.34, wz);
         vGroup.add(w);
+      }
+    }
+
+    // Classic NYC Yellow Cab Roof Medallion Light & Side Checker Trim
+    if (kind === 'taxi') {
+      const taxiSign = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.24), amberSignalMat);
+      taxiSign.position.set(0, 1.84, -0.15);
+      vGroup.add(taxiSign);
+      for (const side of [-1, 1]) {
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(0.03, 0.12, bodyL * 0.82),
+          mats.darkMetal
+        );
+        stripe.position.set(side * (bodyW * 0.5 + 0.01), 0.78, 0);
+        vGroup.add(stripe);
       }
     }
 
@@ -2386,6 +2888,10 @@ export function buildCityLevel(
   buildVehicle(-6.8, 23.5, 0.12, 'police');
   buildVehicle(6.8, 23.5, -0.12, 'police');
   buildVehicle(6.6, -18.5, 0, 'police');
+  // Classic Yellow NYC Taxi Cabs parked along Broad St & Harbor Blvd curbs
+  buildVehicle(6.4, -36.5, 0, 'taxi');
+  buildVehicle(26.0, 6.8, Math.PI * 0.5, 'taxi');
+  buildVehicle(-6.6, 17.5, Math.PI, 'taxi');
   // Parked Sedans & Delivery Vans
   buildVehicle(39.8, -16.5, 0, 'sedan_dark');
   buildVehicle(36.2, 22.0, Math.PI * 0.5, 'sedan_silver');
@@ -2506,96 +3012,217 @@ export function buildCityLevel(
   }
 
   // ==========================================================================
-  // 11. 10 AMBIENT WALKING CIVILIAN PEDESTRIANS (PROCEDURAL SIDEWALK LOOPS)
+  // 11. 14 ANATOMICAL HUMANOID CIVILIAN PEDESTRIANS (BUSY NYC AVENUE SIDEWALKS)
   // ==========================================================================
   const pedestrians: AnimatedPedestrian[] = [];
-  const pedHeadGeo = new THREE.BoxGeometry(0.24, 0.26, 0.24);
-  const pedTorsoGeo = new THREE.BoxGeometry(0.42, 0.58, 0.24);
-  const pedLimbGeo = new THREE.BoxGeometry(0.14, 0.56, 0.14);
 
-  const skinMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc99c7c, roughness: 0.72 }));
-  const pantMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x22262d, roughness: 0.85 }));
-  const jacketColors = [
-    0x2c3c52, // navy hoodie
-    0x6e2828, // crimson bomber
-    0x3b4836, // olive parka
-    0x1e2024, // charcoal suit
-    0x7c5a38, // tan trench
-    0x483254, // plum streetwear
-    0x2c4a52, // teal windbreaker
-    0x5a4c3e, // brown leather
-    0x333840, // slate blazer
-    0x7a382c, // rust jacket
+  const pedProfiles: AnatomicalPedestrianOptions[] = [
+    { skinTone: 0xd6a682, shirtColor: 0xd8dce4, pantsColor: 0x1d222b, coatColor: 0x252d3a, hairColor: 0x1f1916, hasCoat: true, heightScale: 1.03 },
+    { skinTone: 0x8d5b3e, shirtColor: 0xc2b8a8, pantsColor: 0x262422, coatColor: 0x6b2824, hairColor: 0x121010, hasCoat: true, heightScale: 0.96 },
+    { skinTone: 0xe2b898, shirtColor: 0x3b4e3e, pantsColor: 0x2c3038, coatColor: 0x4a5240, hairColor: 0x5c3e26, hasCoat: true, heightScale: 1.01 },
+    { skinTone: 0xc68f69, shirtColor: 0xe6e0d4, pantsColor: 0x1b1e24, coatColor: 0x1f2228, hairColor: 0x161414, hasCoat: true, heightScale: 1.06 },
+    { skinTone: 0xa6704e, shirtColor: 0xd8c8a8, pantsColor: 0x322b24, coatColor: 0x8a6844, hairColor: 0x1c1714, hasCoat: true, heightScale: 0.94 },
+    { skinTone: 0xdfb190, shirtColor: 0x483254, pantsColor: 0x222630, hairColor: 0x3a2618, hasCoat: false, heightScale: 0.98 },
+    { skinTone: 0x6c422c, shirtColor: 0x2c4a54, pantsColor: 0x1e2228, coatColor: 0x263a44, hairColor: 0x100e0e, hasCoat: true, heightScale: 1.05 },
+    { skinTone: 0xd09c78, shirtColor: 0x8a3a2c, pantsColor: 0x2a2826, coatColor: 0x5c4434, hairColor: 0x483220, hasCoat: true, heightScale: 0.97 },
+    { skinTone: 0xe8c2a6, shirtColor: 0x2c384a, pantsColor: 0x20242c, coatColor: 0x363c46, hairColor: 0x6c4e32, hasCoat: true, heightScale: 0.93 },
+    { skinTone: 0x9c6848, shirtColor: 0xc8a464, pantsColor: 0x24262b, hairColor: 0x181412, hasCoat: false, heightScale: 1.02 },
+    { skinTone: 0xcfa07e, shirtColor: 0x344458, pantsColor: 0x1d2026, coatColor: 0x243448, hairColor: 0x241b16, hasCoat: true, heightScale: 1.04 },
+    { skinTone: 0x7a4c34, shirtColor: 0xdcd4c6, pantsColor: 0x282a30, coatColor: 0x6e543a, hairColor: 0x141212, hasCoat: true, heightScale: 0.95 },
+    { skinTone: 0xddb08e, shirtColor: 0x642c34, pantsColor: 0x1f222a, hairColor: 0x2e2016, hasCoat: false, heightScale: 0.99 },
+    { skinTone: 0xb8825c, shirtColor: 0x364a42, pantsColor: 0x22252c, coatColor: 0x2c343c, hairColor: 0x1a1614, hasCoat: true, heightScale: 1.07 },
   ];
 
   const pedLoops: Array<Array<[number, number]>> = [
-    [[11.2, 14], [11.2, 26], [14.2, 26], [14.2, 14]],
-    [[11.2, -14], [11.2, -34], [14.2, -34], [14.2, -14]],
-    [[-11.2, -14], [-11.2, -36], [-14.2, -36], [-14.2, -14]],
-    [[-11.2, 14], [-11.2, 24], [-15.5, 24], [-15.5, 14]],
+    [[11.2, 14], [11.2, 26], [14.0, 26], [14.0, 14]],
+    [[11.2, -14], [11.2, -34], [14.0, -34], [14.0, -14]],
+    [[-11.2, -14], [-11.2, -36], [-14.0, -36], [-14.0, -14]],
+    [[-11.2, 14], [-11.2, 24], [-15.2, 24], [-15.2, 14]],
     [[16, 11.2], [36, 11.2], [36, 12.8], [16, 12.8]],
     [[-16, 11.2], [-34, 11.2], [-34, 13.2], [-16, 13.2]],
     [[16, -11.2], [38, -11.2], [38, -12.6], [16, -12.6]],
     [[-14.5, -11.2], [-38, -11.2], [-38, -12.6], [-14.5, -12.6]],
     [[38, -8], [38, 8], [41, 8], [41, -8]],
     [[-15.2, -8], [-15.2, 7], [-16.6, 7], [-16.6, -8]],
+    // 4 additional NYC avenue strollers (Brownstone north row, Broad St west north, PD plaza, SE avenue)
+    [[11.4, -36], [11.4, -50], [13.8, -50], [13.8, -36]],
+    [[-11.4, -38], [-11.4, -45.5], [-14.2, -45.5], [-14.2, -38]],
+    [[-8.5, 25.2], [8.5, 25.2], [8.5, 26.8], [-8.5, 26.8]],
+    [[13.6, 28], [13.6, 44], [15.4, 44], [15.4, 28]],
   ];
 
   pedLoops.forEach((waypoints, idx) => {
-    const jacketMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: jacketColors[idx % jacketColors.length],
-        roughness: 0.78,
-        metalness: 0.05,
-      })
-    );
-    const root = new THREE.Group();
-    root.position.set(waypoints[0][0], 0, waypoints[0][1]);
-    group.add(root);
-
-    const torso = new THREE.Mesh(pedTorsoGeo, jacketMat);
-    torso.position.y = 1.08;
-    torso.castShadow = true;
-    root.add(torso);
-
-    const head = new THREE.Mesh(pedHeadGeo, skinMat);
-    head.position.y = 1.54;
-    head.castShadow = true;
-    root.add(head);
-
-    const leftLeg = new THREE.Mesh(pedLimbGeo, pantMat);
-    leftLeg.position.set(-0.11, 0.52, 0);
-    leftLeg.castShadow = true;
-    root.add(leftLeg);
-
-    const rightLeg = new THREE.Mesh(pedLimbGeo, pantMat);
-    rightLeg.position.set(0.11, 0.52, 0);
-    rightLeg.castShadow = true;
-    root.add(rightLeg);
-
-    const leftArm = new THREE.Mesh(pedLimbGeo, jacketMat);
-    leftArm.position.set(-0.29, 1.04, 0);
-    root.add(leftArm);
-
-    const rightArm = new THREE.Mesh(pedLimbGeo, jacketMat);
-    rightArm.position.set(0.29, 1.04, 0);
-    root.add(rightArm);
+    const rig = buildAnatomicalPedestrian(pedProfiles[idx % pedProfiles.length]);
+    rig.root.position.set(waypoints[0][0], 0, waypoints[0][1]);
+    group.add(rig.root);
 
     pedestrians.push({
-      root,
-      leftLeg,
-      rightLeg,
-      leftArm,
-      rightArm,
+      root: rig.root,
+      rig,
       waypoints,
       currentIdx: 1,
-      speed: 1.25 + (idx % 4) * 0.16,
-      phase: idx * 1.1,
+      speed: 1.2 + (idx % 5) * 0.14,
+      phase: idx * 1.15,
     });
   });
 
   activePedestrianPositionsProvider = () =>
     pedestrians.map((p) => [p.root.position.x, 0, p.root.position.z]);
+
+  // ==========================================================================
+  // 11B. MULTI-LAYER DESTRUCTIBLE ARCHITECTURE (12 BREACHABLE WALLS)
+  //      Drywall, Brick & Rebar-Concrete walls with exposed studs, copper pipes,
+  //      hex bolts, screws, and gusset plates across all enterable buildings
+  // ==========================================================================
+  const destructibleSpecs: DestructibleWallSpec[] = [
+    // 1–3: 1900s Brownstone Walk-Up Apartment (interior drywall dividers + breachable south alley brick)
+    {
+      id: 'brownstone-living-bed',
+      position: [27.0, 0, -40.5],
+      width: 5.4,
+      height: 3.8,
+      thickness: 0.24,
+      rotationY: Math.PI * 0.5,
+      style: 'drywall',
+      maxHp: 90,
+    },
+    {
+      id: 'brownstone-foyer-divider',
+      position: [20.6, 0, -40.0],
+      width: 3.8,
+      height: 3.8,
+      thickness: 0.22,
+      rotationY: Math.PI * 0.5,
+      style: 'drywall',
+      maxHp: 85,
+    },
+    {
+      id: 'brownstone-alley-brick',
+      position: [26.0, 0, -37.0],
+      width: 3.4,
+      height: 3.4,
+      thickness: 0.34,
+      rotationY: 0,
+      style: 'brick',
+      maxHp: 140,
+    },
+    // 4–6: First National Bank (west/east office drywall partitions + concrete vault west-flank breach!)
+    {
+      id: 'bank-office-west',
+      position: [18.5, 0, -29.8],
+      width: 4.2,
+      height: 3.6,
+      thickness: 0.24,
+      rotationY: 0,
+      style: 'drywall',
+      maxHp: 95,
+    },
+    {
+      id: 'bank-office-east',
+      position: [33.5, 0, -29.8],
+      width: 4.2,
+      height: 3.6,
+      thickness: 0.24,
+      rotationY: 0,
+      style: 'drywall',
+      maxHp: 95,
+    },
+    {
+      id: 'bank-vault-flank-concrete',
+      position: [21.0, 0, -30.2],
+      width: 2.8,
+      height: 3.8,
+      thickness: 0.38,
+      rotationY: Math.PI * 0.5,
+      style: 'concrete',
+      maxHp: 185,
+    },
+    // 7–8: 24/7 Bodega back-office drywall & south storage brick wall
+    {
+      id: 'bodega-backoffice-drywall',
+      position: [28.4, 0, 16.8],
+      width: 4.4,
+      height: 3.5,
+      thickness: 0.24,
+      rotationY: 0,
+      style: 'drywall',
+      maxHp: 90,
+    },
+    {
+      id: 'bodega-storage-brick',
+      position: [28.4, 0, 27.4],
+      width: 4.4,
+      height: 3.5,
+      thickness: 0.28,
+      rotationY: 0,
+      style: 'brick',
+      maxHp: 135,
+    },
+    // 9–10: Alley Drug House interior stash divider & NW brick baffle
+    {
+      id: 'drughouse-stash-drywall',
+      position: [-25.8, 0, 29.2],
+      width: 3.6,
+      height: 3.4,
+      thickness: 0.24,
+      rotationY: Math.PI * 0.5,
+      style: 'drywall',
+      maxHp: 85,
+    },
+    {
+      id: 'drughouse-nw-brick',
+      position: [-32.4, 0, 18.8],
+      width: 3.8,
+      height: 3.4,
+      thickness: 0.28,
+      rotationY: 0,
+      style: 'brick',
+      maxHp: 130,
+    },
+    // 11: Enterprise Hub executive loft drywall partition
+    {
+      id: 'enterprise-loft-drywall',
+      position: [-29.2, 0, -5.8],
+      width: 4.4,
+      height: 3.8,
+      thickness: 0.24,
+      rotationY: Math.PI * 0.5,
+      style: 'drywall',
+      maxHp: 95,
+    },
+    // 12: Gunsmith // Armory backroom brick partition
+    {
+      id: 'gunsmith-backroom-brick',
+      position: [22.4, 0, 41.2],
+      width: 3.6,
+      height: 3.4,
+      thickness: 0.28,
+      rotationY: 0,
+      style: 'brick',
+      maxHp: 135,
+    },
+  ];
+
+  const destructibles = createDestructibleWallSystem(destructibleSpecs);
+  group.add(destructibles.group);
+  shootableMeshes.push(...destructibles.shootableMeshes);
+  colliders.push(...destructibles.colliders);
+
+  // Reusable raycaster for mapping bullet impact points onto destructible wall panels
+  const destructibleRaycaster = new THREE.Raycaster();
+  const destructibleRayOrigin = new THREE.Vector3();
+  const destructibleRayDir = new THREE.Vector3();
+
+  // ==========================================================================
+  // 11C. EARTH TERRAIN & DISTANT MOUNTAIN RANGE HORIZON
+  // ==========================================================================
+  const horizon = createWorldHorizon({
+    innerRadius: 68,
+    outerRadius: 380,
+    mountainHeight: 46,
+    preset: initialPreset,
+  });
+  group.add(horizon.group);
 
   // ==========================================================================
   // 12. ATMOSPHERIC LIFE (DUST, ALLEY MIST, MOTHS, PIGEONS, RATS, PLANTERS)
@@ -3062,6 +3689,7 @@ export function buildCityLevel(
       cone.visible = preset !== 'harsh_sun';
     }
     life.setLightingMood(preset);
+    horizon.setLightingPreset(preset);
   };
 
   // ==========================================================================
@@ -3228,7 +3856,7 @@ export function buildCityLevel(
       steamPosAttr.needsUpdate = true;
       steamColAttr.needsUpdate = true;
 
-      // 2. Ambient walking civilian pedestrians along sidewalk loops
+      // 2. Ambient walking anatomical humanoid pedestrians along NYC sidewalks
       for (const ped of pedestrians) {
         const [tx, tz] = ped.waypoints[ped.currentIdx];
         const dx = tx - ped.root.position.x;
@@ -3242,16 +3870,14 @@ export function buildCityLevel(
           ped.root.position.z += (dz / dist) * step;
           ped.root.rotation.y = Math.atan2(dx, dz);
         }
-        ped.phase += clampedDt * ped.speed * 4.4;
-        const swing = Math.sin(ped.phase) * 0.42;
-        ped.leftLeg.rotation.x = swing;
-        ped.rightLeg.rotation.x = -swing;
-        ped.leftArm.rotation.x = -swing * 0.7;
-        ped.rightArm.rotation.x = swing * 0.7;
+        ped.rig.updateStride(clampedDt, ped.speed, ped.phase);
       }
 
       // 3. Atmospheric particles, lamp moths, perched pigeons, alley rats & planters
       life.update(dt, elapsed);
+
+      // 3b. Multi-layer destructible wall debris & dust clouds
+      destructibles.update(clampedDt);
 
       // 4. Spring-hinge reactive steel targets
       const DOWN_ANGLE = -Math.PI * 0.48;
@@ -3297,6 +3923,19 @@ export function buildCityLevel(
       life.startleNear(hit.point, 22);
       spawnImpactBurst(hit.point, hit.normal, hit.isSteelTarget);
 
+      // Forward bullet impacts on destructible multi-layer walls to crack/shatter outer skins
+      if (!hit.isSteelTarget && destructibles.shootableMeshes.length > 0) {
+        destructibleRayDir.copy(hit.normal).normalize().negate();
+        destructibleRayOrigin.copy(hit.point).addScaledVector(hit.normal, 0.22);
+        destructibleRaycaster.set(destructibleRayOrigin, destructibleRayDir);
+        destructibleRaycaster.near = 0;
+        destructibleRaycaster.far = 0.65;
+        const dHits = destructibleRaycaster.intersectObjects(destructibles.shootableMeshes, false);
+        if (dHits.length > 0) {
+          destructibles.registerBulletHit(dHits[0].object, hit.point, 26);
+        }
+      }
+
       const decal = decalPool[decalCursor];
       decalCursor = (decalCursor + 1) % MAX_DECALS;
 
@@ -3337,6 +3976,11 @@ export function buildCityLevel(
       }
     },
 
+    registerBlastDamage(origin: THREE.Vector3, radius: number, power: number): void {
+      life.startleNear(origin, Math.max(24, radius * 3.5));
+      destructibles.registerBlast(origin, radius, power, colliders);
+    },
+
     setLightingPreset,
 
     resetTargets(): void {
@@ -3349,6 +3993,18 @@ export function buildCityLevel(
 
     dispose(): void {
       activePedestrianPositionsProvider = null;
+
+      for (const ped of pedestrians) {
+        group.remove(ped.root);
+        ped.rig.dispose();
+      }
+      pedestrians.length = 0;
+
+      group.remove(destructibles.group);
+      destructibles.dispose();
+
+      group.remove(horizon.group);
+      horizon.dispose();
 
       group.remove(life.group);
       life.dispose();
@@ -3379,7 +4035,12 @@ export function buildCityLevel(
   };
 
   // Freeze static world matrices so Three.js skips redundant per-frame matrix updates
-  const dynamicObjects = new Set<THREE.Object3D>([sunLight, life.group, steamPoints]);
+  const dynamicObjects = new Set<THREE.Object3D>([
+    sunLight,
+    life.group,
+    steamPoints,
+    destructibles.group,
+  ]);
   for (const ped of pedestrians) dynamicObjects.add(ped.root);
   for (const target of targetList) dynamicObjects.add(target.pivot);
   for (const decal of decalPool) dynamicObjects.add(decal);

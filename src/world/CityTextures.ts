@@ -33,6 +33,10 @@ export interface CityMaterialLibrary {
   wetPuddle: THREE.MeshStandardMaterial;
   corkBoard: THREE.MeshStandardMaterial;
   rugPersian: THREE.MeshStandardMaterial;
+  nycBrownstone: THREE.MeshStandardMaterial;
+  castIronFacade: THREE.MeshStandardMaterial;
+  terracottaTrim: THREE.MeshStandardMaterial;
+  yellowCabPaint: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -1703,6 +1707,294 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     );
   };
 
+  // ==========================================================================
+  // 21. nycBrownstone (1024) — carved rusticated 1900s NYC brownstone ashlar blocks
+  // ==========================================================================
+  const buildNycBrownstone = (): THREE.MeshStandardMaterial => {
+    const S = HERO_SIZE;
+    const rng = createRng(3021);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    // Recessed dark mortar bed
+    aCtx.fillStyle = '#382a23';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#282828';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#dcdcdc';
+    rCtx.fillRect(0, 0, S, S);
+
+    const rows = 8;
+    const cols = 4;
+    const rowH = S / rows;
+    const colW = S / cols;
+    const joint = 7;
+
+    for (let r = 0; r < rows; r++) {
+      const y = r * rowH;
+      const offset = (r & 1) === 1 ? colW * 0.5 : 0;
+      for (let c = -1; c <= cols; c++) {
+        const x = c * colW + offset;
+        const t = rng();
+        const red = Math.round(104 + t * 28);
+        const grn = Math.round(69 + t * 20);
+        const blu = Math.round(54 + t * 15);
+
+        // Outer beveled ashlar block face
+        aCtx.fillStyle = `rgb(${red}, ${grn}, ${blu})`;
+        aCtx.fillRect(x + joint * 0.5, y + joint * 0.5, colW - joint, rowH - joint);
+
+        // Chiseled top highlight & bottom shadow bevel for rusticated depth
+        aCtx.fillStyle = 'rgba(210, 170, 145, 0.18)';
+        aCtx.fillRect(x + joint * 0.5, y + joint * 0.5, colW - joint, 8);
+        aCtx.fillStyle = 'rgba(28, 16, 12, 0.34)';
+        aCtx.fillRect(x + joint * 0.5, y + rowH - joint * 0.5 - 9, colW - joint, 9);
+
+        // Heightfield: chamfered raised rusticated stone boss
+        const hBase = Math.round(156 + rng() * 34);
+        hCtx.fillStyle = `rgb(${hBase - 24}, ${hBase - 24}, ${hBase - 24})`;
+        hCtx.fillRect(x + joint * 0.5, y + joint * 0.5, colW - joint, rowH - joint);
+        hCtx.fillStyle = `rgb(${hBase}, ${hBase}, ${hBase})`;
+        hCtx.fillRect(x + joint + 6, y + joint + 6, colW - joint * 2 - 12, rowH - joint * 2 - 12);
+
+        const rVal = Math.round(182 + rng() * 36);
+        rCtx.fillStyle = `rgb(${rVal}, ${rVal}, ${rVal})`;
+        rCtx.fillRect(x + joint * 0.5, y + joint * 0.5, colW - joint, rowH - joint);
+      }
+    }
+
+    // Sandstone sedimentary grain & weathered rain streaks
+    aCtx.globalAlpha = 0.22;
+    aCtx.drawImage(coarseNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 0.26;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    hCtx.globalAlpha = 0.32;
+    hCtx.drawImage(fineNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 0.28;
+    hCtx.drawImage(microNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 1.0;
+
+    for (let i = 0; i < 20; i++) {
+      const sx = rng() * S;
+      const sw = 8 + rng() * 18;
+      const grad = aCtx.createLinearGradient(0, 0, 0, S);
+      grad.addColorStop(0, 'rgba(26, 18, 14, 0.2)');
+      grad.addColorStop(0.55, 'rgba(26, 18, 14, 0.04)');
+      grad.addColorStop(1, 'rgba(26, 18, 14, 0.16)');
+      aCtx.fillStyle = grad;
+      aCtx.fillRect(sx, 0, sw, S);
+    }
+
+    addSpeckleGrit(aCtx, S, rng, 6500, 0.28, 0.16, 1.8);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 3.0),
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        roughnessMap: toTexture(rC, false),
+        roughness: 0.86,
+        aoMap: heightToAOTexture(hC, 1.65),
+        aoMapIntensity: 0.9,
+        metalness: 0.04,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 22. castIronFacade (1024) — 1900s SoHo fluted cast-iron columns & window bays
+  // ==========================================================================
+  const buildCastIronFacade = (): THREE.MeshStandardMaterial => {
+    const S = HERO_SIZE;
+    const rng = createRng(3022);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    // Deep charcoal-slate painted cast iron base
+    aCtx.fillStyle = '#252930';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#909090';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#8a8a8a';
+    rCtx.fillRect(0, 0, S, S);
+
+    const bays = 4;
+    const bayW = S / bays;
+    const floors = 2;
+    const floorH = S / floors;
+
+    for (let fl = 0; fl < floors; fl++) {
+      const fy = fl * floorH;
+      // Horizontal cast-iron spandrel cornice band between floors
+      aCtx.fillStyle = '#1e2228';
+      aCtx.fillRect(0, fy, S, 64);
+      aCtx.fillStyle = '#363c46';
+      aCtx.fillRect(0, fy + 8, S, 10);
+      aCtx.fillRect(0, fy + 48, S, 8);
+      hCtx.fillStyle = '#d4d4d4';
+      hCtx.fillRect(0, fy + 6, S, 14);
+      hCtx.fillRect(0, fy + 46, S, 12);
+
+      // Decorative rivet medallions along spandrel
+      for (let rx = 18; rx < S; rx += 32) {
+        aCtx.fillStyle = '#424954';
+        aCtx.beginPath();
+        aCtx.arc(rx, fy + 33, 5, 0, Math.PI * 2);
+        aCtx.fill();
+        hCtx.fillStyle = '#eaeaea';
+        hCtx.beginPath();
+        hCtx.arc(rx, fy + 33, 5, 0, Math.PI * 2);
+        hCtx.fill();
+      }
+
+      for (let b = 0; b < bays; b++) {
+        const bx = b * bayW;
+        // Fluted cast-iron pilaster column on left edge of bay
+        const pilW = 46;
+        aCtx.fillStyle = '#2d333c';
+        aCtx.fillRect(bx, fy + 64, pilW, floorH - 64);
+        hCtx.fillStyle = '#c8c8c8';
+        hCtx.fillRect(bx, fy + 64, pilW, floorH - 64);
+        for (let f = 0; f < 4; f++) {
+          const fx = bx + 6 + f * 10;
+          aCtx.fillStyle = 'rgba(12, 14, 18, 0.55)';
+          aCtx.fillRect(fx, fy + 76, 4, floorH - 92);
+          hCtx.fillStyle = '#525252';
+          hCtx.fillRect(fx, fy + 76, 4, floorH - 92);
+        }
+
+        // Recessed tall arched-top industrial window bay
+        const wx = bx + pilW + 14;
+        const wy = fy + 84;
+        const ww = bayW - pilW - 28;
+        const wh = floorH - 112;
+        const glassGrad = aCtx.createLinearGradient(wx, wy, wx, wy + wh);
+        glassGrad.addColorStop(0, '#131922');
+        glassGrad.addColorStop(0.55, '#1d2734');
+        glassGrad.addColorStop(1, '#28313c');
+        aCtx.fillStyle = glassGrad;
+        aCtx.fillRect(wx, wy, ww, wh);
+        hCtx.fillStyle = '#2a2a2a';
+        hCtx.fillRect(wx, wy, ww, wh);
+        rCtx.fillStyle = '#262626';
+        rCtx.fillRect(wx, wy, ww, wh);
+
+        // Cast-iron window mullions
+        aCtx.fillStyle = '#22262e';
+        aCtx.fillRect(wx + ww * 0.5 - 4, wy, 8, wh);
+        aCtx.fillRect(wx, wy + wh * 0.36, ww, 7);
+        aCtx.fillRect(wx, wy + wh * 0.68, ww, 7);
+        hCtx.fillStyle = '#9c9c9c';
+        hCtx.fillRect(wx + ww * 0.5 - 4, wy, 8, wh);
+        hCtx.fillRect(wx, wy + wh * 0.36, ww, 7);
+        hCtx.fillRect(wx, wy + wh * 0.68, ww, 7);
+      }
+    }
+
+    aCtx.globalAlpha = 0.14;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+    addSpeckleGrit(aCtx, S, rng, 4200, 0.22, 0.14, 1.5);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 2.6),
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughnessMap: toTexture(rC, false),
+        roughness: 0.54,
+        aoMap: heightToAOTexture(hC, 1.45),
+        aoMapIntensity: 0.85,
+        metalness: 0.55,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 23. terracottaTrim (512) — ornate 1900s limestone/terracotta lintels & cornices
+  // ==========================================================================
+  const buildTerracottaTrim = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3023);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#c9b394';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#929292';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#c4c4c4';
+    rCtx.fillRect(0, 0, S, S);
+
+    // Molded horizontal cornice bands
+    const bands: Array<[number, number, string, string]> = [
+      [0, 56, '#b89f7e', '#b8b8b8'],
+      [56, 20, '#8e785c', '#505050'],
+      [76, 84, '#d2bea0', '#d0d0d0'],
+      [160, 26, '#967f62', '#4a4a4a'],
+      [186, 140, '#c4ae8e', '#a8a8a8'],
+      [326, 26, '#8f795e', '#4c4c4c'],
+      [352, 92, '#d0bc9d', '#cccbcc'],
+      [444, 68, '#b2997a', '#8c8c8c'],
+    ];
+    for (const [by, bh, col, hCol] of bands) {
+      aCtx.fillStyle = col;
+      aCtx.fillRect(0, by, S, bh);
+      hCtx.fillStyle = hCol;
+      hCtx.fillRect(0, by, S, bh);
+    }
+
+    // Carved dentil molding blocks along cornice frieze
+    for (let dx = 6; dx < S; dx += 32) {
+      aCtx.fillStyle = '#dfd0b4';
+      aCtx.fillRect(dx, 86, 18, 62);
+      aCtx.fillStyle = 'rgba(54, 42, 30, 0.45)';
+      aCtx.fillRect(dx + 18, 86, 14, 62);
+      hCtx.fillStyle = '#ececec';
+      hCtx.fillRect(dx, 86, 18, 62);
+      hCtx.fillStyle = '#404040';
+      hCtx.fillRect(dx + 18, 86, 14, 62);
+
+      // Lower carved rosette/key motifs
+      aCtx.fillStyle = '#dccab0';
+      aCtx.fillRect(dx + 2, 366, 20, 64);
+      hCtx.fillStyle = '#e0e0e0';
+      hCtx.fillRect(dx + 2, 366, 20, 64);
+    }
+
+    aCtx.globalAlpha = 0.18;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+    addSpeckleGrit(aCtx, S, rng, 2800, 0.2, 0.14, 1.5);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 2.5),
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughnessMap: toTexture(rC, false),
+        roughness: 0.78,
+        aoMap: heightToAOTexture(hC, 1.55),
+        aoMapIntensity: 0.85,
+        metalness: 0.04,
+      })
+    );
+  };
+
+  // Classic weathered NYC Yellow Cab automotive paint
+  const yellowCabPaint = registerMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xe6ab1c,
+      roughness: 0.26,
+      metalness: 0.56,
+    })
+  );
+
   const library: CityMaterialLibrary = {
     cityAsphalt: buildCityAsphalt(),
     citySidewalk: buildCitySidewalk(),
@@ -1728,6 +2020,10 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     wetPuddle: buildWetPuddle(),
     corkBoard: buildCorkBoard(),
     rugPersian: buildRugPersian(),
+    nycBrownstone: buildNycBrownstone(),
+    castIronFacade: buildCastIronFacade(),
+    terracottaTrim: buildTerracottaTrim(),
+    yellowCabPaint,
     dispose: () => {
       releaseMaterialDetail();
       for (const tex of textures) {
@@ -1756,6 +2052,9 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     ['interiorFloor', 'tile', 8, 0.35, 0.24],
     ['woodBoard', 'wood', 7, 0.5, 0.3],
     ['brassTrim', 'metal', 9, 0.35, 0.18],
+    ['nycBrownstone', 'stone', 7, 0.6, 0.32],
+    ['castIronFacade', 'metal', 8, 0.48, 0.28],
+    ['terracottaTrim', 'stone', 7, 0.5, 0.24],
   ];
   specs.forEach(([key, kind, scale, nStr, grime], idx) => {
     const mat = library[key] as THREE.MeshStandardMaterial;
@@ -1777,6 +2076,7 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     [library.carPaintDark, 'paint', 602],
     [library.carPaintSilver, 'paint', 603],
     [library.vanPaint, 'paint', 604],
+    [library.yellowCabPaint, 'paint', 605],
   ];
   for (const [mat, kind, seed] of glossy) {
     const tex = toTexture(createSmudgeRoughnessCanvas(512, seed, kind), false);

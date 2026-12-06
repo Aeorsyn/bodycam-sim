@@ -1296,6 +1296,8 @@ export class RemotePlayerManager {
 
   // Shared geometries
   private readonly geoTorso: THREE.LatheGeometry;
+  private readonly geoPelvis: THREE.LatheGeometry;
+  private readonly geoHipBelt: THREE.LatheGeometry;
   private readonly geoShoulderCap: THREE.SphereGeometry;
   private readonly geoCollar: THREE.LatheGeometry;
   private readonly geoPlateCarrier: THREE.LatheGeometry;
@@ -1308,7 +1310,7 @@ export class RemotePlayerManager {
   private readonly geoEyeSkinBand: THREE.CylinderGeometry;
   private readonly geoNeckSkin: THREE.CylinderGeometry;
   private readonly geoEyeSphere: THREE.SphereGeometry;
-  private readonly geoBrow: THREE.BoxGeometry;
+  private readonly geoBrow: THREE.CapsuleGeometry;
   private readonly geoWristSkin: THREE.CylinderGeometry;
   private readonly geoHandGlove: THREE.LatheGeometry;
   private readonly geoHelmet: THREE.SphereGeometry;
@@ -1506,26 +1508,63 @@ export class RemotePlayerManager {
     // Shared procedural sculpted organic cloth & tactical gear geometries
     this.geoTorso = createOrganicClothLathe({
       profile: [
-        [0.0, 0.18], // draped belt-line hem
-        [0.05, 0.188], // hem fold lip
-        [0.13, 0.168], // belt cinch
-        [0.26, 0.162], // tapered athletic waist
-        [0.46, 0.182], // mid-ribcage drape
-        [0.68, 0.204], // broad anatomical chest/lats
-        [0.84, 0.19], // upper chest slope
-        [0.93, 0.126], // sculpted trapezius slope
-        [1.0, 0.064], // anatomical neck/collar base
+        [0.0, 0.172], // smooth draped belt-line hem
+        [0.06, 0.178], // soft hem fold
+        [0.14, 0.164], // waist/belt cinch
+        [0.28, 0.160], // tapered athletic waist
+        [0.48, 0.183], // mid-ribcage drape
+        [0.68, 0.205], // broad anatomical chest/lats
+        [0.84, 0.194], // upper chest / deltoid bridge
+        [0.93, 0.128], // sculpted trapezius slope
+        [1.0, 0.065], // anatomical neck/collar base
       ],
       height: 0.54,
       radialSegments: 22,
       scaleX: 1.0,
-      scaleZ: 0.64,
-      foldAmp: 0.0044,
+      scaleZ: 0.65,
+      foldAmp: 0.004,
       foldFreqY: 6,
       foldFreqA: 5,
-      foldTwist: 1.6,
+      foldTwist: 1.5,
       foldPhase: 0.4,
       zOffsetFn: (t) => Math.sin(t * Math.PI * 1.4) * -0.008,
+    });
+    // Sculpted trouser pelvis / glute-to-waist bridge (eliminates thigh-to-torso gap)
+    this.geoPelvis = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.095], // lower pelvic taper between thighs
+        [0.26, 0.168], // glute & upper-thigh fullness
+        [0.56, 0.182], // trochanter / hip crest
+        [0.84, 0.174], // iliac crest
+        [1.0, 0.164], // seamless waist overlap into torso
+      ],
+      height: 0.21,
+      radialSegments: 20,
+      scaleX: 1.02,
+      scaleZ: 0.68,
+      foldAmp: 0.0026,
+      foldFreqY: 4,
+      foldFreqA: 4,
+      foldTwist: 1.1,
+      zOffsetFn: (t) => Math.sin(t * Math.PI) * 0.011, // posterior (+Z) glute fullness
+    });
+    // Contoured hip/battle belt wrapping the waist transition cleanly
+    this.geoHipBelt = createOrganicClothLathe({
+      profile: [
+        [0.0, 0.174],
+        [0.22, 0.183],
+        [0.78, 0.183],
+        [1.0, 0.174],
+      ],
+      height: 0.056,
+      radialSegments: 20,
+      scaleX: 1.03,
+      scaleZ: 0.69,
+      foldAmp: 0.001,
+      foldFreqY: 2,
+      foldFreqA: 8,
+      foldTwist: 0,
+      closeCaps: false,
     });
     this.geoShoulderCap = createSculptedDeltoidGeo();
     this.geoCollar = createOrganicClothLathe({
@@ -1555,7 +1594,20 @@ export class RemotePlayerManager {
     this.geoEyeSkinBand = new THREE.CylinderGeometry(0.086, 0.086, 0.036, 14, 1, true, Math.PI - 0.66, 1.32);
     this.geoNeckSkin = createAnatomicalNeckGeo();
     this.geoEyeSphere = new THREE.SphereGeometry(0.01, 8, 6);
-    this.geoBrow = new THREE.BoxGeometry(0.021, 0.0042, 0.0065);
+    this.geoBrow = new THREE.CapsuleGeometry(0.0023, 0.017, 4, 8);
+    this.geoBrow.rotateZ(Math.PI * 0.5);
+    {
+      const bPos = this.geoBrow.attributes.position;
+      for (let i = 0; i < bPos.count; i++) {
+        const bx = bPos.getX(i);
+        const by = bPos.getY(i);
+        const bz = bPos.getZ(i);
+        const nx = bx / 0.011;
+        bPos.setXYZ(i, bx, by + (1 - nx * nx) * 0.0016, bz + nx * nx * 0.0018);
+      }
+      bPos.needsUpdate = true;
+      this.geoBrow.computeVertexNormals();
+    }
     this.geoWristSkin = new THREE.CylinderGeometry(0.036, 0.034, 0.024, 10);
     this.geoHandGlove = createGlovedHandGeo();
     this.geoHelmet = createFastHelmetGeo();
@@ -2405,6 +2457,8 @@ export class RemotePlayerManager {
     this.texCorduraRough?.dispose();
 
     this.geoTorso.dispose();
+    this.geoPelvis.dispose();
+    this.geoHipBelt.dispose();
     this.geoShoulderCap.dispose();
     this.geoCollar.dispose();
     this.geoPlateCarrier.dispose();
@@ -2560,10 +2614,25 @@ export class RemotePlayerManager {
     const rightAnkle = legR.ankle;
     root.add(leftLegPivot, rightLegPivot);
 
-    // --- Upper Body (anatomical combat jacket, shoulder caps, collar, ergonomic plate carrier) ---
+    // --- Upper Body (sculpted pelvis/hip belt, anatomical combat jacket, shoulder caps, collar, ergonomic plate carrier) ---
     const upperBody = new THREE.Group();
     upperBody.position.set(0, 0.92, 0);
     root.add(upperBody);
+
+    // Sculpted pelvis/hip bridge seamlessly uniting thighs and torso hem
+    const pelvis = new THREE.Mesh(this.geoPelvis, avatarMats.pants);
+    pelvis.position.set(0, -0.045, 0);
+    pelvis.castShadow = true;
+    pelvis.receiveShadow = true;
+    upperBody.add(pelvis);
+
+    // Contoured hip/battle belt wrapping waist transition (hidden for prison inmates)
+    const hipBelt = new THREE.Mesh(this.geoHipBelt, avatarMats.armor);
+    hipBelt.position.set(0, 0.032, 0);
+    hipBelt.castShadow = true;
+    hipBelt.receiveShadow = true;
+    upperBody.add(hipBelt);
+    tacticalGearMeshes.push(hipBelt);
 
     const torso = new THREE.Mesh(this.geoTorso, avatarMats.uniform);
     torso.position.set(0, 0.26, 0);
@@ -2590,10 +2659,10 @@ export class RemotePlayerManager {
     }
     upperBody.add(bareTorsoGroup);
 
-    // Carved rounded deltoid shoulder caps + folded combat collar
+    // Carved rounded deltoid shoulder caps seated seamlessly into upper chest + folded combat collar
     for (const side of [-1, 1]) {
       const shCap = new THREE.Mesh(this.geoShoulderCap, avatarMats.uniform);
-      shCap.position.set(side * 0.19, 0.435, 0.0);
+      shCap.position.set(side * 0.186, 0.436, 0.0);
       shCap.castShadow = true;
       shCap.receiveShadow = true;
       upperBody.add(shCap);

@@ -7,6 +7,7 @@ export interface TouchSnapshot {
   sprint: boolean;
   fireHeld: boolean;
   aimHeld: boolean;
+  focusAdsHeld: boolean;
   focusAdsTogglePressed: boolean;
   opticCyclePressed: boolean;
   reloadPressed: boolean;
@@ -238,6 +239,44 @@ const TOUCH_CSS = `
   transform: scale(0.92);
 }
 
+/* Compact SEMI FIRE button directly above left thumbstick (shown when ADS is open) */
+.bc-touch-semi-fire-btn {
+  position: absolute;
+  left: calc(max(24px, env(safe-area-inset-left, 0px) + 18px) + 60px);
+  bottom: calc(max(24px, env(safe-area-inset-bottom, 0px) + 18px) + 144px);
+  width: 96px;
+  height: 40px;
+  margin-left: -48px;
+  border-radius: 20px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  background: linear-gradient(180deg, rgba(220, 96, 36, 0.42), rgba(160, 42, 22, 0.52));
+  border: 1.5px solid rgba(255, 172, 92, 0.78);
+  color: #fff6eb;
+  box-shadow: 0 0 16px rgba(235, 108, 40, 0.34), inset 0 0 10px rgba(255, 184, 112, 0.18);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(6px) scale(0.92);
+  transition: opacity 0.12s ease, visibility 0.12s ease, transform 0.1s ease, background 0.06s ease, border-color 0.06s ease, box-shadow 0.06s ease;
+}
+
+.bc-touch-semi-fire-btn.bc-ads-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+}
+
+.bc-touch-semi-fire-btn.bc-ads-open.bc-pressed {
+  background: linear-gradient(180deg, rgba(255, 126, 52, 0.74), rgba(212, 54, 28, 0.74));
+  border-color: rgba(255, 220, 162, 0.98);
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(255, 124, 48, 0.68), inset 0 0 12px rgba(255, 214, 152, 0.32);
+  transform: scale(0.93);
+}
+
 /* Top-right: MENU pill + ordnance strip (clear of thumb arc) */
 .bc-touch-top-right {
   position: absolute;
@@ -429,6 +468,13 @@ const TOUCH_CSS = `
     height: 48px;
     font-size: 9px;
   }
+  .bc-touch-semi-fire-btn {
+    bottom: calc(max(18px, env(safe-area-inset-bottom, 0px) + 14px) + 132px);
+    width: 86px;
+    height: 34px;
+    margin-left: -43px;
+    font-size: 9px;
+  }
   .bc-touch-top-right {
     gap: 6px;
   }
@@ -567,13 +613,16 @@ export class TouchControls {
   private lookDeltaX = 0;
   private lookDeltaY = 0;
 
-  // Continuous hold states (primary + secondary claw FIRE share fireHeld cleanly)
+  // Continuous hold states (primary + claw FIRE engage Focus ADS + Fire; SEMI FIRE fires without altering Focus ADS)
   private primaryFireHeld = false;
   private clawFireHeld = false;
+  private semiFireHeld = false;
   private fireHeld = false;
+  private focusAdsHeld = false;
   private aimBtnHeld = false;
   private leanLeftHeld = false;
   private leanRightHeld = false;
+  private adsOpen = false;
 
   // Track independent multi-touch IDs for all continuous hold/drag buttons
   private fireTouchId: number | null = null;
@@ -581,6 +630,7 @@ export class TouchControls {
   private fireLastY = 0;
   private fireLastTime = 0;
   private clawFireTouchId: number | null = null;
+  private semiFireTouchId: number | null = null;
   private aimTouchId: number | null = null;
   private aimLastX = 0;
   private aimLastY = 0;
@@ -590,6 +640,7 @@ export class TouchControls {
 
   private fireBtn: HTMLButtonElement | null = null;
   private clawFireBtn: HTMLButtonElement | null = null;
+  private semiFireBtn: HTMLButtonElement | null = null;
   private aimBtn: HTMLButtonElement | null = null;
   private leanLeftBtn: HTMLButtonElement | null = null;
   private leanRightBtn: HTMLButtonElement | null = null;
@@ -647,6 +698,18 @@ export class TouchControls {
     this.updateVisibility();
   }
 
+  public setAdsOpen(open: boolean): void {
+    if (this.adsOpen === open) return;
+    this.adsOpen = open;
+    this.semiFireBtn?.classList.toggle('bc-ads-open', open);
+    if (!open && (this.semiFireHeld || this.semiFireTouchId !== null)) {
+      this.semiFireTouchId = null;
+      this.semiFireHeld = false;
+      this.semiFireBtn?.classList.remove('bc-pressed');
+      this.syncFireState();
+    }
+  }
+
   public isVisible(): boolean {
     const enabled = this.forceEnabled !== null ? this.forceEnabled : this.detectedTouch;
     return enabled && !this.hidden;
@@ -654,10 +717,11 @@ export class TouchControls {
 
   public poll(): TouchSnapshot {
     const visible = this.isVisible();
-    // Holding FIRE (primary or secondary claw) automatically engages regular canted point-aim
-    const effectiveAimHeld = this.aimBtnHeld || this.fireHeld;
+    // Holding primary FIRE or top-left claw FIRE engages FULL Focus ADS + aiming + firing;
+    // tapping/holding SEMI FIRE fires without toggling or dropping Focus ADS.
+    const effectiveAimHeld = this.aimBtnHeld || this.focusAdsHeld;
     // Suppress auto-sprint whenever firing or aiming so walk + aim + shoot is never interrupted
-    const effectiveSprint = this.sprint && !effectiveAimHeld;
+    const effectiveSprint = this.sprint && !effectiveAimHeld && !this.fireHeld;
 
     const snap: TouchSnapshot = {
       active: visible,
@@ -668,6 +732,7 @@ export class TouchControls {
       sprint: visible ? effectiveSprint : false,
       fireHeld: visible ? this.fireHeld : false,
       aimHeld: visible ? effectiveAimHeld : false,
+      focusAdsHeld: visible ? this.focusAdsHeld : false,
       focusAdsTogglePressed: visible ? this.focusAdsTogglePressed : false,
       opticCyclePressed: visible ? this.opticCyclePressed : false,
       reloadPressed: visible ? this.reloadPressed : false,
@@ -719,6 +784,7 @@ export class TouchControls {
     this.stickKnob = null;
     this.fireBtn = null;
     this.clawFireBtn = null;
+    this.semiFireBtn = null;
     this.aimBtn = null;
     this.leanLeftBtn = null;
     this.leanRightBtn = null;
@@ -795,7 +861,11 @@ export class TouchControls {
 
     rightArc.append(btnFire, btnAim, btnAds, btnOptic, btnRld, btnCrch, btnAct, btnWpn, btnLgt);
 
-    root.append(moveZone, lookZone, stickBase, topLeft, topRight, rightArc);
+    // Compact SEMI FIRE button directly above left thumbstick (revealed when ADS is open)
+    const btnSemiFire = this.makeBtn('SEMI FIRE', 'bc-touch-btn bc-touch-semi-fire-btn');
+    btnSemiFire.setAttribute('aria-label', 'Semi-Auto Fire While ADS');
+
+    root.append(moveZone, lookZone, stickBase, btnSemiFire, topLeft, topRight, rightArc);
     this.parent?.appendChild(root);
 
     this.root = root;
@@ -805,11 +875,12 @@ export class TouchControls {
     this.stickKnob = stickKnob;
     this.fireBtn = btnFire;
     this.clawFireBtn = btnClawFire;
+    this.semiFireBtn = btnSemiFire;
     this.aimBtn = btnAim;
     this.leanLeftBtn = btnLeanL;
     this.leanRightBtn = btnLeanR;
 
-    // Bind primary FIRE (hold + non-linear drag-to-look)
+    // Bind primary FIRE (hold + non-linear drag-to-look, engages FULL Focus ADS + Fire)
     this.bindHoldDragBtn(
       btnFire,
       (v) => {
@@ -827,7 +898,7 @@ export class TouchControls {
       10
     );
 
-    // Bind secondary top-left claw FIRE (independent multi-touch ID, shares fireHeld)
+    // Bind secondary top-left claw FIRE (independent multi-touch ID, engages FULL Focus ADS + Fire)
     this.bindHoldBtn(
       btnClawFire,
       (v) => {
@@ -837,6 +908,18 @@ export class TouchControls {
       () => this.clawFireTouchId,
       (id) => { this.clawFireTouchId = id; },
       10
+    );
+
+    // Bind SEMI FIRE above left thumbstick (independent multi-touch ID, fires WITHOUT altering Focus ADS)
+    this.bindHoldBtn(
+      btnSemiFire,
+      (v) => {
+        this.semiFireHeld = v;
+        this.syncFireState();
+      },
+      () => this.semiFireTouchId,
+      (id) => { this.semiFireTouchId = id; },
+      8
     );
 
     // Bind AIM (hold + non-linear drag-to-look)
@@ -908,7 +991,8 @@ export class TouchControls {
   }
 
   private syncFireState(): void {
-    this.fireHeld = this.primaryFireHeld || this.clawFireHeld;
+    this.fireHeld = this.primaryFireHeld || this.clawFireHeld || this.semiFireHeld;
+    this.focusAdsHeld = this.primaryFireHeld || this.clawFireHeld;
     this.syncSprintVisual();
   }
 
@@ -918,6 +1002,7 @@ export class TouchControls {
       id === this.lookTouchId ||
       id === this.fireTouchId ||
       id === this.clawFireTouchId ||
+      id === this.semiFireTouchId ||
       id === this.aimTouchId ||
       id === this.leanLeftTouchId ||
       id === this.leanRightTouchId
@@ -1092,6 +1177,12 @@ export class TouchControls {
         this.clawFireTouchId = null;
         this.clawFireHeld = false;
         this.clawFireBtn?.classList.remove('bc-pressed');
+        this.syncFireState();
+      }
+      if (this.semiFireTouchId !== null && findTouchById(e.changedTouches, this.semiFireTouchId)) {
+        this.semiFireTouchId = null;
+        this.semiFireHeld = false;
+        this.semiFireBtn?.classList.remove('bc-pressed');
         this.syncFireState();
       }
       if (this.aimTouchId !== null && findTouchById(e.changedTouches, this.aimTouchId)) {
@@ -1413,6 +1504,7 @@ export class TouchControls {
     this.lookTouchId = null;
     this.fireTouchId = null;
     this.clawFireTouchId = null;
+    this.semiFireTouchId = null;
     this.aimTouchId = null;
     this.leanLeftTouchId = null;
     this.leanRightTouchId = null;
@@ -1420,7 +1512,9 @@ export class TouchControls {
     this.lookDeltaY = 0;
     this.primaryFireHeld = false;
     this.clawFireHeld = false;
+    this.semiFireHeld = false;
     this.fireHeld = false;
+    this.focusAdsHeld = false;
     this.aimBtnHeld = false;
     this.leanLeftHeld = false;
     this.leanRightHeld = false;

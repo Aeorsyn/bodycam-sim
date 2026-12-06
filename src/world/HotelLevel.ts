@@ -8,6 +8,7 @@ import type {
 } from '../types/bodycam';
 import { createHotelMaterialLibrary, type HotelMaterialLibrary } from './HotelTextures';
 import { createAtmosphericLife } from './AtmosphericLife';
+import { createWorldHorizon } from './WorldHorizon';
 
 // ============================================================================
 // Geometry & Procedural Accent Helpers
@@ -2425,6 +2426,15 @@ export function buildHotelLevel(
     }
   }
 
+  // Surrounding earth terrain & distant alpine/Appalachian mountain horizon ring
+  const worldHorizon = createWorldHorizon({
+    innerRadius: 56,
+    outerRadius: 420,
+    mountainHeight: 74,
+    preset: initialPreset,
+  });
+  group.add(worldHorizon.group);
+
   // Atmospheric Particles & Biological Life (dust, pollen, pool/courtyard mist, lamp moths,
   // startle-reactive urban birds, loading-alley rats, and wind-swaying palms/shrubs/ferns/weeds/ivy)
   const life = createAtmosphericLife({
@@ -2965,6 +2975,7 @@ export function buildHotelLevel(
       cone.visible = preset !== 'harsh_sun';
     }
     life.setLightingMood(preset);
+    worldHorizon.setLightingPreset(preset);
   };
 
   // ==========================================================================
@@ -3097,6 +3108,8 @@ export function buildHotelLevel(
     dispose(): void {
       group.remove(life.group);
       life.dispose();
+      group.remove(worldHorizon.group);
+      worldHorizon.dispose();
 
       scene.remove(group);
 

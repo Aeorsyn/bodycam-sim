@@ -137,6 +137,7 @@ export interface LevelContext {
   enemySpawns?: EnemySpawnSpec[];
   update: (dt: number, elapsed: number) => void;
   registerBulletImpact: (hit: TargetHitResult) => void;
+  registerBlastDamage?: (origin: THREE.Vector3, radius: number, power: number) => void;
   setLightingPreset: (preset: BodycamSettings['lightingPreset']) => void;
   resetTargets: () => void;
   dispose?: () => void;

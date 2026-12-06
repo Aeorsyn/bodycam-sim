@@ -9,6 +9,7 @@ import type {
 import { createForestMaterialLibrary, type ForestMaterialLibrary } from './ForestTextures';
 import { createAtmosphericLife, type FoliageClusterAnchor } from './AtmosphericLife';
 import { resetFoliageShaders, updateFoliageShaderTime } from './FoliageShaders';
+import { createWorldHorizon } from './WorldHorizon';
 
 // ============================================================================
 // Geometry & Procedural Accent Helpers
@@ -3108,6 +3109,15 @@ export function buildForestLevel(
     foliageList.push({ position: [fx, 0, fz], kind, scale });
   }
 
+  // Surrounding earth terrain & distant Appalachian mountain horizon ring
+  const worldHorizon = createWorldHorizon({
+    innerRadius: 62,
+    outerRadius: 420,
+    mountainHeight: 88,
+    preset: initialPreset,
+  });
+  group.add(worldHorizon.group);
+
   const life = createAtmosphericLife({
     bounds: { minX: -36, maxX: 36, minY: 0, maxY: 7.5, minZ: -36, maxZ: 36 },
     dustCount: 380,
@@ -3597,6 +3607,7 @@ export function buildForestLevel(
     }
 
     life.setLightingMood(preset);
+    worldHorizon.setLightingPreset(preset);
   };
 
   // ==========================================================================
@@ -3823,6 +3834,8 @@ export function buildForestLevel(
     dispose(): void {
       group.remove(life.group);
       life.dispose();
+      group.remove(worldHorizon.group);
+      worldHorizon.dispose();
 
       scene.remove(group);
 

@@ -539,6 +539,7 @@ function bootstrap(): void {
         normal: _blastNormalUp,
         distance: dist,
       });
+      level.registerBlastDamage?.(pos, 6.5, 120);
       enemies.notifyGunshot(pos, 48);
       if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
         dialogue.trigger('flash_stun', undefined, dist);
@@ -622,6 +623,7 @@ function bootstrap(): void {
         normal: _blastNormalUp,
         distance: dist,
       });
+      level.registerBlastDamage?.(pos, 9.0, 220);
       enemies.notifyGunshot(pos, 56);
       if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
         dialogue.trigger('flash_stun', undefined, dist);
@@ -1619,7 +1621,9 @@ function bootstrap(): void {
       canOperateWeapon &&
       (rmbHeld || (ps5Active && gp.aimHeld) || (touch.active && touch.aimHeld));
     weaponRig.setAiming(isAiming);
-    weaponRig.setAnalogFocusAds(canOperateWeapon && ps5Active && gp.focusAdsHeld);
+    weaponRig.setAnalogFocusAds(
+      canOperateWeapon && ((ps5Active && gp.focusAdsHeld) || touch.focusAdsHeld)
+    );
 
     const currentWeaponState = weaponRig.getState();
     const preAdsState = weaponRig.getAdsRenderState();
@@ -1970,6 +1974,7 @@ function bootstrap(): void {
     audio.update(dt, movement, settings);
 
     const adsRenderState = weaponRig.getAdsRenderState();
+    touchControls.setAdsOpen(adsRenderState.adsBlend > 0.25 || adsRenderState.focusAdsActive);
 
     // 8b. Update PS5 DualSense WebHID Adaptive Triggers & dynamic lightbar RGB
     let lbR = 32;

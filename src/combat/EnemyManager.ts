@@ -2276,6 +2276,31 @@ class GeoCache {
     }
     return g;
   }
+
+  /** Sculpted curved organic eyebrow ridge (oriented horizontally along X so rotation.z furrows cleanly). */
+  browArch(key = 'browArch'): THREE.BufferGeometry {
+    const k = `ba_${key}`;
+    let g = this.map.get(k);
+    if (!g) {
+      const cg = new THREE.CapsuleGeometry(0.0023, 0.017, 4, 8);
+      cg.rotateZ(Math.PI * 0.5);
+      const pos = cg.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        let y = pos.getY(i);
+        let z = pos.getZ(i);
+        const nx = x / 0.011;
+        // Subtle anatomical supraorbital brow arch + wrap around skull curvature
+        y += (1 - nx * nx) * 0.0016;
+        z -= nx * nx * 0.0018;
+        pos.setXYZ(i, x, y, z);
+      }
+      cg.computeVertexNormals();
+      g = cg;
+      this.map.set(k, g);
+    }
+    return g;
+  }
   dispose(): void {
     this.map.forEach((g) => g.dispose());
     this.map.clear();
@@ -3806,13 +3831,13 @@ export class EnemyManager {
       geo.clothTube(
         'pelvisCloth',
         [
-          { y: -0.115, rx: 0.062, rz: 0.068, creaseAmp: 0.002, creaseFreq: 4 },
-          { y: -0.072, rx: 0.128, rz: 0.132, zOff: -0.006, creaseAmp: 0.004, creaseFreq: 6 },
-          { y: -0.012, rx: 0.148, rz: 0.148, zOff: -0.004, creaseAmp: 0.0042, creaseFreq: 5 },
-          { y: 0.045, rx: 0.143, rz: 0.142, creaseAmp: 0.0035, creaseFreq: 6 },
-          { y: 0.092, rx: 0.132, rz: 0.132, creaseAmp: 0.002, creaseFreq: 5 },
+          { y: -0.118, rx: 0.068, rz: 0.072, zOff: -0.004, creaseAmp: 0.002, creaseFreq: 4 },
+          { y: -0.072, rx: 0.132, rz: 0.138, zOff: -0.009, creaseAmp: 0.0038, creaseFreq: 6 }, // glute fullness
+          { y: -0.012, rx: 0.150, rz: 0.152, zOff: -0.006, creaseAmp: 0.004, creaseFreq: 5 }, // trochanter / hip crest
+          { y: 0.045, rx: 0.144, rz: 0.143, zOff: -0.002, creaseAmp: 0.0032, creaseFreq: 6 },
+          { y: 0.096, rx: 0.132, rz: 0.132, creaseAmp: 0.0018, creaseFreq: 5 }, // waist blend into torso
         ],
-        18,
+        20,
         { capBottom: true, spiral: 2.2 }
       ),
       mPants,
@@ -3843,32 +3868,32 @@ export class EnemyManager {
     );
     beltMesh.scale.set(1.25, 1, 0.8);
     part(pelvis, geo.roundedPouch('beltBuckle', 0.056, 0.044, 0.018, 0.25), mMetal, 0, 0.057, 0.125);
-    part(pelvis, geo.box(0.024, 0.032, 0.022), mBrass, 0, 0.057, 0.126); // buckle latch
+    part(pelvis, geo.roundedPouch('beltLatch', 0.024, 0.032, 0.022, 0.3), mBrass, 0, 0.057, 0.126); // buckle latch
     // Contoured belt gear: right-side polymer holster, left-side dump pouch, rear IFAK med pouch
     part(pelvis, geo.roundedPouch('holster', 0.055, 0.12, 0.075, 0.32), mPoly, 0.19, -0.015, 0.025).rotation.z = -0.1;
     part(pelvis, geo.roundedPouch('dumpPouch', 0.058, 0.112, 0.092, 0.42), mVest, -0.188, -0.01, -0.015).rotation.z = 0.08;
     part(pelvis, geo.roundedPouch('ifakPouch', 0.132, 0.095, 0.062, 0.38), mVest, 0, 0.045, -0.132); // rear IFAK
-    part(pelvis, geo.box(0.04, 0.018, 0.064), mPoly, 0, 0.045, -0.133); // IFAK cross strap
+    part(pelvis, geo.roundedPouch('ifakStrap', 0.04, 0.018, 0.064, 0.32), mPoly, 0, 0.045, -0.133); // IFAK cross strap
 
     // --- sculpted organic combat jacket / shirt torso + contoured plate carrier ---
     const chest = grp(pelvis, 0, 0.05, 0);
-    // Anatomically sculpted chest-to-waist V-taper with smooth trapezius slope & flared jacket hem
+    // Anatomically sculpted chest-to-waist V-taper with smooth trapezius slope & seamless hip hem
     const torsoMesh = part(
       chest,
       geo.clothTube(
         'torsoCloth',
         [
-          { y: -0.095, rx: 0.144, rz: 0.144, creaseAmp: 0.0048, creaseFreq: 6, yWave: 0.004 }, // gently flared jacket hem
-          { y: -0.048, rx: 0.135, rz: 0.136, creaseAmp: 0.0042, creaseFreq: 6 },
-          { y: 0.008, rx: 0.121, rz: 0.124, creaseAmp: 0.0052, creaseFreq: 7 }, // sculpted waist cinch
-          { y: 0.072, rx: 0.128, rz: 0.132, zOff: 0.002, creaseAmp: 0.0046, creaseFreq: 6 }, // lower obliques
-          { y: 0.155, rx: 0.141, rz: 0.145, zOff: 0.004, creaseAmp: 0.0036, creaseFreq: 5 }, // lower ribcage taper
-          { y: 0.25, rx: 0.159, rz: 0.163, zOff: 0.007, creaseAmp: 0.003, creaseFreq: 5 }, // mid-ribcage / lats
-          { y: 0.35, rx: 0.174, rz: 0.175, zOff: 0.009, creaseAmp: 0.0026, creaseFreq: 4 }, // broad pectoral fullness
-          { y: 0.426, rx: 0.176, rz: 0.168, zOff: 0.004, creaseAmp: 0.0024, creaseFreq: 5 }, // upper chest / deltoid bridge
-          { y: 0.466, rx: 0.146, rz: 0.136, zOff: -0.002, creaseAmp: 0.002, creaseFreq: 5 }, // sculpted trapezius slope
-          { y: 0.498, rx: 0.102, rz: 0.098, zOff: -0.004, creaseAmp: 0.0014, creaseFreq: 5 }, // upper trapezius ridge
-          { y: 0.526, rx: 0.062, rz: 0.066, zOff: -0.002 }, // seamless neck root transition
+          { y: -0.096, rx: 0.141, rz: 0.142, zOff: -0.002, creaseAmp: 0.0042, creaseFreq: 6, yWave: 0.0035 }, // tapered hip-drape hem
+          { y: -0.048, rx: 0.135, rz: 0.136, creaseAmp: 0.0038, creaseFreq: 6 },
+          { y: 0.008, rx: 0.123, rz: 0.126, creaseAmp: 0.0048, creaseFreq: 7 }, // sculpted waist cinch
+          { y: 0.072, rx: 0.129, rz: 0.133, zOff: 0.002, creaseAmp: 0.0042, creaseFreq: 6 }, // lower obliques
+          { y: 0.155, rx: 0.142, rz: 0.146, zOff: 0.004, creaseAmp: 0.0034, creaseFreq: 5 }, // lower ribcage taper
+          { y: 0.25, rx: 0.160, rz: 0.164, zOff: 0.007, creaseAmp: 0.0028, creaseFreq: 5 }, // mid-ribcage / lats
+          { y: 0.35, rx: 0.175, rz: 0.176, zOff: 0.009, creaseAmp: 0.0024, creaseFreq: 4 }, // broad pectoral fullness
+          { y: 0.426, rx: 0.178, rz: 0.170, zOff: 0.004, creaseAmp: 0.0022, creaseFreq: 5 }, // upper chest / deltoid bridge
+          { y: 0.466, rx: 0.148, rz: 0.138, zOff: -0.002, creaseAmp: 0.0018, creaseFreq: 5 }, // sculpted trapezius slope
+          { y: 0.498, rx: 0.104, rz: 0.099, zOff: -0.004, creaseAmp: 0.0012, creaseFreq: 5 }, // upper trapezius ridge
+          { y: 0.528, rx: 0.063, rz: 0.066, zOff: -0.002 }, // seamless neck root transition
         ],
         22,
         { capBottom: false, capTop: true, spiral: 2.8 }
@@ -3880,17 +3905,16 @@ export class EnemyManager {
     );
     torsoMesh.scale.set(1.24, 1, 0.78);
 
-    // Subtle sculpted anatomical collarbone & pectoral definition (visible only for shirtless inmates)
+    // Subtle sculpted anatomical collarbone, pectoral & trapezius definition (visible only for shirtless inmates)
     const bareTorsoGroup = new THREE.Group();
     bareTorsoGroup.visible = false;
     for (const sx of [-1, 1]) {
-      const clav = part(bareTorsoGroup, geo.sphere(0.055, 10, 8), mSkinInk, sx * 0.088, 0.468, 0.095);
-      clav.scale.set(1.15, 0.24, 0.36);
-      clav.rotation.z = sx * 0.16;
-      clav.rotation.y = -sx * 0.22;
+      const clav = part(bareTorsoGroup, geo.capsule(0.011, 0.095), mSkinInk, sx * 0.088, 0.468, 0.092);
+      clav.rotation.z = Math.PI * 0.5 + sx * 0.15;
+      clav.rotation.y = -sx * 0.24;
 
-      const pec = part(bareTorsoGroup, geo.sphere(0.068, 10, 8), mSkinInk, sx * 0.08, 0.355, 0.105);
-      pec.scale.set(1.18, 0.82, 0.46);
+      const pec = part(bareTorsoGroup, geo.sphere(0.068, 12, 10), mSkinInk, sx * 0.082, 0.358, 0.102);
+      pec.scale.set(1.18, 0.78, 0.42);
     }
     chest.add(bareTorsoGroup);
 
@@ -3959,14 +3983,14 @@ export class EnemyManager {
       const magTop = part(chest, geo.roundedPouch('magTop', 0.054, 0.045, 0.028, 0.22), mPoly, mx, 0.282, mz - 0.003);
       magTop.rotation.x = -0.12;
       magTop.rotation.y = i * 0.14;
-      const band = part(chest, geo.box(0.074, 0.018, 0.05), mPoly, mx, 0.225, mz + 0.002);
+      const band = part(chest, geo.roundedPouch('magBand', 0.074, 0.018, 0.05, 0.32), mPoly, mx, 0.225, mz + 0.002);
       band.rotation.x = -0.06;
       band.rotation.y = i * 0.14;
     }
 
     // Upper chest admin pouch + subdued IR/flag Velcro patch
     part(chest, geo.roundedPouch('adminPouch', 0.148, 0.078, 0.024, 0.34), mVest, 0, 0.375, 0.145).rotation.x = -0.06;
-    part(chest, geo.box(0.088, 0.046, 0.008), mPatch, 0, 0.382, 0.157).rotation.x = -0.06;
+    part(chest, geo.roundedPouch('irPatch', 0.088, 0.046, 0.008, 0.22), mPatch, 0, 0.382, 0.157).rotation.x = -0.06;
 
     // PRC-152 tactical radio pouch on rear-left flank + thin whip antenna + chest PTT mic
     part(chest, geo.roundedPouch('radioPouch', 0.058, 0.145, 0.05, 0.32), mPoly, -0.176, 0.29, -0.085).rotation.y = 0.25;
@@ -3977,9 +4001,9 @@ export class EnemyManager {
 
     // Rear compact assault / hydration pack (soft pillowed Cordura profile) + drag handle
     part(chest, geo.roundedPouch('assaultPack', 0.215, 0.265, 0.076, 0.4), mVest, 0, 0.305, -0.164).rotation.x = 0.05;
-    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.36, -0.166); // compression strap
-    part(chest, geo.box(0.18, 0.022, 0.078), mPoly, 0, 0.24, -0.166);
-    part(chest, geo.box(0.1, 0.018, 0.026), mPoly, 0, 0.462, -0.132); // drag handle
+    part(chest, geo.roundedPouch('packStrap', 0.18, 0.022, 0.078, 0.3), mPoly, 0, 0.36, -0.166); // compression strap
+    part(chest, geo.roundedPouch('packStrap', 0.18, 0.022, 0.078, 0.3), mPoly, 0, 0.24, -0.166);
+    part(chest, geo.roundedPouch('dragHandle', 0.1, 0.018, 0.026, 0.35), mPoly, 0, 0.462, -0.132); // drag handle
 
     // --- sculpted anatomical neck + human-scale contoured head + OPS-CORE FAST helmet ---
     const neck = grp(chest, 0, 0.52, 0);
@@ -4031,8 +4055,8 @@ export class EnemyManager {
       const lid = part(head, geo.sphere(0.0104, 10, 6), mSkin, ex, ey + 0.0055, ez + 0.0012);
       lid.scale.set(1.14, 0.16, 0.82);
       lid.castShadow = false;
-      // Expressive eyebrow ridge (furrows when alerted/engaged/wounded)
-      const brow = part(head, geo.box(0.021, 0.0042, 0.0065), mBrow, ex, ey + 0.0145, ez + 0.0036);
+      // Expressive organic eyebrow ridge (furrows when alerted/engaged/wounded)
+      const brow = part(head, geo.browArch(), mBrow, ex, ey + 0.0145, ez + 0.0036);
       brow.rotation.y = sx * 0.22;
       brow.castShadow = false;
       return { lid, brow };
@@ -4055,10 +4079,10 @@ export class EnemyManager {
     part(head, geo.fastHelmet('fastShell', 0.096), mHelmet, 0, 0.021, -0.004);
     // Front Wilcox NVG mount shroud
     part(head, geo.roundedPouch('nvgShroud', 0.044, 0.048, 0.022, 0.24), mMetal, 0, 0.064, 0.098).rotation.x = -0.22;
-    part(head, geo.box(0.028, 0.03, 0.024), mPoly, 0, 0.064, 0.104).rotation.x = -0.22;
+    part(head, geo.roundedPouch('nvgInsert', 0.028, 0.03, 0.024, 0.26), mPoly, 0, 0.064, 0.104).rotation.x = -0.22;
     // Optional stowed dual-tube NVG mount on alternating operators
     if (pal.stowedNvg) {
-      part(head, geo.box(0.024, 0.034, 0.04), mMetal, 0, 0.10, 0.098).rotation.x = 0.45;
+      part(head, geo.roundedPouch('nvgBridge', 0.024, 0.034, 0.04, 0.26), mMetal, 0, 0.10, 0.098).rotation.x = 0.45;
       for (const sx of [-1, 1]) {
         const tube = part(head, geo.cyl(0.014, 0.012, 0.068, 10), mPoly, sx * 0.028, 0.114, 0.084);
         tube.rotation.x = 0.55;
@@ -4066,13 +4090,13 @@ export class EnemyManager {
     }
     // Side ARC accessory rails
     for (const sx of [-1, 1]) {
-      const rail = part(head, geo.box(0.014, 0.024, 0.118), mPoly, sx * 0.091, 0.03, 0.004);
+      const rail = part(head, geo.roundedPouch('arcRail', 0.014, 0.024, 0.118, 0.28), mPoly, sx * 0.091, 0.03, 0.004);
       rail.rotation.y = sx * 0.08;
       rail.rotation.x = -0.06;
     }
     // Rear counterweight battery pouch + top-rear IR strobe
     part(head, geo.roundedPouch('counterweight', 0.076, 0.04, 0.03, 0.36), mVest, 0, 0.018, -0.104).rotation.x = 0.16;
-    part(head, geo.box(0.03, 0.016, 0.042), mPoly, 0, 0.114, -0.028);
+    part(head, geo.roundedPouch('irStrobe', 0.03, 0.016, 0.042, 0.3), mPoly, 0, 0.114, -0.028);
     // Peltor ComTac ear-pro headset cups nestled in the high-cut ear arches + boom mic
     for (const sx of [-1, 1]) {
       const cup = part(head, geo.sphere(0.031, 10, 8), mPoly, sx * 0.085, -0.01, -0.005);
@@ -4115,6 +4139,9 @@ export class EnemyManager {
     // --- carved shoulders & upper arms (deltoid caps tapering into biceps/triceps) + organic forearms & gloved hands ---
     const makeArm = (side: number) => {
       const sh = grp(chest, side * 0.205, 0.438, 0);
+      // Smooth medial deltoid-to-chest socket blend (keeps shoulder transition continuous during ADS/low-ready)
+      const shBlend = part(sh, geo.sphere(0.056, 12, 10), mUniform, -side * 0.024, 0.008, 0.002);
+      shBlend.scale.set(1.06, 0.92, 0.96);
       // Carved anatomical upper arm: rounded deltoid cap tapering organically into biceps/triceps down to elbow
       part(
         sh,
@@ -4275,7 +4302,7 @@ export class EnemyManager {
       vamp.rotation.x = 0.14;
       // Raised lace ridges across instep
       for (let li = 0; li < 4; li++) {
-        part(ankle, geo.box(0.044, 0.007, 0.011), mPoly, 0, -0.002 - li * 0.012, 0.046 + li * 0.022);
+        part(ankle, geo.roundedPouch('bootLace', 0.044, 0.007, 0.011, 0.4), mPoly, 0, -0.002 - li * 0.012, 0.046 + li * 0.022);
       }
       // Rounded armored toe cap
       const toe = part(ankle, geo.sphere(0.047, 10, 8), mBoot, 0, -0.042, 0.132);
