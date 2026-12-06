@@ -100,6 +100,23 @@ export const DEFAULT_CHARACTER_CUSTOMIZATION: CharacterCustomization = {
 
 export type BusinessId = 'laundromat' | 'nightclub' | 'chop_shop';
 
+export type RpArcPath = 'undecided' | 'civilian' | 'criminal' | 'pd';
+
+export type PrisonOutfitId = 'orange_white_tee' | 'orange_tank' | 'orange_shirtless';
+
+export type PropertyId =
+  | 'studio_safehouse'
+  | 'downtown_condo'
+  | 'hillside_house'
+  | 'penthouse_hq';
+
+export type VehicleAssetId =
+  | 'street_sedan'
+  | 'armored_suv'
+  | 'super_coupe'
+  | 'tactical_chopper'
+  | 'stealth_vtol';
+
 export interface RpRadioLine {
   sender: string;
   text: string;
@@ -134,6 +151,14 @@ export interface RpHudState {
   businessesOwned?: string[];
   corpName?: string | null;
   passiveIncomePerMin?: number;
+  // Arc path, peaceful police, prison strip & owned assets
+  arcPath?: RpArcPath;
+  policeHostile?: boolean;
+  weaponsStripped?: boolean;
+  prisonOutfit?: PrisonOutfitId;
+  propertiesOwned?: PropertyId[];
+  vehiclesOwned?: VehicleAssetId[];
+  activeCameraBrand?: 'axon' | 'gopro';
 }
 
 export interface RpCallbacks {
@@ -146,4 +171,6 @@ export interface RpCallbacks {
   onTeleportPlayer?: (pos: THREE.Vector3, yaw?: number) => void;
   onPrisonStateChange?: (inPrison: boolean, sentenceSec: number) => void;
   onPdRankChange?: (rank: PdRankId) => void;
+  onOpenGunsmith?: () => void;
+  onWeaponsStrippedChange?: (stripped: boolean, outfit?: PrisonOutfitId) => void;
 }

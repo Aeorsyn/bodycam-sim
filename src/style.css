@@ -1414,6 +1414,447 @@ body,
   }
 }
 
+/* =========================================================================
+   GoPro HERO12 BLACK Civilian / Criminal Action-Cam OSD Variant
+   ========================================================================= */
+.bc-axon-osd.bc-gopro-mode {
+  text-align: right;
+  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+.bc-gopro-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(0, 174, 239, 0.24) 0%, rgba(0, 132, 204, 0.36) 100%);
+  border: 1px solid rgba(56, 212, 255, 0.72);
+  color: #f4fbff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 0 12px rgba(0, 180, 245, 0.26);
+  margin-bottom: 2px;
+}
+
+.bc-gopro-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  background: #00d4ff;
+  box-shadow: 0 0 6px #00d4ff;
+}
+
+.bc-axon-osd.bc-gopro-mode .bc-axon-unit {
+  color: #7ee8ff;
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+}
+
+.bc-axon-osd.bc-gopro-mode .bc-axon-time {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12.5px;
+  color: #ffffff;
+}
+
+.bc-axon-osd.bc-gopro-mode .bc-batt-fill {
+  background: #38d4ff;
+}
+
+/* =========================================================================
+   RP Arc Path, Prison Outfit, Properties & Vehicles Hub Controls
+   ========================================================================= */
+.bc-arc-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.bc-arc-btn {
+  padding: 6px 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+}
+
+.bc-arc-btn.bc-arc-peaceful.bc-active {
+  background: rgba(42, 182, 128, 0.28);
+  border-color: rgba(84, 238, 174, 0.85);
+  color: #e6fff5;
+}
+
+.bc-arc-btn.bc-arc-criminal.bc-active {
+  background: rgba(214, 52, 46, 0.3);
+  border-color: rgba(255, 108, 96, 0.88);
+  color: #ffecea;
+}
+
+.bc-arc-btn.bc-arc-pd.bc-active {
+  background: rgba(46, 138, 224, 0.3);
+  border-color: rgba(102, 194, 255, 0.88);
+  color: #e8f6ff;
+}
+
+.bc-asset-section-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: rgba(164, 186, 202, 0.82);
+  margin: 8px 0 4px;
+}
+
+.bc-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.bc-asset-grid.bc-asset-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.bc-asset-grid .bc-preset-btn {
+  padding: 5px 6px;
+  font-size: 8.8px;
+  line-height: 1.25;
+}
+
+/* =========================================================================
+   GUNSMITH // ARMORY WORKBENCH MODAL
+   ========================================================================= */
+.bc-gunsmith-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at center, rgba(8, 12, 18, 0.72) 0%, rgba(3, 5, 8, 0.92) 100%);
+  backdrop-filter: blur(6px);
+  padding: 18px;
+  transition: opacity 0.18s ease;
+}
+
+.bc-gunsmith-overlay.bc-hidden {
+  opacity: 0;
+  pointer-events: none;
+  display: none;
+}
+
+.bc-gunsmith-card {
+  width: min(1040px, 100%);
+  max-height: min(88vh, 820px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(10, 14, 20, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-top: 2px solid #f5a623;
+  border-radius: 5px;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.78);
+  overflow: hidden;
+}
+
+.bc-gs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  background: rgba(16, 22, 30, 0.9);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.bc-gs-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bc-gs-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f5b942;
+}
+
+.bc-gs-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #f4f8fc;
+}
+
+.bc-gs-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bc-gs-cash {
+  padding: 5px 11px;
+  border-radius: 3px;
+  background: rgba(34, 168, 96, 0.18);
+  border: 1px solid rgba(72, 224, 140, 0.55);
+  color: #84ffba;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.bc-gs-close-btn {
+  cursor: pointer;
+  padding: 6px 12px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #eef5fa;
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+}
+
+.bc-gs-close-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.bc-gs-body {
+  display: grid;
+  grid-template-columns: 300px 1fr 270px;
+  gap: 14px;
+  padding: 16px 20px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.bc-gs-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bc-gs-section-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: rgba(188, 206, 220, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  padding-bottom: 5px;
+}
+
+.bc-gs-weapon-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.bc-gs-item-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: 7px 10px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 3px solid #9aa7b4;
+  color: #e9f1f7;
+  font-family: inherit;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.bc-gs-item-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.bc-gs-item-btn.bc-active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.bc-gs-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.bc-gs-item-name {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.bc-gs-item-meta {
+  font-size: 9.5px;
+  color: rgba(182, 198, 212, 0.78);
+}
+
+.bc-gs-price-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #f7c35c;
+}
+
+.bc-gs-price-tag.bc-owned {
+  color: #6ee8a8;
+}
+
+/* Rarity color coding */
+.bc-rarity-common { border-left-color: #9aa7b4 !important; }
+.bc-rarity-uncommon { border-left-color: #3ed67a !important; }
+.bc-rarity-rare { border-left-color: #3fa2ff !important; }
+.bc-rarity-ultra_rare { border-left-color: #c264ff !important; }
+.bc-rarity-legendary { border-left-color: #ffb833 !important; }
+
+.bc-rarity-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.bc-rarity-pill.bc-r-common { background: rgba(154, 167, 180, 0.2); color: #cfd8e2; }
+.bc-rarity-pill.bc-r-uncommon { background: rgba(62, 214, 122, 0.2); color: #74f2a6; }
+.bc-rarity-pill.bc-r-rare { background: rgba(63, 162, 255, 0.22); color: #84c5ff; }
+.bc-rarity-pill.bc-r-ultra_rare { background: rgba(194, 100, 255, 0.22); color: #de9eff; }
+.bc-rarity-pill.bc-r-legendary { background: rgba(255, 184, 51, 0.24); color: #ffd479; }
+
+.bc-gs-parts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bc-gs-slot-box {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 3px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bc-gs-slot-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  color: #f5b942;
+}
+
+.bc-gs-part-pills {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bc-gs-part-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  cursor: pointer;
+  padding: 5px 7px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 3px solid #9aa7b4;
+  color: #e2ecf4;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.bc-gs-part-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.bc-gs-part-btn.bc-active {
+  background: rgba(76, 198, 255, 0.2);
+  border-color: rgba(120, 218, 255, 0.72);
+  color: #ffffff;
+}
+
+.bc-gs-ammo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.bc-gs-ammo-row .bc-preset-btn {
+  padding: 5px 9px;
+  font-size: 9.5px;
+}
+
+.bc-gs-stat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bc-gs-stat-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(214, 226, 236, 0.9);
+}
+
+.bc-gs-stat-track {
+  height: 6px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.bc-gs-stat-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #3fa2ff 0%, #5ce1ff 100%);
+  transition: width 0.16s ease;
+}
+
+.bc-gs-stat-fill.bc-fill-warn {
+  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 100%);
+}
+
+.bc-gs-feedback {
+  font-size: 10px;
+  min-height: 15px;
+  color: #7ee8ff;
+  letter-spacing: 0.05em;
+}
+
+@media (max-width: 900px) {
+  .bc-gs-body {
+    grid-template-columns: 1fr;
+  }
+  .bc-gs-parts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 
 
 

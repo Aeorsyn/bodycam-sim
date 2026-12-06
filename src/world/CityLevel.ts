@@ -23,6 +23,8 @@ export const CITY_LANDMARKS = {
   prisonRelease: [-13.5, 0, -24] as [number, number, number],
   enterpriseHub: [-26, 0, -2] as [number, number, number],
   launderingDrop: [42, 0, 0] as [number, number, number],
+  gunsmith: [26, 0, 40] as [number, number, number],
+  helipad: [42, 0, 26] as [number, number, number],
   playerSpawn: [0, 0, 12] as [number, number, number],
   pedestrianSpots: [
     [10.5, 0, 16] as [number, number, number],
@@ -1091,6 +1093,111 @@ export function buildCityLevel(
     0,
     -Math.PI * 0.5
   );
+
+  // ==========================================================================
+  // 9B. DREADPORT ARMORY & GUNSMITH STORE (X 20..32, Z 35..45)
+  //     Landmark center: (26, 0, 40) — 100% clear interior, 3.2m North doorway
+  // ==========================================================================
+  {
+    const H = 4.8;
+    const T = 0.36;
+    addBox(11.6, 0.06, 9.6, 26, 0.03, 40, mats.interiorFloor, {
+      tileSize: 2.4,
+      collide: false,
+      castShadow: false,
+    });
+    addBox(12.6, 0.36, 10.6, 26, H + 0.18, 40, mats.commercialFacade, { collide: false });
+
+    // North entrance 3.2m wide at X=26, Z=35 facing the open street
+    addWallXWithDoor(20, 32, 35, 26, 3.2, 3.2, H, T, mats.commercialFacade, 'gunsmith-wall');
+    addWallX(20, 32, 45, T, 0, H, mats.commercialFacade, 2.8, 'gunsmith-wall');
+    addWallZ(35, 45, 20, T, 0, H, mats.commercialFacade, 2.8, 'gunsmith-wall');
+    addWallZ(35, 45, 32, T, 0, H, mats.commercialFacade, 2.8, 'gunsmith-wall');
+
+    // Glowing amber "GUNSMITH // ARMORY" storefront sign facing North
+    addSignboard(
+      'GUNSMITH // ARMORY',
+      'CUSTOM OPTICS  •  BARRELS  •  TACTICAL BENCH',
+      '#1a1208',
+      '#f59e0b',
+      '#fef3c7',
+      'rgba(245, 158, 11, 0.95)',
+      0xf59e0b,
+      6.8,
+      1.35,
+      26,
+      3.95,
+      34.72,
+      Math.PI
+    );
+
+    // Interior wooden gunsmith workbench table along South wall (Z = 43.1, clear of (26, 0, 40))
+    const benchWoodMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x5c3a21, roughness: 0.78, metalness: 0.06 })
+    );
+    const viseMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x3b4856, roughness: 0.42, metalness: 0.75 })
+    );
+    addBox(4.4, 0.92, 1.05, 26, 0.46, 43.1, benchWoodMat, { tag: 'gunsmith-workbench' });
+    addBox(4.5, 0.08, 1.12, 26, 0.96, 43.1, mats.darkMetal, { collide: false });
+    // Bench vise + rifle rack display on back wall
+    addBox(0.32, 0.24, 0.36, 24.4, 1.12, 42.9, viseMat, { collide: false });
+    addBox(3.4, 1.5, 0.14, 26, 2.25, 44.65, mats.darkMetal, { collide: false });
+    for (let rx = -1.2; rx <= 1.2; rx += 0.6) {
+      addBox(0.08, 0.95, 0.12, 26 + rx, 2.25, 44.52, viseMat, { collide: false });
+    }
+
+    addCeilingLight(26, 4.3, 40, 0xffe4b8, 22, 18, 'interior');
+  }
+
+  // ==========================================================================
+  // 9C. HELIPAD / SAFEHOUSE LANDING PAD (42, 0, 26)
+  //     Open East-Central plaza — 100% walkable, zero colliders
+  // ==========================================================================
+  {
+    const [hx, , hz] = CITY_LANDMARKS.helipad;
+    const padMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x262a30, roughness: 0.88, metalness: 0.08 })
+    );
+    const markMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.45,
+        roughness: 0.5,
+      })
+    );
+    const beaconMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 2.2,
+        roughness: 0.2,
+      })
+    );
+
+    // Concrete landing apron
+    addBox(10.5, 0.04, 10.5, hx, 0.02, hz, padMat, { collide: false, castShadow: false });
+    // Painted yellow H marking
+    addBox(0.45, 0.05, 4.2, hx - 1.35, 0.03, hz, markMat, { collide: false, castShadow: false });
+    addBox(0.45, 0.05, 4.2, hx + 1.35, 0.03, hz, markMat, { collide: false, castShadow: false });
+    addBox(3.15, 0.05, 0.45, hx, 0.03, hz, markMat, { collide: false, castShadow: false });
+    // Outer ring border segments
+    addBox(8.6, 0.05, 0.28, hx, 0.03, hz - 4.2, markMat, { collide: false, castShadow: false });
+    addBox(8.6, 0.05, 0.28, hx, 0.03, hz + 4.2, markMat, { collide: false, castShadow: false });
+    addBox(0.28, 0.05, 8.6, hx - 4.2, 0.03, hz, markMat, { collide: false, castShadow: false });
+    addBox(0.28, 0.05, 8.6, hx + 4.2, 0.03, hz, markMat, { collide: false, castShadow: false });
+
+    // 4 low-profile corner perimeter beacon lights
+    for (const [cx, cz] of [
+      [hx - 4.8, hz - 4.8],
+      [hx + 4.8, hz - 4.8],
+      [hx - 4.8, hz + 4.8],
+      [hx + 4.8, hz + 4.8],
+    ]) {
+      addBox(0.26, 0.14, 0.26, cx, 0.07, cz, beaconMat, { collide: false, castShadow: false });
+    }
+  }
 
   // ==========================================================================
   // 10. STREETLAMPS (WITH VOLUMETRIC CONES), TRAFFIC LIGHTS & URBAN PROPS

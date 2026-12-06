@@ -26,12 +26,18 @@ import {
   type OutfitStyleId,
   type PdRankId,
   type PlaystylePreference,
+  type PrisonOutfitId,
+  type PropertyId,
+  type RpArcPath,
   type RpFaction,
   type RpHudState,
   type RpModeId,
   type RpRadioLine,
   type TattooStyleId,
+  type VehicleAssetId,
 } from '../types/rp';
+import type { AmmoTypeId, GunPartSlot, ItemRarity } from '../types/weapons';
+import type { GunsmithSystem } from '../combat/GunsmithSystem';
 
 const STYLE_ID = 'bodycam-osd-styles';
 
@@ -614,6 +620,59 @@ const BUSINESS_OPTIONS: Array<{ id: BusinessId; label: string; cost: string }> =
   { id: 'chop_shop', label: 'CHOP SHOP', cost: '$180K' },
 ];
 
+const ARC_PATH_OPTIONS: Array<{ id: RpArcPath; label: string; cls: string }> = [
+  { id: 'civilian', label: 'CIVILIAN (PEACEFUL)', cls: 'bc-arc-peaceful' },
+  { id: 'criminal', label: 'CRIMINAL ARC', cls: 'bc-arc-criminal' },
+  { id: 'pd', label: 'METRO PD', cls: 'bc-arc-pd' },
+];
+
+const PRISON_OUTFIT_OPTIONS: Array<{ id: PrisonOutfitId; label: string }> = [
+  { id: 'orange_white_tee', label: 'ORANGE + WHITE TEE' },
+  { id: 'orange_tank', label: 'ORANGE + TANK TOP' },
+  { id: 'orange_shirtless', label: 'ORANGE + SHIRTLESS' },
+];
+
+const PROPERTY_OPTIONS: Array<{ id: PropertyId; label: string; cost: string }> = [
+  { id: 'studio_safehouse', label: 'STUDIO', cost: '$90K' },
+  { id: 'downtown_condo', label: 'CONDO', cost: '$220K' },
+  { id: 'hillside_house', label: 'HOUSE', cost: '$450K' },
+  { id: 'penthouse_hq', label: 'PENTHOUSE', cost: '$950K' },
+];
+
+const VEHICLE_OPTIONS: Array<{ id: VehicleAssetId; label: string; cost: string }> = [
+  { id: 'street_sedan', label: 'SEDAN', cost: '$28K' },
+  { id: 'armored_suv', label: 'ARMORED SUV', cost: '$115K' },
+  { id: 'super_coupe', label: 'SUPER COUPE', cost: '$280K' },
+  { id: 'tactical_chopper', label: 'CHOPPER', cost: '$650K' },
+  { id: 'stealth_vtol', label: 'STEALTH VTOL', cost: '$1.2M' },
+];
+
+const GUNSMITH_SLOT_ORDER: readonly GunPartSlot[] = [
+  'barrel',
+  'bcg',
+  'charging_handle',
+  'trigger',
+  'muzzle',
+  'magazine',
+];
+
+const GUNSMITH_SLOT_LABELS: Record<GunPartSlot, string> = {
+  barrel: 'BARREL',
+  bcg: 'BCG / BOLT',
+  charging_handle: 'CHARGING HANDLE',
+  trigger: 'TRIGGER GROUP',
+  muzzle: 'MUZZLE DEVICE',
+  magazine: 'MAGAZINE',
+};
+
+const RARITY_LABELS: Record<ItemRarity, string> = {
+  common: 'COMMON',
+  uncommon: 'UNCOMMON',
+  rare: 'RARE',
+  ultra_rare: 'ULTRA-RARE',
+  legendary: 'LEGENDARY',
+};
+
 export class BodycamOSD {
   private readonly container: HTMLElement;
   private readonly onSettingsChange: (updated: BodycamSettings) => void;
@@ -623,12 +682,16 @@ export class BodycamOSD {
   private readonly rootEl: HTMLDivElement;
   private readonly styleEl: HTMLStyleElement | null;
 
-  // Axon OSD elements
+  // Axon Body 4 / GoPro HERO12 OSD elements
   private readonly axonEl: HTMLDivElement;
+  private readonly goproBadgeEl: HTMLDivElement;
+  private readonly unitEl: HTMLDivElement;
   private readonly timeEl: HTMLDivElement;
+  private readonly battTextNode: Text;
   private readonly recDotEl: HTMLSpanElement;
   private readonly isoEl: HTMLSpanElement;
   private readonly vuBars: HTMLSpanElement[] = [];
+  private activeCameraBrand: 'axon' | 'gopro' = 'axon';
 
   // Tactical strip elements
   private readonly weaponEl: HTMLSpanElement;
@@ -722,6 +785,30 @@ export class BodycamOSD {
   private onBuyBusinessCb: ((bizId: BusinessId) => void) | null = null;
   private onIncorporateCb: ((name: string) => void) | null = null;
   private onSelectPdRankCb: ((rank: PdRankId) => void) | null = null;
+  private arcPathButtons: Array<{ id: RpArcPath; btn: HTMLButtonElement }> = [];
+  private prisonOutfitButtons: Array<{ id: PrisonOutfitId; btn: HTMLButtonElement }> = [];
+  private propertyBtns = new Map<PropertyId, HTMLButtonElement>();
+  private vehicleBtns = new Map<VehicleAssetId, HTMLButtonElement>();
+  private onSelectArcPathCb: ((arc: RpArcPath) => void) | null = null;
+  private onSelectPrisonOutfitCb: ((outfit: PrisonOutfitId) => void) | null = null;
+  private onBuyPropertyCb: ((id: PropertyId) => void) | null = null;
+  private onBuyVehicleCb: ((id: VehicleAssetId) => void) | null = null;
+
+  // Gunsmith Workbench Modal
+  private gunsmithOverlayEl: HTMLDivElement | null = null;
+  private gunsmithCashEl: HTMLDivElement | null = null;
+  private gunsmithFeedbackEl: HTMLDivElement | null = null;
+  private gunsmithWeaponListEl: HTMLDivElement | null = null;
+  private gunsmithPartsGridEl: HTMLDivElement | null = null;
+  private gunsmithAmmoRowEl: HTMLDivElement | null = null;
+  private gunsmithStatsEl: HTMLDivElement | null = null;
+  private gunsmithGearEl: HTMLDivElement | null = null;
+  private gunsmithOpen = false;
+  private gunsmithRef: GunsmithSystem | null = null;
+  private gunsmithGetCash: (() => number) | null = null;
+  private gunsmithSpendCash: ((amount: number) => boolean) | null = null;
+  private gunsmithOnLoadoutChanged: (() => void) | null = null;
+  private gunsmithOnOpenChange: ((open: boolean) => void) | null = null;
 
   private pointerLocked = false;
   private drawerOpen = false;
@@ -811,17 +898,24 @@ export class BodycamOSD {
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'bc-root';
 
-    // 1. Authentic Axon Body 4 OSD (top-right)
+    // 1. Authentic Axon Body 4 / GoPro HERO12 BLACK OSD (top-right)
     this.axonEl = document.createElement('div');
     this.axonEl.className = `bc-axon-osd${this.settings.showOSD ? '' : ' bc-hidden'}`;
+
+    this.goproBadgeEl = document.createElement('div');
+    this.goproBadgeEl.className = 'bc-gopro-badge';
+    this.goproBadgeEl.style.display = 'none';
+    const gpDot = document.createElement('span');
+    gpDot.className = 'bc-gopro-badge-dot';
+    this.goproBadgeEl.append(gpDot, document.createTextNode('GoPro HERO12 BLACK'));
 
     this.timeEl = document.createElement('div');
     this.timeEl.className = 'bc-axon-time';
     this.timeEl.textContent = '2026-12-04 T10:37:15 -0800';
 
-    const unitEl = document.createElement('div');
-    unitEl.className = 'bc-axon-unit';
-    unitEl.textContent = 'DREADCAM // AXON B4  X6039A82F';
+    this.unitEl = document.createElement('div');
+    this.unitEl.className = 'bc-axon-unit';
+    this.unitEl.textContent = 'DREADCAM // AXON B4  X6039A82F';
 
     this.mapBadgeEl = document.createElement('div');
     this.mapBadgeEl.className = 'bc-axon-map';
@@ -856,7 +950,8 @@ export class BodycamOSD {
     battFill.className = 'bc-batt-fill';
     battIcon.appendChild(battFill);
     battWrap.appendChild(battIcon);
-    battWrap.appendChild(document.createTextNode('84%'));
+    this.battTextNode = document.createTextNode('84%');
+    battWrap.appendChild(this.battTextNode);
 
     const vuWrap = document.createElement('span');
     vuWrap.className = 'bc-vu';
@@ -868,7 +963,7 @@ export class BodycamOSD {
     }
 
     metaEl.append(recBadge, this.isoEl, battWrap, vuWrap);
-    this.axonEl.append(this.timeEl, unitEl, this.mapBadgeEl, this.mpBadgeEl, metaEl);
+    this.axonEl.append(this.goproBadgeEl, this.timeEl, this.unitEl, this.mapBadgeEl, this.mpBadgeEl, metaEl);
 
     // 2. Minimal Tactical Status Strip (bottom-left)
     const tacStrip = document.createElement('div');
@@ -1312,9 +1407,86 @@ export class BodycamOSD {
     this.onRpFactionChangeCb = callbacks.onFactionChange ?? null;
   }
 
+  public setCameraBrand(brand: 'axon' | 'gopro'): void {
+    if (this.disposed || brand === this.activeCameraBrand) return;
+    this.activeCameraBrand = brand;
+    const isGoPro = brand === 'gopro';
+    this.axonEl.classList.toggle('bc-gopro-mode', isGoPro);
+    this.goproBadgeEl.style.display = isGoPro ? 'inline-flex' : 'none';
+    this.unitEl.textContent = isGoPro
+      ? 'HERO12 BLACK • 4K60 SUPERWIDE • HYPERSMOOTH ON • SD 98%'
+      : 'DREADCAM // AXON B4  X6039A82F';
+    this.battTextNode.nodeValue = isGoPro ? '98%' : '84%';
+  }
+
+  public setRpAssetCallbacks(callbacks: {
+    onSelectArcPath?: (arc: RpArcPath) => void;
+    onSelectPrisonOutfit?: (outfit: PrisonOutfitId) => void;
+    onBuyProperty?: (id: PropertyId) => void;
+    onBuyVehicle?: (id: VehicleAssetId) => void;
+  }): void {
+    this.onSelectArcPathCb = callbacks.onSelectArcPath ?? null;
+    this.onSelectPrisonOutfitCb = callbacks.onSelectPrisonOutfit ?? null;
+    this.onBuyPropertyCb = callbacks.onBuyProperty ?? null;
+    this.onBuyVehicleCb = callbacks.onBuyVehicle ?? null;
+  }
+
+  public bindGunsmith(
+    gunsmith: GunsmithSystem,
+    callbacks: {
+      getCash: () => number;
+      spendCash: (amount: number) => boolean;
+      onLoadoutChanged: () => void;
+      onOpenChange?: (open: boolean) => void;
+    },
+  ): void {
+    this.gunsmithRef = gunsmith;
+    this.gunsmithGetCash = callbacks.getCash;
+    this.gunsmithSpendCash = callbacks.spendCash;
+    this.gunsmithOnLoadoutChanged = callbacks.onLoadoutChanged;
+    this.gunsmithOnOpenChange = callbacks.onOpenChange ?? null;
+    if (!this.gunsmithOverlayEl) {
+      this.gunsmithOverlayEl = this.buildGunsmithModal();
+      this.rootEl.appendChild(this.gunsmithOverlayEl);
+    }
+    this.renderGunsmithModal();
+  }
+
+  public isGunsmithOpen(): boolean {
+    return this.gunsmithOpen;
+  }
+
+  public setGunsmithOpen(open: boolean): void {
+    if (this.disposed) return;
+    if (!this.gunsmithOverlayEl && this.gunsmithRef) {
+      this.gunsmithOverlayEl = this.buildGunsmithModal();
+      this.rootEl.appendChild(this.gunsmithOverlayEl);
+    }
+    this.gunsmithOpen = open;
+    if (this.gunsmithOverlayEl) {
+      this.gunsmithOverlayEl.classList.toggle('bc-hidden', !open);
+    }
+    if (open) {
+      if (document.pointerLockElement) {
+        try {
+          document.exitPointerLock();
+        } catch {
+          // ignore
+        }
+      }
+      this.renderGunsmithModal();
+    }
+    this.gunsmithOnOpenChange?.(open);
+  }
+
   public updateRpState(state: RpHudState): void {
     if (this.disposed) return;
     this.lastRpState = state;
+
+    const brand: 'axon' | 'gopro' =
+      state.activeCameraBrand ??
+      (state.mode === 'cops_robbers' && state.faction === 'red' ? 'gopro' : 'axon');
+    this.setCameraBrand(brand);
 
     const modeOrFactionChanged =
       state.mode !== this.activeRpMode || state.faction !== this.activeRpFaction;
@@ -1339,6 +1511,8 @@ export class BodycamOSD {
     const inPrison = Boolean(state.inPrison);
     const prisonSec = Math.max(0, Math.ceil(state.prisonTimeRemaining ?? 0));
     const bizList = (state.businessesOwned ?? []).join(',');
+    const propList = (state.propertiesOwned ?? []).join(',');
+    const vehList = (state.vehiclesOwned ?? []).join(',');
     const crimeCount = state.crimesCommitted?.length ?? 0;
 
     const key = [
@@ -1355,9 +1529,14 @@ export class BodycamOSD {
       String(state.pdXp ?? 0),
       state.gangName ?? '',
       bizList,
+      propList,
+      vehList,
       state.corpName ?? '',
       String(state.passiveIncomePerMin ?? 0),
       String(crimeCount),
+      state.arcPath ?? '',
+      state.prisonOutfit ?? '',
+      brand,
     ].join('|');
 
     if (key === this.lastRpHudKey) return;
@@ -1395,6 +1574,9 @@ export class BodycamOSD {
     }
 
     this.syncCareerPanel(state);
+    if (this.gunsmithOpen) {
+      this.renderGunsmithModal();
+    }
   }
 
   public pushRadioLine(line: RpRadioLine): void {
@@ -2582,7 +2764,84 @@ export class BodycamOSD {
     }
 
     pdWrap.append(pdStats, pdGrid);
-    panel.append(header, crimWrap, pdWrap);
+
+    // Arc Path Selector (Civilian Peaceful / Criminal Arc / Metro PD)
+    const arcLbl = document.createElement('div');
+    arcLbl.className = 'bc-asset-section-label';
+    arcLbl.textContent = 'RP ARC PATH // CAMERA BRAND & PD ROE';
+    const arcRow = document.createElement('div');
+    arcRow.className = 'bc-arc-row';
+    for (const opt of ARC_PATH_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn bc-arc-btn ${opt.cls}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectArcPathCb?.(opt.id);
+      });
+      this.arcPathButtons.push({ id: opt.id, btn });
+      arcRow.appendChild(btn);
+    }
+
+    // Prison Outfit Selector
+    const prisonLbl = document.createElement('div');
+    prisonLbl.className = 'bc-asset-section-label';
+    prisonLbl.textContent = 'CORRECTIONAL INMATE OUTFIT';
+    const prisonGrid = document.createElement('div');
+    prisonGrid.className = 'bc-asset-grid bc-asset-grid-3';
+    for (const opt of PRISON_OUTFIT_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${opt.id === 'orange_white_tee' ? ' bc-active' : ''}`;
+      btn.textContent = opt.label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onSelectPrisonOutfitCb?.(opt.id);
+      });
+      this.prisonOutfitButtons.push({ id: opt.id, btn });
+      prisonGrid.appendChild(btn);
+    }
+
+    // Properties & Safehouses
+    const propLbl = document.createElement('div');
+    propLbl.className = 'bc-asset-section-label';
+    propLbl.textContent = 'PROPERTIES & SAFEHOUSES';
+    const propGrid = document.createElement('div');
+    propGrid.className = 'bc-asset-grid';
+    for (const prop of PROPERTY_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bc-preset-btn';
+      btn.textContent = `${prop.label} (${prop.cost})`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onBuyPropertyCb?.(prop.id);
+      });
+      this.propertyBtns.set(prop.id, btn);
+      propGrid.appendChild(btn);
+    }
+
+    // Vehicles & Aircraft
+    const vehLbl = document.createElement('div');
+    vehLbl.className = 'bc-asset-section-label';
+    vehLbl.textContent = 'VEHICLES & AIRCRAFT';
+    const vehGrid = document.createElement('div');
+    vehGrid.className = 'bc-asset-grid bc-asset-grid-3';
+    for (const veh of VEHICLE_OPTIONS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bc-preset-btn';
+      btn.textContent = `${veh.label} (${veh.cost})`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onBuyVehicleCb?.(veh.id);
+      });
+      this.vehicleBtns.set(veh.id, btn);
+      vehGrid.appendChild(btn);
+    }
+
+    panel.append(header, arcLbl, arcRow, crimWrap, pdWrap, prisonLbl, prisonGrid, propLbl, propGrid, vehLbl, vehGrid);
     return panel;
   }
 
@@ -2593,6 +2852,40 @@ export class BodycamOSD {
     }
     if (this.careerPdWrapEl) {
       this.careerPdWrapEl.style.display = isCriminal ? 'none' : '';
+    }
+
+    // Arc Path buttons
+    const activeArc: RpArcPath = state.arcPath ?? (isCriminal ? 'civilian' : 'pd');
+    for (const entry of this.arcPathButtons) {
+      const isActive =
+        entry.id === activeArc || (activeArc === 'undecided' && entry.id === 'civilian');
+      entry.btn.classList.toggle('bc-active', isActive);
+    }
+
+    // Prison Outfit buttons
+    const activePrisonOutfit: PrisonOutfitId = state.prisonOutfit ?? 'orange_white_tee';
+    for (const entry of this.prisonOutfitButtons) {
+      entry.btn.classList.toggle('bc-active', entry.id === activePrisonOutfit);
+    }
+
+    // Properties & Safehouses
+    const ownedProps = new Set(state.propertiesOwned ?? []);
+    for (const prop of PROPERTY_OPTIONS) {
+      const btn = this.propertyBtns.get(prop.id);
+      if (!btn) continue;
+      const owned = ownedProps.has(prop.id);
+      btn.classList.toggle('bc-owned', owned);
+      btn.textContent = owned ? `${prop.label} (OWNED)` : `${prop.label} (${prop.cost})`;
+    }
+
+    // Vehicles & Aircraft
+    const ownedVehs = new Set(state.vehiclesOwned ?? []);
+    for (const veh of VEHICLE_OPTIONS) {
+      const btn = this.vehicleBtns.get(veh.id);
+      if (!btn) continue;
+      const owned = ownedVehs.has(veh.id);
+      btn.classList.toggle('bc-owned', owned);
+      btn.textContent = owned ? `${veh.label} (OWNED)` : `${veh.label} (${veh.cost})`;
     }
 
     // Criminal stats & enterprise buttons
@@ -2684,6 +2977,15 @@ export class BodycamOSD {
       this.requestFeedLock();
     });
 
+    const gunsmithBtn = document.createElement('button');
+    gunsmithBtn.type = 'button';
+    gunsmithBtn.className = 'bc-btn-secondary';
+    gunsmithBtn.textContent = 'GUNSMITH WORKBENCH';
+    gunsmithBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setGunsmithOpen(true);
+    });
+
     const settingsBtn = document.createElement('button');
     settingsBtn.type = 'button';
     settingsBtn.className = 'bc-btn-secondary';
@@ -2693,7 +2995,7 @@ export class BodycamOSD {
       this.toggleSettingsDrawer(true);
     });
 
-    actions.append(deployBtn, settingsBtn);
+    actions.append(deployBtn, gunsmithBtn, settingsBtn);
     card.append(
       kicker,
       title,
@@ -2711,6 +3013,345 @@ export class BodycamOSD {
     overlay.appendChild(card);
 
     return overlay;
+  }
+
+  private buildGunsmithModal(): HTMLDivElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'bc-gunsmith-overlay bc-hidden';
+    overlay.addEventListener('mousedown', (e) => e.stopPropagation());
+    overlay.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === overlay) {
+        this.setGunsmithOpen(false);
+      }
+    });
+
+    const card = document.createElement('div');
+    card.className = 'bc-gunsmith-card';
+
+    const header = document.createElement('div');
+    header.className = 'bc-gs-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'bc-gs-title-wrap';
+    const kicker = document.createElement('div');
+    kicker.className = 'bc-gs-kicker';
+    kicker.textContent = 'DREADPORT ARMORY // MODULAR WEAPONS & RARITY GEAR';
+    const title = document.createElement('div');
+    title.className = 'bc-gs-title';
+    title.textContent = 'GUNSMITH // ARMORY WORKBENCH';
+    titleWrap.append(kicker, title);
+
+    const headerRight = document.createElement('div');
+    headerRight.className = 'bc-gs-header-right';
+    const cashEl = document.createElement('div');
+    cashEl.className = 'bc-gs-cash';
+    cashEl.textContent = 'CASH: $0';
+    this.gunsmithCashEl = cashEl;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bc-gs-close-btn';
+    closeBtn.textContent = 'CLOSE [ESC]';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setGunsmithOpen(false);
+    });
+    headerRight.append(cashEl, closeBtn);
+    header.append(titleWrap, headerRight);
+
+    const body = document.createElement('div');
+    body.className = 'bc-gs-body';
+
+    // Left column: 9 Base Firearms + Named Rarity Variants
+    const leftCol = document.createElement('div');
+    leftCol.className = 'bc-gs-col';
+    const leftTitle = document.createElement('div');
+    leftTitle.className = 'bc-gs-section-title';
+    leftTitle.textContent = 'FIREARMS & NAMED RARITY VARIANTS';
+    const weaponList = document.createElement('div');
+    weaponList.className = 'bc-gs-weapon-list';
+    this.gunsmithWeaponListEl = weaponList;
+    leftCol.append(leftTitle, weaponList);
+
+    // Middle column: 6 Modular Parts + Ammo Type
+    const midCol = document.createElement('div');
+    midCol.className = 'bc-gs-col';
+    const partsTitle = document.createElement('div');
+    partsTitle.className = 'bc-gs-section-title';
+    partsTitle.textContent = 'MODULAR PARTS (6 REAL-LIFE SLOTS)';
+    const partsGrid = document.createElement('div');
+    partsGrid.className = 'bc-gs-parts-grid';
+    this.gunsmithPartsGridEl = partsGrid;
+
+    const ammoTitle = document.createElement('div');
+    ammoTitle.className = 'bc-gs-section-title';
+    ammoTitle.textContent = 'AMMUNITION TYPE';
+    const ammoRow = document.createElement('div');
+    ammoRow.className = 'bc-gs-ammo-row';
+    this.gunsmithAmmoRowEl = ammoRow;
+
+    const feedback = document.createElement('div');
+    feedback.className = 'bc-gs-feedback';
+    this.gunsmithFeedbackEl = feedback;
+
+    midCol.append(partsTitle, partsGrid, ammoTitle, ammoRow, feedback);
+
+    // Right column: Live Stat Bars + Rarity Armor & Backpacks
+    const rightCol = document.createElement('div');
+    rightCol.className = 'bc-gs-col';
+    const statsTitle = document.createElement('div');
+    statsTitle.className = 'bc-gs-section-title';
+    statsTitle.textContent = 'LIVE BALLISTICS & STATS';
+    const statsEl = document.createElement('div');
+    statsEl.className = 'bc-gs-col';
+    this.gunsmithStatsEl = statsEl;
+
+    const gearTitle = document.createElement('div');
+    gearTitle.className = 'bc-gs-section-title';
+    gearTitle.textContent = 'RARITY ARMOR & BACKPACKS';
+    const gearEl = document.createElement('div');
+    gearEl.className = 'bc-gs-col';
+    this.gunsmithGearEl = gearEl;
+
+    rightCol.append(statsTitle, statsEl, gearTitle, gearEl);
+
+    body.append(leftCol, midCol, rightCol);
+    card.append(header, body);
+    overlay.appendChild(card);
+    return overlay;
+  }
+
+  private renderGunsmithModal(): void {
+    const gs = this.gunsmithRef;
+    if (!gs || !this.gunsmithWeaponListEl || !this.gunsmithPartsGridEl || !this.gunsmithAmmoRowEl || !this.gunsmithStatsEl || !this.gunsmithGearEl) {
+      return;
+    }
+    const catalog = gs.getCatalog();
+    const owned = new Set(gs.getOwnedIds());
+    const activeWeaponId = gs.getActiveWeaponId();
+    const activeBlueprint = gs.getActiveBlueprint(activeWeaponId);
+    const activeVariantId = (activeBlueprint as { variantId?: string }).variantId;
+    const cash = this.gunsmithGetCash ? this.gunsmithGetCash() : 0;
+
+    if (this.gunsmithCashEl) {
+      this.gunsmithCashEl.textContent = `CASH: $${cash.toLocaleString()}`;
+    }
+
+    const setFeedback = (msg: string): void => {
+      if (this.gunsmithFeedbackEl) {
+        this.gunsmithFeedbackEl.textContent = msg;
+      }
+    };
+
+    const tryUnlock = (id: string, label: string): boolean => {
+      if (owned.has(id)) return true;
+      const currentCash = this.gunsmithGetCash ? this.gunsmithGetCash() : 0;
+      const res = gs.unlockItem(id, currentCash);
+      if (!res.ok) {
+        setFeedback(`INSUFFICIENT CASH FOR ${label.toUpperCase()}`);
+        return false;
+      }
+      if (res.cost > 0 && this.gunsmithSpendCash) {
+        this.gunsmithSpendCash(res.cost);
+      }
+      setFeedback(`PURCHASED & EQUIPPED: ${label.toUpperCase()} (-$${res.cost.toLocaleString()})`);
+      return true;
+    };
+
+    // 1. Weapons + Named Variants list
+    this.gunsmithWeaponListEl.innerHTML = '';
+    for (const w of catalog.weapons) {
+      const isOwned = owned.has(w.id);
+      const isActive = activeWeaponId === w.id && !activeVariantId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-gs-item-btn bc-rarity-${w.rarity}${isActive ? ' bc-active' : ''}`;
+      const top = document.createElement('div');
+      top.className = 'bc-gs-item-top';
+      const name = document.createElement('span');
+      name.className = 'bc-gs-item-name';
+      name.textContent = w.name;
+      const price = document.createElement('span');
+      price.className = `bc-gs-price-tag${isOwned ? ' bc-owned' : ''}`;
+      price.textContent = isActive ? 'EQUIPPED' : isOwned ? 'OWNED' : `$${w.price.toLocaleString()}`;
+      top.append(name, price);
+      const meta = document.createElement('div');
+      meta.className = 'bc-gs-item-meta';
+      meta.innerHTML = `<span class="bc-rarity-pill bc-r-${w.rarity}">${RARITY_LABELS[w.rarity]}</span> ${w.caliber} • ${w.category.toUpperCase()}`;
+      btn.append(top, meta);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!tryUnlock(w.id, w.name)) return;
+        gs.equipWeapon(w.id);
+        this.gunsmithOnLoadoutChanged?.();
+        this.renderGunsmithModal();
+      });
+      this.gunsmithWeaponListEl.appendChild(btn);
+    }
+
+    for (const v of catalog.namedVariants) {
+      const isOwned = owned.has(v.variantId);
+      const isActive = activeVariantId === v.variantId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-gs-item-btn bc-rarity-${v.rarity}${isActive ? ' bc-active' : ''}`;
+      const top = document.createElement('div');
+      top.className = 'bc-gs-item-top';
+      const name = document.createElement('span');
+      name.className = 'bc-gs-item-name';
+      name.textContent = v.namedVariant;
+      const price = document.createElement('span');
+      price.className = `bc-gs-price-tag${isOwned ? ' bc-owned' : ''}`;
+      price.textContent = isActive ? 'EQUIPPED' : isOwned ? 'OWNED' : `$${v.price.toLocaleString()}`;
+      top.append(name, price);
+      const meta = document.createElement('div');
+      meta.className = 'bc-gs-item-meta';
+      meta.innerHTML = `<span class="bc-rarity-pill bc-r-${v.rarity}">${RARITY_LABELS[v.rarity]}</span> ${v.name} • ${v.caliber}`;
+      btn.append(top, meta);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!tryUnlock(v.variantId, v.namedVariant)) return;
+        gs.equipWeapon(v.variantId);
+        this.gunsmithOnLoadoutChanged?.();
+        this.renderGunsmithModal();
+      });
+      this.gunsmithWeaponListEl.appendChild(btn);
+    }
+
+    // 2. 6 Modular Parts
+    const equippedParts = gs.getEquippedParts(activeWeaponId);
+    this.gunsmithPartsGridEl.innerHTML = '';
+    for (const slot of GUNSMITH_SLOT_ORDER) {
+      const box = document.createElement('div');
+      box.className = 'bc-gs-slot-box';
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-gs-slot-label';
+      lbl.textContent = GUNSMITH_SLOT_LABELS[slot];
+      const pills = document.createElement('div');
+      pills.className = 'bc-gs-part-pills';
+
+      const slotParts = catalog.parts.filter(
+        (p) =>
+          p.slot === slot &&
+          (!p.compatible || p.compatible.includes(activeBlueprint.category)),
+      );
+      for (const part of slotParts) {
+        const isOwned = owned.has(part.id);
+        const isEquipped = equippedParts[slot] === part.id;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `bc-gs-part-btn bc-rarity-${part.rarity}${isEquipped ? ' bc-active' : ''}`;
+        const nSpan = document.createElement('span');
+        nSpan.textContent = part.name;
+        const pSpan = document.createElement('span');
+        pSpan.className = `bc-gs-price-tag${isOwned ? ' bc-owned' : ''}`;
+        pSpan.textContent = isEquipped ? 'ON' : isOwned ? 'OWN' : `$${part.price}`;
+        btn.append(nSpan, pSpan);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (!tryUnlock(part.id, part.name)) return;
+          gs.equipPart(activeWeaponId, slot, part.id);
+          this.gunsmithOnLoadoutChanged?.();
+          this.renderGunsmithModal();
+        });
+        pills.appendChild(btn);
+      }
+
+      box.append(lbl, pills);
+      this.gunsmithPartsGridEl.appendChild(box);
+    }
+
+    // 3. Ammo Type
+    const stats = gs.computeStats(activeWeaponId);
+    this.gunsmithAmmoRowEl.innerHTML = '';
+    for (const ammo of catalog.ammoTypes) {
+      const isOwned = owned.has(ammo.id);
+      const isEquipped = stats.ammoType === ammo.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-preset-btn${isEquipped ? ' bc-active' : ''}`;
+      btn.textContent = isOwned
+        ? ammo.id.toUpperCase()
+        : `${ammo.id.toUpperCase()} ($${ammo.price})`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!tryUnlock(ammo.id, ammo.name)) return;
+        gs.setAmmoType(activeWeaponId, ammo.id as AmmoTypeId);
+        this.gunsmithOnLoadoutChanged?.();
+        this.renderGunsmithModal();
+      });
+      this.gunsmithAmmoRowEl.appendChild(btn);
+    }
+
+    // 4. Live Stat Bars
+    this.gunsmithStatsEl.innerHTML = '';
+    const statRows: Array<{ label: string; value: string; pct: number; warn?: boolean }> = [
+      { label: 'DAMAGE', value: `${Math.round(stats.damage)}`, pct: Math.min(100, (stats.damage / 160) * 100) },
+      { label: 'FIRE RATE', value: `${Math.round(stats.rpm)} RPM`, pct: Math.min(100, (stats.rpm / 1000) * 100) },
+      { label: 'VELOCITY', value: `${Math.round(stats.velocity)} m/s`, pct: Math.min(100, (stats.velocity / 1100) * 100) },
+      {
+        label: 'RECOIL CTRL',
+        value: `${Math.round(Math.max(10, (2 - stats.recoilMul) * 55))}%`,
+        pct: Math.min(100, Math.max(10, (2 - stats.recoilMul) * 55)),
+      },
+      {
+        label: 'ACCURACY',
+        value: `${stats.spreadMoa.toFixed(2)} MOA`,
+        pct: Math.min(100, Math.max(12, 100 - stats.spreadMoa * 16)),
+      },
+      {
+        label: 'ARMOR PEN',
+        value: `${Math.round(stats.armorPen * 100)}%`,
+        pct: Math.min(100, stats.armorPen * 100),
+        warn: stats.armorPen >= 0.7,
+      },
+      {
+        label: 'MAG / SUPP',
+        value: `${stats.magSize} RDS • ${stats.suppressed ? 'SUPPRESSED' : 'LOUD'}`,
+        pct: Math.min(100, (stats.magSize / 60) * 100),
+      },
+    ];
+    for (const row of statRows) {
+      const wrap = document.createElement('div');
+      wrap.className = 'bc-gs-stat-row';
+      const head = document.createElement('div');
+      head.className = 'bc-gs-stat-head';
+      head.innerHTML = `<span>${row.label}</span><span>${row.value}</span>`;
+      const track = document.createElement('div');
+      track.className = 'bc-gs-stat-track';
+      const fill = document.createElement('div');
+      fill.className = `bc-gs-stat-fill${row.warn ? ' bc-fill-warn' : ''}`;
+      fill.style.width = `${Math.round(row.pct)}%`;
+      track.appendChild(fill);
+      wrap.append(head, track);
+      this.gunsmithStatsEl.appendChild(wrap);
+    }
+
+    // 5. Rarity Armor & Backpacks
+    const equippedGear = gs.getEquippedGear();
+    this.gunsmithGearEl.innerHTML = '';
+    for (const gear of catalog.gear) {
+      const isOwned = owned.has(gear.id);
+      const isEquipped = equippedGear[gear.slot]?.id === gear.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `bc-gs-part-btn bc-rarity-${gear.rarity}${isEquipped ? ' bc-active' : ''}`;
+      const nSpan = document.createElement('span');
+      nSpan.textContent = `${gear.slot === 'armor' ? '[ARM]' : '[BAG]'} ${gear.name}`;
+      const pSpan = document.createElement('span');
+      pSpan.className = `bc-gs-price-tag${isOwned ? ' bc-owned' : ''}`;
+      pSpan.textContent = isEquipped ? 'ON' : isOwned ? 'OWN' : `$${gear.price}`;
+      btn.append(nSpan, pSpan);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!tryUnlock(gear.id, gear.name)) return;
+        gs.equipGear(gear.slot, gear.id);
+        this.gunsmithOnLoadoutChanged?.();
+        this.renderGunsmithModal();
+      });
+      this.gunsmithGearEl.appendChild(btn);
+    }
   }
 
   private buildSettingsDrawer(): HTMLDivElement {

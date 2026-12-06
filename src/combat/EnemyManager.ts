@@ -36,6 +36,7 @@ const L_FARM = 0.26;
 type Mode = 'patrol' | 'alert' | 'engage' | 'cover' | 'flank';
 type CoverPhase = 'move' | 'hide' | 'peek';
 export type BotArchetype = NetBotState['archetype'];
+export type PrisonInmateStyle = 'orange_white_tee' | 'orange_tank' | 'orange_shirtless';
 
 interface ArchetypeSpec {
   maxHp: number;
@@ -625,6 +626,8 @@ interface Enemy {
   gun: GunRig;
   handR: THREE.Group;
   torsoMesh: THREE.Mesh;
+  bareTorsoGroup: THREE.Group;
+  prisonStyle: PrisonInmateStyle | null;
   eyelidL: THREE.Mesh;
   eyelidR: THREE.Mesh;
   browL: THREE.Mesh;
@@ -2016,6 +2019,8 @@ export class EnemyManager {
   private cityPdRank: PdRankId = 'street_patrol';
   private zombieMode = false;
   private zombieWave = 1;
+  private peacefulMode = false;
+  private globalPrisonLook: PrisonInmateStyle | null = null;
   private zombieGroanGlobalCd = 0;
   private zombieAudioCallbacks: {
     onGroan?: (dist: number) => void;
@@ -2791,6 +2796,121 @@ export class EnemyManager {
     }
   }
 
+  /**
+   * Peaceful-until-provoked police mode: bots patrol naturally in crisp low-ready
+   * posture, glance at the player when nearby, and do NOT shoot or engage until
+   * setPeacefulMode(false) is called (e.g. crime committed, Criminal arc, or shots fired).
+   */
+  public setPeacefulMode(peaceful: boolean): void {
+    this.peacefulMode = peaceful;
+    if (peaceful) {
+      for (const e of this.enemyPool) {
+        if (!e.alive) continue;
+        e.mode = 'patrol';
+        e.hasLOS = false;
+        e.burstLeft = 0;
+        e.alertT = 0;
+        e.suppressT = 0;
+        e.flankTarget = null;
+        e.cover = null;
+      }
+    }
+  }
+
+  /**
+   * Applies institutional prison inmate attire (bright prison-orange cotton slacks,
+   * hidden tactical plate carrier/helmet/pouches) and switches upper-body look between
+   * white crew tee, white ribbed tank top, or shirtless bare anatomical torso with tattoos.
+   */
+  public applyPrisonInmateLook(
+    peerIdOrAll: string | 'all',
+    style: PrisonInmateStyle
+  ): void {
+    if (peerIdOrAll === 'all') {
+      this.globalPrisonLook = style;
+      for (const e of this.enemyPool) {
+        this.applyInmateLookToEnemy(e, style);
+      }
+      return;
+    }
+    const target = this.enemyPool.find((e) => e.id === peerIdOrAll);
+    if (target) {
+      this.applyInmateLookToEnemy(target, style);
+    }
+  }
+
+  private applyInmateLookToEnemy(e: Enemy, style: PrisonInmateStyle): void {
+    e.prisonStyle = style;
+    const tm = e.themeMats;
+
+    // Bright institutional prison-orange matte cotton slacks
+    tm.pants.color.setHex(0xd95f18);
+    tm.pants.roughness = 0.94;
+    tm.pants.sheen = 0.65;
+    tm.pants.sheenColor.setHex(0xff9654);
+    tm.pants.needsUpdate = true;
+
+    // Hide tactical plate carrier, vest, pouches, helmet, visor/lens, patches (keep weapon & hitboxes intact)
+    const hideMats = new Set<THREE.Material>([tm.vest, tm.plate, tm.helmet, tm.lens, tm.patch]);
+    e.root.traverse((obj) => {
+      if (obj === e.gun.group) return;
+      if (obj instanceof THREE.Mesh && hideMats.has(obj.material as THREE.Material)) {
+        // Skip meshes belonging to the weapon group
+        let cur: THREE.Object3D | null = obj.parent;
+        while (cur) {
+          if (cur === e.gun.group) return;
+          cur = cur.parent;
+        }
+        obj.visible = false;
+      }
+    });
+
+    // Helper to swap arm sleeve materials inside shoulder/elbow groups
+    const setArmMat = (grp: THREE.Group, mat: THREE.Material) => {
+      for (const child of grp.children) {
+        if (child instanceof THREE.Mesh && (child.material === tm.uniform || child.material === tm.skinInk)) {
+          child.material = mat;
+        }
+      }
+    };
+
+    if (style === 'orange_white_tee') {
+      tm.uniform.color.setHex(0xe8eaed);
+      tm.uniform.roughness = 0.95;
+      tm.uniform.sheen = 0.62;
+      tm.uniform.sheenColor.setHex(0xffffff);
+      tm.uniform.needsUpdate = true;
+
+      e.torsoMesh.material = tm.uniform;
+      setArmMat(e.shoulderL, tm.uniform);
+      setArmMat(e.shoulderR, tm.uniform);
+      setArmMat(e.elbowL, tm.skinInk);
+      setArmMat(e.elbowR, tm.skinInk);
+      e.bareTorsoGroup.visible = false;
+    } else if (style === 'orange_tank') {
+      tm.uniform.color.setHex(0xe6e8eb);
+      tm.uniform.roughness = 0.96;
+      tm.uniform.sheen = 0.72;
+      tm.uniform.sheenColor.setHex(0xffffff);
+      tm.uniform.needsUpdate = true;
+
+      e.torsoMesh.material = tm.uniform;
+      setArmMat(e.shoulderL, tm.skinInk);
+      setArmMat(e.shoulderR, tm.skinInk);
+      setArmMat(e.elbowL, tm.skinInk);
+      setArmMat(e.elbowR, tm.skinInk);
+      e.bareTorsoGroup.visible = false;
+    } else {
+      // 'orange_shirtless': bare anatomical torso with subtle collarbones, chest/shoulder definition & tattoos
+      e.torsoMesh.material = tm.skinInk;
+      setArmMat(e.shoulderL, tm.skinInk);
+      setArmMat(e.shoulderR, tm.skinInk);
+      setArmMat(e.elbowL, tm.skinInk);
+      setArmMat(e.elbowR, tm.skinInk);
+      e.bareTorsoGroup.visible = true;
+    }
+  }
+
   public setZombieAudioCallbacks(cbs: {
     onGroan?: (dist: number) => void;
     onAttack?: () => void;
@@ -3263,6 +3383,20 @@ export class EnemyManager {
       0
     );
     torsoMesh.scale.set(1.24, 1, 0.78);
+
+    // Subtle sculpted anatomical collarbone & pectoral definition (visible only for shirtless inmates)
+    const bareTorsoGroup = new THREE.Group();
+    bareTorsoGroup.visible = false;
+    for (const sx of [-1, 1]) {
+      const clav = part(bareTorsoGroup, geo.sphere(0.055, 10, 8), mSkinInk, sx * 0.088, 0.468, 0.095);
+      clav.scale.set(1.15, 0.24, 0.36);
+      clav.rotation.z = sx * 0.16;
+      clav.rotation.y = -sx * 0.22;
+
+      const pec = part(bareTorsoGroup, geo.sphere(0.068, 10, 8), mSkinInk, sx * 0.08, 0.355, 0.105);
+      pec.scale.set(1.18, 0.82, 0.46);
+    }
+    chest.add(bareTorsoGroup);
 
     // Upturned organic combat shirt stand-up collar with front zipper dip & soft rolled folds
     const collar = part(
@@ -3778,6 +3912,8 @@ export class EnemyManager {
       gun,
       handR: armR.wr,
       torsoMesh,
+      bareTorsoGroup,
+      prisonStyle: null,
       eyelidL,
       eyelidR,
       browL,
@@ -4422,24 +4558,30 @@ export class EnemyManager {
     }
 
     // --- perception (staggered LOS) ---
-    e.losTimer -= dt;
-    if (e.losTimer <= 0) {
-      e.losTimer = 0.12 + Math.random() * 0.06;
-      let see = false;
-      if (e.blindTimer <= 0.35 && dist < Math.max(MAX_SIGHT, spec.sightRange)) {
-        const fx = Math.sin(e.yaw);
-        const fz = Math.cos(e.yaw);
-        const dot = fx * toPlayer.x + fz * toPlayer.z;
-        const inFov = e.mode === 'patrol' ? dot > 0.3 || dist < 4 : dot > -0.3 || e.mode === 'engage' || e.mode === 'cover';
-        if (inFov && dist < spec.sightRange) see = this.hasLineOfSight(e, player, meshes);
+    if (this.peacefulMode) {
+      e.mode = 'patrol';
+      e.hasLOS = false;
+      e.burstLeft = 0;
+    } else {
+      e.losTimer -= dt;
+      if (e.losTimer <= 0) {
+        e.losTimer = 0.12 + Math.random() * 0.06;
+        let see = false;
+        if (e.blindTimer <= 0.35 && dist < Math.max(MAX_SIGHT, spec.sightRange)) {
+          const fx = Math.sin(e.yaw);
+          const fz = Math.cos(e.yaw);
+          const dot = fx * toPlayer.x + fz * toPlayer.z;
+          const inFov = e.mode === 'patrol' ? dot > 0.3 || dist < 4 : dot > -0.3 || e.mode === 'engage' || e.mode === 'cover';
+          if (inFov && dist < spec.sightRange) see = this.hasLineOfSight(e, player, meshes);
+        }
+        if (see && !e.hasLOS && e.mode !== 'engage' && !(e.mode === 'cover')) {
+          this.beginEngage(e, player);
+        }
+        if (see && e.mode === 'cover' && !e.hasLOS) e.reactionT = Math.min(e.reactionT, rand(0.2, 0.4));
+        e.hasLOS = see;
+        // Passive hearing: footsteps at short range
+        if (!see && dist < 9 && e.mode === 'patrol') this.becomeAware(e, player, false);
       }
-      if (see && !e.hasLOS && e.mode !== 'engage' && !(e.mode === 'cover')) {
-        this.beginEngage(e, player);
-      }
-      if (see && e.mode === 'cover' && !e.hasLOS) e.reactionT = Math.min(e.reactionT, rand(0.2, 0.4));
-      e.hasLOS = see;
-      // Passive hearing: footsteps at short range
-      if (!see && dist < 9 && e.mode === 'patrol') this.becomeAware(e, player, false);
     }
     if (e.blindTimer > 0.35) {
       e.hasLOS = false;
@@ -4455,7 +4597,7 @@ export class EnemyManager {
     let moveSpeed = 0;
     let faceYaw = e.yaw;
     let turnRate = 3;
-    let wantAim = 0.3;
+    let wantAim = 0;
     e.crouchTarget = 0;
 
     if (e.blindTimer > 0.35) {
@@ -4477,7 +4619,7 @@ export class EnemyManager {
           // idle scan
           faceYaw = e.yaw + Math.sin(elapsed * 0.9 + e.scanPhase) * 0.02;
         }
-        wantAim = 0.15;
+        wantAim = 0;
         break;
       case 'alert': {
         e.alertT -= dt;
@@ -5252,10 +5394,11 @@ export class EnemyManager {
     const aimPitch = Math.atan2(clamp(player.y - 1.3, -2, 2), horiz);
     let bearing = angDiff(e.yaw, Math.atan2(dxp, dzp));
     bearing = clamp(bearing, -1.2, 1.2);
-    const lookT = aim > 0.5 && horiz < 60 ? bearing : 0;
+    const peacefulGlance = this.peacefulMode && horiz < 14 && Math.abs(bearing) < 1.15;
+    const lookT = aim > 0.5 && horiz < 60 ? bearing : peacefulGlance ? clamp(bearing * 0.78, -0.85, 0.85) : 0;
     e.lookYaw += (lookT - e.lookYaw) * (1 - Math.exp(-7 * dt));
-    const scanBlend = 1 - smoothstep(0.35, 0.85, aim);
-    const twist = Math.sin(2 * Math.PI * p0) * -0.08 * g.sway * w;
+    const scanBlend = (1 - smoothstep(0.35, 0.85, aim)) * (peacefulGlance ? 0.25 : 1);
+    const twist = Math.sin(2 * Math.PI * p0) * -(0.08 - 0.03 * aim) * g.sway * w;
     const fwdLean = clamp(e.svz / 4, -0.4, 1);
     const lean = (0.05 + 0.1 * run) * g.lean * fwdLean * w + (fwdLean < 0 ? fwdLean * 0.1 * w : 0);
     const gunPitchUp = -aimPitch * 0.25;
@@ -5360,27 +5503,48 @@ export class EnemyManager {
       return;
     }
 
+    const aimRaiseBlend = aim;
+    const shoulderWeightSway = Math.sin(2 * Math.PI * p0 + 0.4) * 0.018 * w + ws * 0.025;
+    const cheekWeldCant = 0.092 * aimRaiseBlend; // subtle right-cheek weld onto buttstock
+    const cheekWeldNod = 0.034 * aimRaiseBlend;
+
     e.chest.rotation.set(
-      0.22 * c + 0.06 * aim + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aim + e.flinchDir.y * 0.45 * flAmp - rc * 0.03 + 0.14 * blindW,
-      -0.25 * aim + twist + e.lookYaw * 0.3 + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp + Math.sin(elapsed * 2.9 + e.index) * 0.12 * blindW,
-      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.35 + ws * 0.025 + e.limpSide * 0.045 * wounded + Math.sin(elapsed * 3.1 + e.index * 1.4) * 0.09 * blindW
+      0.22 * c + 0.055 * aimRaiseBlend + lean + woundHunch + breathWave * 0.011 * breathAmp + gunPitchUp * aimRaiseBlend + e.flinchDir.y * 0.45 * flAmp - rc * 0.03 + 0.14 * blindW,
+      -0.22 * aimRaiseBlend + twist + e.lookYaw * (0.24 + 0.08 * aimRaiseBlend) + e.scanYaw * 0.18 * scanBlend + e.limpSide * 0.07 * wounded + e.flinchDir.x * 0.5 * flAmp + Math.sin(elapsed * 2.9 + e.index) * 0.12 * blindW,
+      -e.flinchDir.x * 0.3 * flAmp + clamp(e.svx * -0.03, -0.08, 0.08) * w - sway * 1.3 + shoulderWeightSway + e.limpSide * 0.045 * wounded + Math.sin(elapsed * 3.1 + e.index * 1.4) * 0.09 * blindW
     );
     e.neck.rotation.set(
-      -aimPitch * 0.3 - e.chest.rotation.x * 0.5 + e.scanPitch * scanBlend - flAmp * 0.2 + rc * 0.04 + (-0.22 + Math.sin(elapsed * 5.2 + e.index) * 0.12) * blindW,
-      0.25 * aim - e.chest.rotation.y * 0.35 + e.lookYaw * 0.45 + e.scanYaw * 0.82 * scanBlend - twist * 0.6 + Math.sin(elapsed * 3.8 + e.index * 1.7) * 0.38 * blindW,
-      -e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend + Math.cos(elapsed * 4.4 + e.index) * 0.16 * blindW
+      -aimPitch * (0.32 + 0.18 * aimRaiseBlend) - e.chest.rotation.x * 0.56 + cheekWeldNod + e.scanPitch * scanBlend - flAmp * 0.2 + rc * 0.04 + (-0.22 + Math.sin(elapsed * 5.2 + e.index) * 0.12) * blindW,
+      0.22 * aimRaiseBlend - e.chest.rotation.y * 0.38 + e.lookYaw * 0.52 + e.scanYaw * 0.82 * scanBlend - twist * 0.65 + Math.sin(elapsed * 3.8 + e.index * 1.7) * 0.38 * blindW,
+      cheekWeldCant - e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend - sway * 0.32 + Math.cos(elapsed * 4.4 + e.index) * 0.16 * blindW
     );
 
-    // gun pose: blend low-ready -> shouldered, plus recoil kick, sway, flinch, and flashbang disorientation
+    // gun pose: crisp tactical low-ready (~30–34° downward across chest) -> smooth raise to eye line-of-sight
     const gp = e.gun.group;
     if (!e.gun.pistol) {
-      gp.position.set(lerp(0.11, 0.095, aim), lerp(0.22, 0.4, aim), lerp(0.24, 0.19, aim));
-      gp.rotation.set(lerp(0.62, -aimPitch * 0.6, aim), lerp(-0.22, 0.0, aim), 0);
+      gp.position.set(
+        lerp(0.092, 0.105, aimRaiseBlend),
+        lerp(0.255, 0.425, aimRaiseBlend),
+        lerp(0.235, 0.165, aimRaiseBlend)
+      );
+      gp.rotation.set(
+        lerp(0.54, -aimPitch * 0.72, aimRaiseBlend), // ~31° downward low-ready -> eye line-of-sight
+        lerp(-0.26, 0.0, aimRaiseBlend),
+        lerp(0.075, 0.025, aimRaiseBlend)
+      );
     } else {
-      gp.position.set(lerp(0.09, 0.05, aim), lerp(0.22, 0.42, aim), lerp(0.25, 0.28, aim));
-      gp.rotation.set(lerp(0.68, -aimPitch * 0.6, aim), lerp(-0.1, 0.0, aim), 0);
+      gp.position.set(
+        lerp(0.078, 0.045, aimRaiseBlend),
+        lerp(0.245, 0.435, aimRaiseBlend),
+        lerp(0.245, 0.275, aimRaiseBlend)
+      );
+      gp.rotation.set(
+        lerp(0.56, -aimPitch * 0.72, aimRaiseBlend), // ~32° downward low-ready -> eye line-of-sight
+        lerp(-0.12, 0.0, aimRaiseBlend),
+        lerp(0.03, 0.0, aimRaiseBlend)
+      );
     }
-    const moveSway = w * (1 - aim * 0.6);
+    const moveSway = w * (1 - aimRaiseBlend * 0.65);
     gp.position.x += Math.sin(2 * Math.PI * p0) * 0.008 * moveSway;
     gp.position.y += breathWave * 0.0038 * breathAmp + Math.abs(Math.sin(2 * Math.PI * p0)) * 0.01 * moveSway * (0.5 + run);
     gp.position.z -= rc * 0.045 + flK * 0.03;
@@ -5395,6 +5559,9 @@ export class EnemyManager {
     }
     gp.updateMatrix();
     const gq = gp.quaternion;
+    // Natural ~35° dropped elbows (tucking slightly closer to ribs when aiming to avoid chicken-winging)
+    _hintR.set(lerp(0.58, 0.46, aimRaiseBlend), -1.0, lerp(-0.32, -0.36, aimRaiseBlend));
+    _hintL.set(lerp(-0.6, -0.48, aimRaiseBlend), -1.0, lerp(-0.26, -0.32, aimRaiseBlend));
     // wrist offset: hand centre is ~0.04 beyond wrist along the forearm, shift target slightly
     // Solve right arm then compute left target so solveArm's scratch vectors (_v1/_v2) never clobber tL.
     const tR = _v1.copy(e.gun.gripR).applyQuaternion(gq).add(gp.position).add(_v3.set(0, 0.032, -0.01));

@@ -1,15 +1,20 @@
 import * as THREE from 'three';
 import type { MapId } from '../types/bodycam';
+import { CITY_LANDMARKS } from '../world/CityLevel';
 import {
   PD_RANK_LABELS,
   PD_RANK_ORDER,
   type BusinessId,
   type PdRankId,
+  type PrisonOutfitId,
+  type PropertyId,
+  type RpArcPath,
   type RpCallbacks,
   type RpFaction,
   type RpHudState,
   type RpModeId,
   type RpRadioLine,
+  type VehicleAssetId,
 } from '../types/rp';
 
 interface LootSpotSpec {
@@ -67,6 +72,93 @@ const CORP_INCORPORATE_COST = 350_000;
 const CORP_BASE_INCOME_PER_MIN = 30_000;
 const CORP_BUSINESS_MULTIPLIER = 1.5;
 const PASSIVE_INCOME_TICK_SEC = 15;
+
+const GUNSMITH_INTERACT_RADIUS = 3.0;
+
+interface PropertySpec {
+  id: PropertyId;
+  label: string;
+  cost: number;
+  incomePerMin: number;
+  perk: string;
+}
+
+interface VehicleAssetSpec {
+  id: VehicleAssetId;
+  label: string;
+  cost: number;
+  category: 'ground' | 'air';
+  accentColor: number;
+}
+
+const PROPERTY_CATALOG: Record<PropertyId, PropertySpec> = {
+  studio_safehouse: {
+    id: 'studio_safehouse',
+    label: 'STUDIO SAFEHOUSE',
+    cost: 90_000,
+    incomePerMin: 7_500,
+    perk: 'SAFEHOUSE STASH & SPAWN',
+  },
+  downtown_condo: {
+    id: 'downtown_condo',
+    label: 'DOWNTOWN CONDO',
+    cost: 220_000,
+    incomePerMin: 18_000,
+    perk: 'DOWNTOWN SAFEHOUSE & GARAGE',
+  },
+  hillside_house: {
+    id: 'hillside_house',
+    label: 'HILLSIDE HOUSE',
+    cost: 450_000,
+    incomePerMin: 36_000,
+    perk: 'PRIVATE VAULT & ARMORY STASH',
+  },
+  penthouse_hq: {
+    id: 'penthouse_hq',
+    label: 'PENTHOUSE HQ',
+    cost: 950_000,
+    incomePerMin: 78_000,
+    perk: 'COMMAND HQ & HELIPAD ACCESS',
+  },
+};
+
+const VEHICLE_CATALOG: Record<VehicleAssetId, VehicleAssetSpec> = {
+  street_sedan: {
+    id: 'street_sedan',
+    label: 'STREET SEDAN',
+    cost: 28_000,
+    category: 'ground',
+    accentColor: 0x38bdf8,
+  },
+  armored_suv: {
+    id: 'armored_suv',
+    label: 'ARMORED SUV',
+    cost: 115_000,
+    category: 'ground',
+    accentColor: 0x475569,
+  },
+  super_coupe: {
+    id: 'super_coupe',
+    label: 'SUPER COUPE',
+    cost: 280_000,
+    category: 'ground',
+    accentColor: 0xef4444,
+  },
+  tactical_chopper: {
+    id: 'tactical_chopper',
+    label: 'TACTICAL CHOPPER',
+    cost: 650_000,
+    category: 'air',
+    accentColor: 0x1e293b,
+  },
+  stealth_vtol: {
+    id: 'stealth_vtol',
+    label: 'STEALTH VTOL',
+    cost: 1_200_000,
+    category: 'air',
+    accentColor: 0x0f172a,
+  },
+};
 
 const BUSINESS_CATALOG: Record<BusinessId, BusinessSpec> = {
   laundromat: {
@@ -305,6 +397,16 @@ export class RpModeManager {
   private passiveIncomePerMin = 0;
   private passiveIncomeTimer = 0;
 
+  // Arc path, peaceful police, prison strip & owned properties/vehicles
+  private arcPath: RpArcPath = 'undecided';
+  private policeHostile = false;
+  private weaponsStripped = false;
+  private prisonOutfit: PrisonOutfitId = 'orange_white_tee';
+  private propertiesOwned: PropertyId[] = [];
+  private vehiclesOwned: VehicleAssetId[] = [];
+  private nearGunsmith = false;
+  private vehicleAssetGroup: THREE.Group | null = null;
+
   constructor(scene: THREE.Scene, callbacks: RpCallbacks = {}) {
     this.scene = scene;
     this.callbacks = callbacks;
@@ -328,6 +430,7 @@ export class RpModeManager {
     this.nearbyLootIndex = -1;
     this.inExtractionZone = false;
     this.nearPrisonGate = false;
+    this.nearGunsmith = false;
     this.heistWave = 1;
     this.killLineCursor = 0;
 
@@ -342,6 +445,12 @@ export class RpModeManager {
     this.corpName = null;
     this.passiveIncomePerMin = 0;
     this.passiveIncomeTimer = 0;
+
+    this.arcPath = mode === 'cops_robbers' ? 'undecided' : faction === 'blue' ? 'pd' : 'criminal';
+    this.policeHostile = mode !== 'cops_robbers';
+    this.weaponsStripped = false;
+    this.propertiesOwned = [];
+    this.vehiclesOwned = [];
 
     this.zombieWave = 1;
     this.zombieKills = 0;
@@ -422,11 +531,21 @@ export class RpModeManager {
     }
 
     if (this.mode !== 'cops_robbers') {
-      this.interactPrompt = null;
       this.nearbyLootIndex = -1;
       this.inExtractionZone = false;
       this.nearPrisonGate = false;
       this.sirenPulse = 0;
+      if (this.mapId === 'city') {
+        const [gx, , gz] = CITY_LANDMARKS.gunsmith;
+        this.nearGunsmith =
+          Math.hypot(playerPos.x - gx, playerPos.z - gz) <= GUNSMITH_INTERACT_RADIUS;
+        this.interactPrompt = this.nearGunsmith
+          ? '[SPACE] OPEN GUNSMITH WORKBENCH'
+          : null;
+      } else {
+        this.nearGunsmith = false;
+        this.interactPrompt = null;
+      }
       return;
     }
 
@@ -564,8 +683,18 @@ export class RpModeManager {
     );
     this.inExtractionZone = extractDist <= EXTRACT_INTERACT_RADIUS;
 
+    if (this.mapId === 'city') {
+      const [gx, , gz] = CITY_LANDMARKS.gunsmith;
+      this.nearGunsmith =
+        Math.hypot(playerPos.x - gx, playerPos.z - gz) <= GUNSMITH_INTERACT_RADIUS;
+    } else {
+      this.nearGunsmith = false;
+    }
+
     // Update contextual interact prompt
-    if (this.faction === 'red') {
+    if (this.nearGunsmith) {
+      this.interactPrompt = '[SPACE] OPEN GUNSMITH WORKBENCH';
+    } else if (this.faction === 'red') {
       if (this.inExtractionZone && this.carryingLoot > 0) {
         const payout =
           this.carryingDirtyCash > 0
@@ -613,6 +742,15 @@ export class RpModeManager {
         return true;
       }
       return false;
+    }
+
+    // In-world Gunsmith workbench interaction on Dreadport City (when not incarcerated)
+    if (this.mapId === 'city' && !this.inPrison) {
+      const [gx, , gz] = CITY_LANDMARKS.gunsmith;
+      if (Math.hypot(playerPos.x - gx, playerPos.z - gz) <= GUNSMITH_INTERACT_RADIUS) {
+        this.callbacks.onOpenGunsmith?.();
+        return true;
+      }
     }
 
     if (this.mode !== 'cops_robbers') return false;
@@ -698,6 +836,10 @@ export class RpModeManager {
         this.carryingDirtyCash += spotValue;
         this.wantedLevel = Math.min(5, this.wantedLevel + heatDelta);
         this.crimesCommitted.push(crimeLabel);
+        this.policeHostile = true;
+        if (this.arcPath === 'undecided' || this.arcPath === 'civilian') {
+          this.arcPath = 'criminal';
+        }
         this.callbacks.onLootGrab?.();
 
         const wasAlarmActive = this.alarmActive;
@@ -942,6 +1084,7 @@ export class RpModeManager {
 
     this.inPrison = true;
     this.prisonTimeRemaining = sentenceSec;
+    this.weaponsStripped = true;
     this.alarmActive = false;
     this.sirenPulse = 0;
     this.interactPrompt = null;
@@ -950,12 +1093,127 @@ export class RpModeManager {
       this.prisonGateGroup.visible = true;
     }
 
+    this.callbacks.onWeaponsStrippedChange?.(true, this.prisonOutfit);
     this.callbacks.onTeleportPlayer?.(this.prisonCellPos.clone(), 0);
     this.callbacks.onPrisonStateChange?.(true, sentenceSec);
     this.emitRadio({
       sender: 'METRO CORRECTIONS',
-      text: `BOOKING: SUSPECT INCARCERATED (${sentenceSec}s) — SERVE TIME OR FIGHT OUT`,
+      text: `BOOKING: WEAPONS CONFISCATED — INCARCERATED (${sentenceSec}s). SERVE TIME OR BREAK OUT`,
       tone: 'alert',
+    });
+    return true;
+  }
+
+  public setArcPath(arc: RpArcPath): void {
+    this.arcPath = arc;
+    if (arc === 'criminal') {
+      this.faction = 'red';
+      this.policeHostile = true;
+      this.emitRadio({
+        sender: 'DREADPORT UNDERWORLD',
+        text: 'CRIMINAL ARC ACTIVE // GOPRO POV — METRO PD WILL ENGAGE ON SIGHT.',
+        tone: 'alert',
+      });
+    } else if (arc === 'pd') {
+      this.faction = 'blue';
+      this.policeHostile = false;
+      this.wantedLevel = 0;
+      this.emitRadio({
+        sender: 'METRO PD COMMAND',
+        text: `METRO PD ARC ACTIVE // AXON BODYCAM ONLINE (${PD_RANK_LABELS[this.pdRank]}).`,
+        tone: 'info',
+      });
+    } else if (arc === 'civilian') {
+      this.faction = 'red';
+      if (this.wantedLevel === 0) {
+        this.policeHostile = false;
+      }
+      this.emitRadio({
+        sender: 'DREADPORT CITIZEN',
+        text: 'CIVILIAN ARC ACTIVE // GOPRO POV — POLICE ARE PEACEFUL UNLESS PROVOKED.',
+        tone: 'info',
+      });
+    } else {
+      if (this.wantedLevel === 0) {
+        this.policeHostile = false;
+      }
+    }
+  }
+
+  public provokePolice(reason?: string): void {
+    if (this.mode !== 'cops_robbers' || this.arcPath === 'pd') return;
+    const wasHostile = this.policeHostile;
+    this.policeHostile = true;
+    if (this.arcPath === 'undecided' || this.arcPath === 'civilian') {
+      this.arcPath = 'criminal';
+      this.faction = 'red';
+    }
+    this.wantedLevel = Math.min(5, Math.max(1, this.wantedLevel + 1));
+    if (reason) {
+      this.crimesCommitted.push(reason);
+    }
+    if (!this.alarmActive) {
+      this.alarmActive = true;
+      this.callbacks.onAlarmTrigger?.();
+    }
+    if (!wasHostile || reason) {
+      this.emitRadio({
+        sender: 'METRO DISPATCH',
+        text: `CODE 3! ${reason ?? 'ASSAULT ON OFFICER'} — ALL UNITS ENGAGE SUSPECT (HEAT ${this.wantedLevel})!`,
+        tone: 'alert',
+      });
+    }
+  }
+
+  public isPoliceHostile(): boolean {
+    if (this.mode !== 'cops_robbers') return true;
+    return this.policeHostile;
+  }
+
+  public setPrisonOutfit(outfit: PrisonOutfitId): void {
+    this.prisonOutfit = outfit;
+    if (this.weaponsStripped) {
+      this.callbacks.onWeaponsStrippedChange?.(true, outfit);
+    }
+  }
+
+  public spendCash(amount: number): boolean {
+    if (amount <= 0) return true;
+    if (this.cashSecured < amount) return false;
+    this.cashSecured -= amount;
+    return true;
+  }
+
+  public buyProperty(id: PropertyId): boolean {
+    const spec = PROPERTY_CATALOG[id];
+    if (!spec) return false;
+    if (this.propertiesOwned.includes(id)) return false;
+    if (this.cashSecured < spec.cost) return false;
+
+    this.cashSecured -= spec.cost;
+    this.propertiesOwned.push(id);
+    this.recomputePassiveIncome();
+    this.emitRadio({
+      sender: 'DREADPORT REALTY',
+      text: `DEED SIGNED: ${spec.label} (-${formatCash(spec.cost)}) — ${spec.perk} (+${formatCash(spec.incomePerMin)}/MIN).`,
+      tone: 'success',
+    });
+    return true;
+  }
+
+  public buyVehicle(id: VehicleAssetId): boolean {
+    const spec = VEHICLE_CATALOG[id];
+    if (!spec) return false;
+    if (this.vehiclesOwned.includes(id)) return false;
+    if (this.cashSecured < spec.cost) return false;
+
+    this.cashSecured -= spec.cost;
+    this.vehiclesOwned.push(id);
+    this.spawnOwnedVehicleProp(id);
+    this.emitRadio({
+      sender: 'DREADPORT MOTORS',
+      text: `DELIVERED: ${spec.label} (-${formatCash(spec.cost)}) — ${spec.category === 'air' ? 'STAGED ON HELIPAD' : 'PARKED IN DISTRICT'}.`,
+      tone: 'success',
     });
     return true;
   }
@@ -1063,6 +1321,13 @@ export class RpModeManager {
       businessesOwned: [...this.businessesOwned],
       corpName: this.corpName,
       passiveIncomePerMin: this.passiveIncomePerMin,
+      arcPath: this.arcPath,
+      policeHostile: this.isPoliceHostile(),
+      weaponsStripped: this.weaponsStripped,
+      prisonOutfit: this.prisonOutfit,
+      propertiesOwned: [...this.propertiesOwned],
+      vehiclesOwned: [...this.vehiclesOwned],
+      activeCameraBrand: this.getActiveCameraBrand(),
     };
   }
 
@@ -1081,17 +1346,129 @@ export class RpModeManager {
   // Internal helpers
   // ---------------------------------------------------------------------------
 
+  private getActiveCameraBrand(): 'axon' | 'gopro' {
+    if (this.mode === 'cops_robbers') {
+      return this.arcPath === 'pd' ? 'axon' : 'gopro';
+    }
+    return this.faction === 'blue' ? 'axon' : 'gopro';
+  }
+
   private recomputePassiveIncome(): void {
     let bizIncome = 0;
     for (const id of this.businessesOwned) {
       bizIncome += BUSINESS_CATALOG[id]?.incomePerMin ?? 0;
     }
+    let propertyIncome = 0;
+    for (const id of this.propertiesOwned) {
+      propertyIncome += PROPERTY_CATALOG[id]?.incomePerMin ?? 0;
+    }
     if (this.corpName) {
       this.passiveIncomePerMin =
-        CORP_BASE_INCOME_PER_MIN + Math.round(bizIncome * CORP_BUSINESS_MULTIPLIER);
+        CORP_BASE_INCOME_PER_MIN +
+        Math.round(bizIncome * CORP_BUSINESS_MULTIPLIER) +
+        propertyIncome;
     } else {
-      this.passiveIncomePerMin = bizIncome;
+      this.passiveIncomePerMin = bizIncome + propertyIncome;
     }
+  }
+
+  private spawnOwnedVehicleProp(id: VehicleAssetId): void {
+    const spec = VEHICLE_CATALOG[id];
+    if (!spec) return;
+    if (!this.vehicleAssetGroup) {
+      this.vehicleAssetGroup = new THREE.Group();
+      this.vehicleAssetGroup.name = 'rp-owned-vehicles';
+      this.scene.add(this.vehicleAssetGroup);
+    }
+
+    const root = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: spec.accentColor,
+      roughness: 0.32,
+      metalness: 0.65,
+    });
+    const darkMat = new THREE.MeshStandardMaterial({
+      color: 0x111827,
+      roughness: 0.55,
+      metalness: 0.5,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 0.35,
+      roughness: 0.15,
+      metalness: 0.8,
+    });
+    this.trackedMaterials.push(bodyMat, darkMat, glassMat);
+
+    if (spec.category === 'air') {
+      const [hx, , hz] = CITY_LANDMARKS.helipad;
+      const offsetX = id === 'stealth_vtol' ? 2.4 : -2.4;
+      root.position.set(hx + offsetX, 0, hz);
+
+      const hullGeo = new THREE.BoxGeometry(1.9, 1.15, 4.6);
+      const canopyGeo = new THREE.BoxGeometry(1.5, 0.7, 1.8);
+      const tailGeo = new THREE.BoxGeometry(0.35, 0.35, 3.4);
+      const rotorGeo = new THREE.BoxGeometry(5.6, 0.08, 0.22);
+      const skidGeo = new THREE.BoxGeometry(0.14, 0.14, 3.6);
+      this.trackedGeometries.push(hullGeo, canopyGeo, tailGeo, rotorGeo, skidGeo);
+
+      const hull = new THREE.Mesh(hullGeo, bodyMat);
+      hull.position.set(0, 1.15, 0);
+      root.add(hull);
+
+      const canopy = new THREE.Mesh(canopyGeo, glassMat);
+      canopy.position.set(0, 1.45, 1.0);
+      root.add(canopy);
+
+      const tail = new THREE.Mesh(tailGeo, darkMat);
+      tail.position.set(0, 1.35, -3.4);
+      root.add(tail);
+
+      const rotor = new THREE.Mesh(rotorGeo, darkMat);
+      rotor.position.set(0, 2.05, 0);
+      root.add(rotor);
+
+      for (const sx of [-0.95, 0.95]) {
+        const skid = new THREE.Mesh(skidGeo, darkMat);
+        skid.position.set(sx, 0.12, 0);
+        root.add(skid);
+      }
+    } else {
+      // Stage parked ground vehicles cleanly along the open SE plaza curb near helipad/gunsmith
+      const slotIndex = this.vehiclesOwned.filter(
+        (v) => VEHICLE_CATALOG[v]?.category === 'ground'
+      ).length;
+      root.position.set(35.5, 0, 34 + slotIndex * 4.8);
+      root.rotation.y = Math.PI * 0.5;
+
+      const chassisGeo = new THREE.BoxGeometry(2.0, 0.72, 4.4);
+      const cabinGeo = new THREE.BoxGeometry(1.75, 0.58, 2.1);
+      const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 12);
+      wheelGeo.rotateZ(Math.PI * 0.5);
+      this.trackedGeometries.push(chassisGeo, cabinGeo, wheelGeo);
+
+      const chassis = new THREE.Mesh(chassisGeo, bodyMat);
+      chassis.position.set(0, 0.62, 0);
+      root.add(chassis);
+
+      const cabin = new THREE.Mesh(cabinGeo, glassMat);
+      cabin.position.set(0, 1.18, -0.2);
+      root.add(cabin);
+
+      for (const [wx, wz] of [
+        [-0.95, 1.35],
+        [0.95, 1.35],
+        [-0.95, -1.35],
+        [0.95, -1.35],
+      ]) {
+        const wheel = new THREE.Mesh(wheelGeo, darkMat);
+        wheel.position.set(wx, 0.36, wz);
+        root.add(wheel);
+      }
+    }
+
+    this.vehicleAssetGroup.add(root);
   }
 
   private awardPdXp(amount: number): void {
@@ -1118,6 +1495,7 @@ export class RpModeManager {
   private releaseFromPrison(escaped: boolean): void {
     this.inPrison = false;
     this.prisonTimeRemaining = 0;
+    this.weaponsStripped = false;
     this.nearPrisonGate = false;
     this.interactPrompt = null;
 
@@ -1128,9 +1506,12 @@ export class RpModeManager {
       this.prisonGateLight.intensity = 0;
     }
 
+    this.callbacks.onWeaponsStrippedChange?.(false);
+
     if (escaped) {
       this.crimesCommitted.push('PRISON ESCAPE');
       this.wantedLevel = Math.min(5, Math.max(this.wantedLevel + 2, 3));
+      this.policeHostile = true;
       this.alarmActive = true;
       this.callbacks.onAlarmTrigger?.();
       this.callbacks.onTeleportPlayer?.(this.prisonReleasePos.clone(), 0);
@@ -1143,12 +1524,13 @@ export class RpModeManager {
     } else {
       this.wantedLevel = 0;
       this.crimesCommitted = [];
+      this.policeHostile = false;
       this.alarmActive = false;
       this.callbacks.onTeleportPlayer?.(this.prisonReleasePos.clone(), 0);
       this.callbacks.onPrisonStateChange?.(false, 0);
       this.emitRadio({
         sender: 'METRO CORRECTIONS',
-        text: 'SENTENCE SERVED — PAROLED OUTSIDE DREADPORT CORRECTIONAL. RECORD CLEARED.',
+        text: 'SENTENCE SERVED — GEAR RETURNED, PAROLED OUTSIDE DREADPORT CORRECTIONAL.',
         tone: 'info',
       });
     }
@@ -1910,6 +2292,10 @@ export class RpModeManager {
     if (this.propGroup) {
       this.scene.remove(this.propGroup);
       this.propGroup = null;
+    }
+    if (this.vehicleAssetGroup) {
+      this.scene.remove(this.vehicleAssetGroup);
+      this.vehicleAssetGroup = null;
     }
 
     for (const geo of this.trackedGeometries) {

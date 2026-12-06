@@ -9,6 +9,7 @@ import {
   type WeaponState,
 } from '../types/bodycam';
 import {
+  applyWeaponVisualVariant,
   buildCarbine,
   buildPistol,
   buildPlateCarrier,
@@ -18,6 +19,7 @@ import {
   type Tracker,
   type WeaponAnchors,
 } from './WeaponModels';
+import type { ComputedWeaponStats, ItemRarity, WeaponId } from '../types/weapons';
 
 export type ReloadEventType = 'start' | 'mag_out' | 'mag_in' | 'slide';
 
@@ -25,6 +27,10 @@ export interface WeaponShotEvent {
   origin: THREE.Vector3;
   direction: THREE.Vector3;
   weaponType: 'pistol' | 'carbine';
+  weaponId?: WeaponId;
+  damage?: number;
+  suppressed?: boolean;
+  armorPen?: number;
 }
 
 export interface WeaponUpdateResult {
@@ -133,6 +139,17 @@ export class WeaponRig {
   // Weapon state
   private weaponType: 'pistol' | 'carbine' = 'pistol';
   private carbineFireMode: 'auto' | 'semi' = 'auto';
+  private stripped = false;
+  private activeGunsmithWeaponId: WeaponId = 'g19';
+  private gunsmithStatsBySlot: Partial<Record<'pistol' | 'carbine', ComputedWeaponStats>> = {};
+  private maxAmmoByWeapon: Record<'pistol' | 'carbine', number> = {
+    pistol: PISTOL_MAX_AMMO,
+    carbine: CARBINE_MAX_AMMO,
+  };
+  private fireIntervalByWeapon: Record<'pistol' | 'carbine', number> = {
+    pistol: PISTOL_FIRE_INTERVAL,
+    carbine: CARBINE_FIRE_INTERVAL,
+  };
   private ammoByWeapon: Record<'pistol' | 'carbine', number> = {
     pistol: PISTOL_MAX_AMMO,
     carbine: CARBINE_MAX_AMMO,
@@ -703,6 +720,7 @@ export class WeaponRig {
     const isAuto = activeFireMode === 'auto';
 
     const canOperateWeapon =
+      !this.stripped &&
       !this.isReloading &&
       !this.isHolstering &&
       this.equipBlend > 0.78;
@@ -714,13 +732,14 @@ export class WeaponRig {
     if (canOperateWeapon && (wantsContinuousAuto || hadSinglePull)) {
       this.fireCooldown -= dt;
       const currentAmmo = this.ammoByWeapon[this.weaponType];
+      const activeInterval = this.fireIntervalByWeapon[this.weaponType];
 
       if (currentAmmo > 0) {
         if (isAuto) {
-          // Fixed-step accumulator preserves sub-frame remainder for exact 700 RPM
+          // Fixed-step accumulator preserves sub-frame remainder for exact RPM
           while (this.fireCooldown <= 0 && this.ammoByWeapon[this.weaponType] > 0) {
             this.fireSingleShot(movement, shots, recoilKick);
-            this.fireCooldown += CARBINE_FIRE_INTERVAL;
+            this.fireCooldown += activeInterval;
             if (shots.length >= 2) {
               this.fireCooldown = Math.max(0, this.fireCooldown);
               break;
@@ -728,8 +747,7 @@ export class WeaponRig {
           }
         } else if (hadSinglePull && this.fireCooldown <= 0) {
           this.fireSingleShot(movement, shots, recoilKick);
-          this.fireCooldown =
-            this.weaponType === 'pistol' ? PISTOL_FIRE_INTERVAL : CARBINE_FIRE_INTERVAL;
+          this.fireCooldown = activeInterval;
         } else if (this.fireCooldown < 0) {
           this.fireCooldown = 0;
         }
@@ -768,6 +786,68 @@ export class WeaponRig {
     };
   }
 
+  public applyGunsmithLoadout(
+    weaponId: WeaponId,
+    stats: ComputedWeaponStats,
+    rarity?: ItemRarity
+  ): void {
+    const slot: 'pistol' | 'carbine' =
+      weaponId === 'g19' || weaponId === 'm1911' || weaponId === 'deagle'
+        ? 'pistol'
+        : 'carbine';
+
+    this.activeGunsmithWeaponId = weaponId;
+    this.gunsmithStatsBySlot[slot] = { ...stats };
+    this.maxAmmoByWeapon[slot] = Math.max(1, stats.magSize);
+    this.fireIntervalByWeapon[slot] = 60 / Math.max(30, stats.rpm);
+    this.ammoByWeapon[slot] = this.maxAmmoByWeapon[slot];
+    this.chamberedByWeapon[slot] = true;
+    this.slideLockedByWeapon[slot] = false;
+
+    if (slot === 'carbine') {
+      this.carbineFireMode = stats.fullAuto ? 'auto' : 'semi';
+    }
+
+    this.weaponType = slot;
+    this.pendingWeaponType = null;
+    this.isHolstering = false;
+    this.equipBlend = 1;
+
+    const baseMagThreshold = slot === 'pistol' ? 16 : 32;
+    applyWeaponVisualVariant(this.pistolParts, this.carbineParts, weaponId, {
+      suppressed: stats.suppressed,
+      extendedMag: stats.magSize > baseMagThreshold,
+      rarity,
+    });
+    this.applyActiveWeaponVisibility();
+  }
+
+  public setStripped(stripped: boolean): void {
+    this.stripped = stripped;
+    if (stripped) {
+      this.triggerDown = false;
+      this.queuedSingleShot = false;
+      this.isAiming = false;
+      this.focusAdsToggled = false;
+      this.analogFocusAds = false;
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.flashlight.visible = false;
+      this.lightConeMesh.visible = false;
+      this.laserBeamMesh.visible = false;
+      this.laserDotGroup.visible = false;
+    }
+    this.applyActiveWeaponVisibility();
+  }
+
+  public isStripped(): boolean {
+    return this.stripped;
+  }
+
+  public getActiveGunsmithStats(): ComputedWeaponStats | null {
+    return this.gunsmithStatsBySlot[this.weaponType] ?? null;
+  }
+
   public dispose(): void {
     this.camera.remove(this.rigRoot);
     this.scene.remove(this.fxGroup);
@@ -778,7 +858,7 @@ export class WeaponRig {
   }
 
   private getMaxAmmo(): number {
-    return this.weaponType === 'pistol' ? PISTOL_MAX_AMMO : CARBINE_MAX_AMMO;
+    return this.maxAmmoByWeapon[this.weaponType];
   }
 
   private getActiveFireMode(): 'auto' | 'semi' {
@@ -794,8 +874,9 @@ export class WeaponRig {
   private applyActiveWeaponVisibility(): void {
     const isPistol = this.weaponType === 'pistol';
     const hideForScope = this.isScopeMeshHidden();
-    this.pistolGroup.visible = !hideForScope && isPistol;
-    this.carbineGroup.visible = !hideForScope && !isPistol;
+    const hideWeapon = this.stripped || hideForScope;
+    this.pistolGroup.visible = !hideWeapon && isPistol;
+    this.carbineGroup.visible = !hideWeapon && !isPistol;
     this.plateCarrierGroup.visible = !hideForScope;
 
     const anchors = this.getActiveAnchors();
@@ -893,7 +974,9 @@ export class WeaponRig {
     this.weaponPivot.getWorldQuaternion(this.tempQuat);
     const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(this.tempQuat).normalize();
 
-    const bloomRad = this.getBloomRadians();
+    const activeStats = this.gunsmithStatsBySlot[weapon];
+    const spreadScale = activeStats ? THREE.MathUtils.clamp(activeStats.spreadMoa / 3.0, 0.25, 2.2) : 1.0;
+    const bloomRad = this.getBloomRadians() * spreadScale;
     if (bloomRad > 1e-6) {
       const refUp = Math.abs(direction.y) < 0.99 ? this.tempUp : this.tempAltUp;
       this.tempRight.crossVectors(direction, refUp).normalize();
@@ -908,13 +991,21 @@ export class WeaponRig {
         .normalize();
     }
 
-    shots.push({ origin, direction, weaponType: weapon });
+    shots.push({
+      origin,
+      direction,
+      weaponType: weapon,
+      weaponId: this.activeGunsmithWeaponId,
+      damage: activeStats?.damage,
+      suppressed: activeStats?.suppressed,
+      armorPen: activeStats?.armorPen,
+    });
 
     // Grow bloom per shot (tightened further under focused ADS)
     const baseAimBloomScale = this.isAiming ? 0.65 : 1.0;
     const aimBloomScale = THREE.MathUtils.lerp(baseAimBloomScale, 0.38, this.adsBlend);
     const crouchBloomScale = movement.isCrouching ? 0.78 : 1.0;
-    const bloomStep = (weapon === 'pistol' ? 0.0085 : 0.0055) * aimBloomScale * crouchBloomScale;
+    const bloomStep = (weapon === 'pistol' ? 0.0085 : 0.0055) * aimBloomScale * crouchBloomScale * spreadScale;
     const maxDynamicBloom = weapon === 'pistol' ? 0.065 : 0.075;
     this.dynamicBloom = Math.min(maxDynamicBloom, this.dynamicBloom + bloomStep);
 
@@ -922,7 +1013,8 @@ export class WeaponRig {
     const baseAimScale = this.isAiming ? 0.72 : 1.0;
     const aimScale = THREE.MathUtils.lerp(baseAimScale, 0.52, this.adsBlend);
     const crouchScale = movement.isCrouching ? 0.78 : 1.0;
-    const stanceScale = aimScale * crouchScale;
+    const gunsmithRecoilScale = activeStats ? activeStats.recoilMul : 1.0;
+    const stanceScale = aimScale * crouchScale * gunsmithRecoilScale;
     const visualAdsScale = THREE.MathUtils.lerp(1.0, 0.62, this.adsBlend);
     const burstIndex = this.burstShotCount;
     this.burstShotCount += 1;
@@ -1077,8 +1169,9 @@ export class WeaponRig {
 
     // For magnified scope, hide weapon & carrier mesh once ocular approaches eye so post-process lens takes over cleanly
     const hideForScope = this.isScopeMeshHidden();
-    this.pistolGroup.visible = !hideForScope && isPistol;
-    this.carbineGroup.visible = !hideForScope && !isPistol;
+    const hideWeapon = this.stripped || hideForScope;
+    this.pistolGroup.visible = !hideWeapon && isPistol;
+    this.carbineGroup.visible = !hideWeapon && !isPistol;
     this.plateCarrierGroup.visible = !hideForScope;
 
     // Holster / draw drop & tilt
@@ -1306,13 +1399,14 @@ export class WeaponRig {
   }
 
   private triggerMuzzleFX(): void {
-    // Muzzle flash spike
-    this.muzzleFlashIntensity = 1.0;
-    this.muzzleFlashTimer = 0.048;
-    this.muzzleLight.intensity = this.weaponType === 'carbine' ? 42 : 30;
-    this.muzzleFlashGroup.visible = true;
+    const suppressed = Boolean(this.gunsmithStatsBySlot[this.weaponType]?.suppressed);
+    // Muzzle flash spike (heavily suppressed when suppressor is mounted)
+    this.muzzleFlashIntensity = suppressed ? 0.25 : 1.0;
+    this.muzzleFlashTimer = suppressed ? 0.025 : 0.048;
+    this.muzzleLight.intensity = (this.weaponType === 'carbine' ? 42 : 30) * (suppressed ? 0.18 : 1.0);
+    this.muzzleFlashGroup.visible = !suppressed;
     this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
-    const flashScale = this.weaponType === 'carbine' ? 1.18 : 0.85;
+    const flashScale = (this.weaponType === 'carbine' ? 1.18 : 0.85) * (suppressed ? 0.3 : 1.0);
     this.muzzleFlashGroup.scale.setScalar(flashScale * (0.85 + Math.random() * 0.35));
 
     // Spawn spinning 3D brass shell casing in world space (9mm or 5.56mm bottlenecked)

@@ -8,8 +8,11 @@ import {
   type TattooStyleId,
 } from '../types/rp';
 
+export type PrisonInmateStyle = 'orange_white_tee' | 'orange_tank' | 'orange_shirtless';
+
 interface RemoteAvatarMaterials {
   uniform: THREE.MeshPhysicalMaterial;
+  pants: THREE.MeshPhysicalMaterial;
   armor: THREE.MeshPhysicalMaterial;
   pouch: THREE.MeshPhysicalMaterial;
   helmet: THREE.MeshStandardMaterial;
@@ -36,6 +39,10 @@ interface RemoteOperatorAvatar {
   nameCanvas: HTMLCanvasElement;
   nameTexture: THREE.CanvasTexture;
   hitboxes: THREE.Mesh[];
+  tacticalGearMeshes: THREE.Object3D[];
+  shoulderCaps: THREE.Mesh[];
+  bareTorsoGroup: THREE.Group;
+  prisonStyle: PrisonInmateStyle | null;
   avatarMats: RemoteAvatarMaterials;
   customization: CharacterCustomization;
 
@@ -174,7 +181,7 @@ function solveLeg(
   ankle.quaternion.copy(_qB).multiply(_qA);
 }
 
-/** Two-bone arm IK in armsGroup space; elbow hint points outward/down. */
+/** Two-bone arm IK in armsGroup space; elbow hint drops naturally at ~35° instead of sticking out rigidly. */
 function solveArmSegs(
   upper: THREE.Mesh,
   lower: THREE.Mesh,
@@ -184,7 +191,8 @@ function solveArmSegs(
   hx: number,
   hy: number,
   hz: number,
-  side: number
+  side: number,
+  aim = 0
 ): void {
   _vS.set(sx, sy, sz);
   _vH.set(hx, hy, hz);
@@ -195,7 +203,8 @@ function solveArmSegs(
   _vH.copy(_vS).addScaledVector(_vDir, d);
   const a = d * 0.5;
   const h = Math.sqrt(Math.max(0, ARM_SEG * ARM_SEG - a * a));
-  _vHint.set(side * 0.75, -1, 0.3);
+  // Natural ~35° dropped elbow hint (tucks slightly closer to ribs when aiming)
+  _vHint.set(side * (0.64 - 0.14 * aim), -1.0, 0.34);
   _vHint.addScaledVector(_vDir, -_vHint.dot(_vDir)).normalize();
   _vM.copy(_vS).addScaledVector(_vDir, a).addScaledVector(_vHint, h);
 
@@ -848,6 +857,8 @@ export class RemotePlayerManager {
   private readonly group = new THREE.Group();
   private readonly avatars = new Map<string, RemoteOperatorAvatar>();
   private readonly customByPeer = new Map<string, CharacterCustomization>();
+  private readonly prisonLookByPeer = new Map<string, PrisonInmateStyle | null>();
+  private globalPrisonLook: PrisonInmateStyle | null = null;
 
   // Shared materials
   private readonly matUniform: THREE.MeshPhysicalMaterial;
@@ -1313,6 +1324,8 @@ export class RemotePlayerManager {
 
     mats.uniform.color.setHex(pal.uniformTint);
     mats.uniform.sheenColor.setHex(pal.sheenHex);
+    mats.pants.color.setHex(pal.uniformTint);
+    mats.pants.sheenColor.setHex(pal.sheenHex);
     mats.armor.color.setHex(pal.armorHex);
     mats.pouch.color.setHex(pal.pouchHex);
     mats.helmet.color.setHex(pal.helmetHex);
@@ -1342,6 +1355,9 @@ export class RemotePlayerManager {
       mats.uniform.clearcoatRoughness = 0.42;
       mats.glove.roughness = 0.68;
     }
+    mats.pants.roughness = mats.uniform.roughness;
+    mats.pants.sheen = mats.uniform.sheen;
+    mats.pants.clearcoat = mats.uniform.clearcoat;
 
     const inkMap = this.texSkinTattooMaps[tattoo] ?? this.texSkinMap;
     if (mats.skinInk.map !== inkMap) {
@@ -1351,12 +1367,128 @@ export class RemotePlayerManager {
     mats.uniform.userData.activeOutfit = outfit;
     mats.uniform.userData.activePalette = custom.palette;
 
+    // Restore standard tactical gear & sleeves unless an inmate look is active
+    if (!avatar.prisonStyle) {
+      for (const gear of avatar.tacticalGearMeshes) {
+        gear.visible = true;
+      }
+      avatar.torsoMesh.material = mats.uniform;
+      for (const cap of avatar.shoulderCaps) {
+        cap.visible = true;
+        cap.material = mats.uniform;
+      }
+      for (const seg of avatar.armSegs) {
+        seg.material = mats.uniform;
+      }
+      avatar.bareTorsoGroup.visible = false;
+    }
+
     mats.uniform.needsUpdate = true;
+    mats.pants.needsUpdate = true;
     mats.armor.needsUpdate = true;
     mats.pouch.needsUpdate = true;
     mats.helmet.needsUpdate = true;
     mats.glove.needsUpdate = true;
     mats.skinInk.needsUpdate = true;
+
+    if (avatar.prisonStyle) {
+      this.applyInmateLookToAvatar(avatar, avatar.prisonStyle);
+    }
+  }
+
+  /**
+   * Applies institutional prison inmate attire (bright prison-orange cotton slacks,
+   * hidden tactical plate carrier/helmet/pouches) and switches upper-body look between
+   * white crew tee, white ribbed tank top, or shirtless bare anatomical torso with tattoos.
+   */
+  public applyPrisonInmateLook(
+    peerIdOrAll: string | 'all',
+    style: PrisonInmateStyle
+  ): void {
+    if (peerIdOrAll === 'all') {
+      this.globalPrisonLook = style;
+      for (const avatar of this.avatars.values()) {
+        this.applyInmateLookToAvatar(avatar, style);
+      }
+      return;
+    }
+    this.prisonLookByPeer.set(peerIdOrAll, style);
+    const avatar = this.avatars.get(peerIdOrAll);
+    if (avatar) {
+      this.applyInmateLookToAvatar(avatar, style);
+    }
+  }
+
+  private applyInmateLookToAvatar(
+    avatar: RemoteOperatorAvatar,
+    style: PrisonInmateStyle
+  ): void {
+    avatar.prisonStyle = style;
+    const mats = avatar.avatarMats;
+
+    // Hide tactical plate carrier, helmet, visor, NVG, pouches, pack, antenna, kneepads, collar
+    for (const gear of avatar.tacticalGearMeshes) {
+      gear.visible = false;
+    }
+
+    // Bright institutional prison-orange matte cotton slacks
+    mats.pants.color.setHex(0xd95f18);
+    mats.pants.roughness = 0.94;
+    mats.pants.sheen = 0.65;
+    mats.pants.sheenColor.setHex(0xff9654);
+    mats.pants.clearcoat = 0.0;
+    mats.pants.needsUpdate = true;
+
+    // Upper-body look: white crew tee, white ribbed tank, or shirtless bare anatomical torso
+    if (style === 'orange_white_tee') {
+      mats.uniform.color.setHex(0xe8eaed);
+      mats.uniform.roughness = 0.95;
+      mats.uniform.sheen = 0.62;
+      mats.uniform.sheenColor.setHex(0xffffff);
+      mats.uniform.clearcoat = 0.0;
+      mats.uniform.needsUpdate = true;
+
+      avatar.torsoMesh.material = mats.uniform;
+      for (const cap of avatar.shoulderCaps) {
+        cap.visible = true;
+        cap.material = mats.uniform;
+      }
+      // Short-sleeve crew tee: white upper arms, bare tattooed forearms
+      avatar.armSegs[0].material = mats.uniform;
+      avatar.armSegs[2].material = mats.uniform;
+      avatar.armSegs[1].material = mats.skinInk;
+      avatar.armSegs[3].material = mats.skinInk;
+      avatar.bareTorsoGroup.visible = false;
+    } else if (style === 'orange_tank') {
+      mats.uniform.color.setHex(0xe6e8eb);
+      mats.uniform.roughness = 0.96;
+      mats.uniform.sheen = 0.72;
+      mats.uniform.sheenColor.setHex(0xffffff);
+      mats.uniform.clearcoat = 0.0;
+      mats.uniform.needsUpdate = true;
+
+      avatar.torsoMesh.material = mats.uniform;
+      // Bare shoulders & full bare tattooed arms
+      for (const cap of avatar.shoulderCaps) {
+        cap.visible = true;
+        cap.material = mats.skinInk;
+      }
+      for (const seg of avatar.armSegs) {
+        seg.material = mats.skinInk;
+      }
+      avatar.bareTorsoGroup.visible = false;
+    } else {
+      // 'orange_shirtless': bare anatomical torso with sculpted collarbones, chest/shoulder definition & tattoos
+      avatar.torsoMesh.material = mats.skinInk;
+      for (const cap of avatar.shoulderCaps) {
+        cap.visible = true;
+        cap.material = mats.skinInk;
+      }
+      for (const seg of avatar.armSegs) {
+        seg.material = mats.skinInk;
+      }
+      avatar.bareTorsoGroup.visible = true;
+    }
   }
 
   public removePlayer(id: string): void {
@@ -1365,6 +1497,7 @@ export class RemotePlayerManager {
     this.disposeAvatar(avatar);
     this.avatars.delete(id);
     this.customByPeer.delete(id);
+    this.prisonLookByPeer.delete(id);
   }
 
   public triggerMuzzleFlash(id: string): void {
@@ -1675,18 +1808,24 @@ export class RemotePlayerManager {
       solveLeg(hip, knee, ankle, fx, ANKLE_H + lift - hipY, fzz - hipZ, toe);
     }
 
-    // --- upper body + visible ribcage breathing expansion ---
+    // --- upper body + visible ribcage breathing expansion + natural spine counter-twist ---
     const fwdAmt = sat(-a.velZ / 4);
     const backAmt = sat(a.velZ / 3);
     const woundHunch = -wounded * 0.135; // -X pitches torso forward in remote operator frame
+    const aimRaiseBlend = aim;
     const leanX =
       -(0.04 + 0.1 * run) * fwdAmt * w -
-      crouch * 0.22 +
+      crouch * 0.22 -
+      aimRaiseBlend * 0.045 +
       woundHunch +
       backAmt * 0.08 * w +
       flK * 0.26 * a.flinchZ +
       -buckle * 0.25 * a.deathSign;
-    const twist = Math.sin(2 * Math.PI * p0) * 0.045 * w + a.scanYaw * 0.16 * scanBlend + a.limpSide * 0.06 * wounded;
+    // Counter-twist spine against stride + slight bladed shooting stance when aiming
+    const strideTwist = Math.sin(2 * Math.PI * p0) * (0.055 - 0.025 * aimRaiseBlend) * w;
+    const stanceBlading = aimRaiseBlend * 0.16;
+    const twist = strideTwist + stanceBlading + a.scanYaw * 0.16 * scanBlend + a.limpSide * 0.06 * wounded;
+    const shoulderWeightSway = Math.sin(2 * Math.PI * p0 + 0.4) * 0.018 * w + ws * 0.028;
     a.torsoMesh.scale.set(
       1 + breathWave * 0.02 * breathAmp,
       1 + breathWave * 0.008 * breathAmp,
@@ -1708,61 +1847,73 @@ export class RemotePlayerManager {
       -a.currentLean * 0.24 -
         THREE.MathUtils.clamp(a.velX * 0.02, -0.07, 0.07) * w +
         flK * 0.2 * a.flinchX +
-        sway * 1.4 -
-        ws * 0.03 +
+        sway * 1.35 -
+        shoulderWeightSway +
         a.limpSide * 0.04 * wounded
     );
 
-    // head: stays level-ish, follows aim pitch + organic peripheral glances when idle
+    // head: natural horizon stabilization, follows aim pitch + cheek weld cant when aiming
     const clampedPitch = THREE.MathUtils.clamp(a.currentPitch, -1.15, 1.15);
+    const cheekWeldCant = -0.088 * aimRaiseBlend; // slight right-cheek tilt onto buttstock
+    const cheekWeldNod = -0.032 * aimRaiseBlend;
     a.headGroup.rotation.set(
-      clampedPitch * 0.65 - leanX * 0.5 + a.scanPitch * scanBlend + flK * 0.3 + breathWave * 0.004 * breathAmp,
-      -twist * 1.2 + a.scanYaw * 0.84 * scanBlend,
-      -flK * 0.15 * a.flinchX - a.scanYaw * 0.07 * scanBlend
+      clampedPitch * 0.68 - leanX * 0.55 + cheekWeldNod + a.scanPitch * scanBlend + flK * 0.3 + breathWave * 0.004 * breathAmp,
+      -twist * 1.05 + a.scanYaw * 0.84 * scanBlend,
+      cheekWeldCant - flK * 0.15 * a.flinchX - a.scanYaw * 0.07 * scanBlend - sway * 0.35
     );
 
-    // weapon-ready arm group: shoulder rise/fall with breath, aim raises & tucks
-    const lowReady = (1 - aim) * (0.1 + 0.3 * run * w);
-    const shBreath = breathWave * 0.0065 * breathAmp;
-    a.armsGroup.position.set(0, 0.36 + 0.045 * aim + shBreath, -0.05 * aim + a.recoil * 0.055);
-    a.armsGroup.rotation.set(
-      clampedPitch * 0.88 - lowReady - leanX * 0.6 + a.recoil * 0.05 + Math.sin(a.time * 1.3) * 0.004,
-      -twist * 0.9,
-      wounded * a.limpSide * 0.035
-    );
-
-    // arm IK: both hands on the weapon (or slack when dead)
-    const hold = 1 - smooth01(0.05, 0.4, dT);
+    // weapon-ready arm group: crisp tactical low-ready (~30° downward across chest) -> smooth raise to eye line-of-sight
     const pistol = a.weapon === 'pistol';
+    const lowReadyPitch = (1 - aimRaiseBlend) * ((pistol ? 0.54 : 0.52) + 0.08 * run * w); // ~30–34° downward
+    const lowReadyYaw = (1 - aimRaiseBlend) * (pistol ? 0.1 : 0.24); // angled naturally across chest
+    const lowReadyRoll = (1 - aimRaiseBlend) * (pistol ? 0.03 : 0.08);
+    const shBreath = breathWave * 0.0065 * breathAmp;
+    const armSwayX = Math.sin(2 * Math.PI * p0) * 0.007 * w * (1 - aimRaiseBlend * 0.65);
+    const armSwayY = Math.abs(Math.sin(2 * Math.PI * p0)) * 0.008 * w * (1 - aimRaiseBlend * 0.65);
+    a.armsGroup.position.set(
+      armSwayX - 0.015 * (1 - aimRaiseBlend),
+      THREE.MathUtils.lerp(0.315, 0.425, aimRaiseBlend) + shBreath + armSwayY,
+      THREE.MathUtils.lerp(0.015, -0.055, aimRaiseBlend) + a.recoil * 0.055
+    );
+    a.armsGroup.rotation.set(
+      clampedPitch * (0.45 + 0.45 * aimRaiseBlend) - lowReadyPitch - leanX * 0.62 + a.recoil * 0.055 + Math.sin(a.time * 1.3) * 0.004,
+      -twist * 0.88 + lowReadyYaw,
+      lowReadyRoll + wounded * a.limpSide * 0.035
+    );
+
+    // arm IK: right hand on pistol grip, left support hand cradling forend/handguard, elbows dropped ~35°
+    const hold = 1 - smooth01(0.05, 0.4, dT);
     const rhx = pistol ? 0.09 : 0.11;
-    const rhy = pistol ? -0.05 : -0.1;
-    const rhz = pistol ? -0.3 : -0.26;
-    const lhx = pistol ? 0.075 : 0.1;
-    const lhy = pistol ? -0.09 : -0.045;
-    const lhz = pistol ? -0.29 : -0.5 + aim * 0.03;
+    const rhy = pistol ? -0.05 : -0.095;
+    const rhz = pistol ? -0.3 : -0.255;
+    const lhx = pistol ? 0.075 : 0.095;
+    const lhy = pistol ? -0.085 : -0.04;
+    const lhz = pistol ? -0.29 : -0.5 + aimRaiseBlend * 0.035;
     const slackY = -0.62;
     const sg = a.armSegs;
     solveArmSegs(
       sg[0],
       sg[1],
-      -0.21,
+      -0.205,
       -0.02 + shBreath * 0.5,
-      0,
+      0.01,
       THREE.MathUtils.lerp(-0.3, lhx, hold),
       THREE.MathUtils.lerp(slackY, lhy, hold),
       THREE.MathUtils.lerp(0.06, lhz, hold),
-      -1
+      -1,
+      aimRaiseBlend
     );
     solveArmSegs(
       sg[2],
       sg[3],
-      0.21,
+      0.205,
       -0.02 + shBreath * 0.5,
-      0,
+      0.01,
       THREE.MathUtils.lerp(0.3, rhx, hold),
       THREE.MathUtils.lerp(slackY, rhy, hold),
       THREE.MathUtils.lerp(0.06, rhz, hold),
-      1
+      1,
+      aimRaiseBlend
     );
 
     // badge tracks posture
@@ -1862,9 +2013,12 @@ export class RemotePlayerManager {
     const root = new THREE.Group();
     root.name = `RemoteOp_${state.id}`;
     const hitboxes: THREE.Mesh[] = [];
+    const tacticalGearMeshes: THREE.Object3D[] = [];
+    const shoulderCaps: THREE.Mesh[] = [];
 
     const avatarMats: RemoteAvatarMaterials = {
       uniform: this.matUniform.clone(),
+      pants: this.matUniform.clone(),
       armor: this.matArmor.clone(),
       pouch: this.matPouch.clone(),
       helmet: this.matHelmet.clone(),
@@ -1886,24 +2040,25 @@ export class RemotePlayerManager {
       pivot.position.set(side * 0.115, 0.84, 0);
 
       // Thigh (hip joint) with organic fabric folds & rounded side cargo pocket
-      const thigh = new THREE.Mesh(this.geoThigh, avatarMats.uniform);
+      const thigh = new THREE.Mesh(this.geoThigh, avatarMats.pants);
       thigh.position.set(0, -LEG_THIGH * 0.5, 0);
       tagHitbox(thigh, 'limb');
       pivot.add(thigh);
 
-      const cargoPocket = new THREE.Mesh(this.geoCargoPocket, avatarMats.uniform);
+      const cargoPocket = new THREE.Mesh(this.geoCargoPocket, avatarMats.pants);
       cargoPocket.position.set(side * 0.084, -LEG_THIGH * 0.48, 0.006);
       cargoPocket.rotation.z = side * 0.05;
       cargoPocket.castShadow = true;
       cargoPocket.receiveShadow = true;
       pivot.add(cargoPocket);
+      tacticalGearMeshes.push(cargoPocket);
 
       // Shin (knee joint) with knee-fold bunching & bloused trouser cuff
       const kneeG = new THREE.Group();
       kneeG.position.set(0, -LEG_THIGH, 0);
       pivot.add(kneeG);
 
-      const shin = new THREE.Mesh(this.geoShin, avatarMats.uniform);
+      const shin = new THREE.Mesh(this.geoShin, avatarMats.pants);
       shin.position.set(0, -LEG_SHIN * 0.5, 0);
       tagHitbox(shin, 'limb');
       kneeG.add(shin);
@@ -1913,6 +2068,7 @@ export class RemotePlayerManager {
       kneepad.castShadow = true;
       kneepad.receiveShadow = true;
       kneeG.add(kneepad);
+      tacticalGearMeshes.push(kneepad);
 
       // Ankle (contoured combat boot)
       const ankle = new THREE.Group();
@@ -1948,6 +2104,24 @@ export class RemotePlayerManager {
     tagHitbox(torso, 'torso');
     upperBody.add(torso);
 
+    // Subtle sculpted anatomical collarbone & pectoral definition (visible only when shirtless)
+    const bareTorsoGroup = new THREE.Group();
+    bareTorsoGroup.visible = false;
+    for (const side of [-1, 1]) {
+      const clavicle = new THREE.Mesh(this.geoShoulderCap, avatarMats.skinInk);
+      clavicle.position.set(side * 0.085, 0.495, -0.095);
+      clavicle.scale.set(0.95, 0.22, 0.34);
+      clavicle.rotation.z = -side * 0.16;
+      clavicle.rotation.y = side * 0.22;
+      bareTorsoGroup.add(clavicle);
+
+      const pec = new THREE.Mesh(this.geoShoulderCap, avatarMats.skinInk);
+      pec.position.set(side * 0.075, 0.375, -0.105);
+      pec.scale.set(1.05, 0.72, 0.45);
+      bareTorsoGroup.add(pec);
+    }
+    upperBody.add(bareTorsoGroup);
+
     // Rounded deltoid shoulder cloth caps + folded combat collar
     for (const side of [-1, 1]) {
       const shCap = new THREE.Mesh(this.geoShoulderCap, avatarMats.uniform);
@@ -1955,18 +2129,21 @@ export class RemotePlayerManager {
       shCap.castShadow = true;
       shCap.receiveShadow = true;
       upperBody.add(shCap);
+      shoulderCaps.push(shCap);
     }
     const collar = new THREE.Mesh(this.geoCollar, avatarMats.uniform);
     collar.position.set(0, 0.538, 0.0);
     collar.castShadow = true;
     collar.receiveShadow = true;
     upperBody.add(collar);
+    tacticalGearMeshes.push(collar);
 
     // Contoured ergonomic SAPI plate carrier + curved cummerbund + padded shoulder straps
     const plateCarrier = new THREE.Mesh(this.geoPlateCarrier, avatarMats.armor);
     plateCarrier.position.set(0, 0.28, 0);
     tagHitbox(plateCarrier, 'torso');
     upperBody.add(plateCarrier);
+    tacticalGearMeshes.push(plateCarrier);
 
     const cummerbund = new THREE.Mesh(this.geoCummerbund, avatarMats.pouch);
     cummerbund.position.set(0, -0.105, 0);
@@ -1990,6 +2167,7 @@ export class RemotePlayerManager {
       pouch.castShadow = true;
       pouch.receiveShadow = true;
       upperBody.add(pouch);
+      tacticalGearMeshes.push(pouch);
     }
 
     // Rear contoured tactical pack + radio antenna
@@ -1998,10 +2176,12 @@ export class RemotePlayerManager {
     pack.castShadow = true;
     pack.receiveShadow = true;
     upperBody.add(pack);
+    tacticalGearMeshes.push(pack);
 
     const antenna = new THREE.Mesh(this.geoAntenna, this.matDarkMetal);
     antenna.position.set(-0.11, 0.56, 0.17);
     upperBody.add(antenna);
+    tacticalGearMeshes.push(antenna);
 
     // --- Head & Contoured High-Cut FAST Helmet ---
     const headGroup = new THREE.Group();
@@ -2065,25 +2245,30 @@ export class RemotePlayerManager {
     helmet.position.set(0, 0.055, 0.005);
     tagHitbox(helmet, 'head');
     headGroup.add(helmet);
+    tacticalGearMeshes.push(helmet);
 
     const visor = new THREE.Mesh(this.geoVisor, this.matVisor);
     visor.position.set(0, 0.047, -0.006);
     headGroup.add(visor);
+    tacticalGearMeshes.push(visor);
 
     // NVG shroud + dual tubes
     const nvgMount = new THREE.Mesh(this.geoNvgMount, this.matDarkMetal);
     nvgMount.position.set(0, 0.115, -0.132);
     headGroup.add(nvgMount);
+    tacticalGearMeshes.push(nvgMount);
 
     for (const side of [-1, 1]) {
       const tube = new THREE.Mesh(this.geoNvgTube, this.matDarkMetal);
       tube.rotation.x = Math.PI * 0.5;
       tube.position.set(side * 0.032, 0.105, -0.168);
       headGroup.add(tube);
+      tacticalGearMeshes.push(tube);
 
       const earcup = new THREE.Mesh(this.geoEarcup, avatarMats.armor);
       earcup.position.set(side * 0.13, 0.038, 0.008);
       headGroup.add(earcup);
+      tacticalGearMeshes.push(earcup);
     }
 
     // --- Arms & Weapon Rig ---
@@ -2215,6 +2400,10 @@ export class RemotePlayerManager {
       nameCanvas,
       nameTexture,
       hitboxes,
+      tacticalGearMeshes,
+      shoulderCaps,
+      bareTorsoGroup,
+      prisonStyle: null,
       avatarMats,
       customization: { ...DEFAULT_CHARACTER_CUSTOMIZATION },
       currentPos: new THREE.Vector3(state.x, state.y, state.z),
@@ -2279,6 +2468,10 @@ export class RemotePlayerManager {
     const initialCustom = state.customization ?? this.customByPeer.get(state.id);
     if (initialCustom) {
       this.applyAvatarCustomization(avatar, initialCustom);
+    }
+    const initialPrison = this.prisonLookByPeer.get(state.id) ?? this.globalPrisonLook;
+    if (initialPrison) {
+      this.applyInmateLookToAvatar(avatar, initialPrison);
     }
 
     root.position.copy(avatar.currentPos);
@@ -2348,6 +2541,7 @@ export class RemotePlayerManager {
     disposeLocalGeos(avatar.pistolGroup);
 
     avatar.avatarMats.uniform.dispose();
+    avatar.avatarMats.pants.dispose();
     avatar.avatarMats.armor.dispose();
     avatar.avatarMats.pouch.dispose();
     avatar.avatarMats.helmet.dispose();

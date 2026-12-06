@@ -6,6 +6,7 @@ import type {
   OutfitStyleId,
   TattooStyleId,
 } from '../types/rp';
+import type { ItemRarity, WeaponId } from '../types/weapons';
 
 /**
  * Procedural model builders for the first-person weapon rig.
@@ -2842,6 +2843,14 @@ function buildScopeOptic(
 // G19 Gen5 pistol
 // ---------------------------------------------------------------------------
 
+export interface PistolVariantMeshes {
+  m1911: THREE.Group;
+  deagle: THREE.Group;
+  suppressor: THREE.Group;
+  extendedMag: THREE.Group;
+  rarityAccentMat: THREE.MeshPhysicalMaterial;
+}
+
 export interface PistolParts {
   anchors: WeaponAnchors;
   trigger: THREE.Mesh;
@@ -2850,6 +2859,7 @@ export interface PistolParts {
   slideStopMesh: THREE.Mesh;
   optics: Record<OpticType, THREE.Group>;
   adsOffsets: Record<OpticType, THREE.Vector3>;
+  variants?: PistolVariantMeshes;
 }
 
 export function buildPistol(
@@ -3132,6 +3142,67 @@ export function buildPistol(
     side: -1,
   });
 
+  // Procedural pistol variant & attachment meshes (toggleable via Gunsmith loadout)
+  const rarityAccentMat = t.mat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xc9a24b,
+      metalness: 0.9,
+      roughness: 0.24,
+      clearcoat: 0.3,
+    })
+  );
+  const walnutMat = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x4b2c1a,
+      roughness: 0.68,
+      metalness: 0.05,
+    })
+  );
+  const chromeMat = t.mat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xd4dae2,
+      metalness: 0.92,
+      roughness: 0.2,
+    })
+  );
+
+  // M1911 walnut grip panels + brushed stainless slide accent + beavertail
+  const m1911Group = new THREE.Group();
+  m1911Group.visible = false;
+  const g1911 = new Gfx(t, m1911Group);
+  const m1911Grip = g1911.rbox(0.0305, 0.068, 0.036, 0.002, walnutMat, [0, -0.054, 0.017]);
+  m1911Grip.rotation.x = 0.24;
+  g1911.rbox(0.0272, 0.012, 0.148, 0.002, chromeMat, [0, 0.022, -0.042]);
+  g1911.rbox(0.016, 0.011, 0.022, 0.002, chromeMat, [0, 0.004, 0.048]);
+  root.add(m1911Group);
+
+  // Desert Eagle heavy magnum barrel shroud + ported top rib
+  const deagleGroup = new THREE.Group();
+  deagleGroup.visible = false;
+  const gDeagle = new Gfx(t, deagleGroup);
+  gDeagle.rbox(0.032, 0.036, 0.195, 0.003, rarityAccentMat, [0, 0.018, -0.072]);
+  gDeagle.rbox(0.022, 0.008, 0.185, 0.0015, mats.darkSteel, [0, 0.038, -0.072]);
+  gDeagle.box(0.028, 0.02, 0.032, mats.black, [0, 0.016, -0.172]);
+  root.add(deagleGroup);
+
+  // Toggleable QD pistol suppressor
+  const pistolSuppressor = new THREE.Group();
+  pistolSuppressor.visible = false;
+  const gPSup = new Gfx(t, pistolSuppressor);
+  gPSup.cylZ(0.0145, 0.0145, 0.145, mats.darkSteel, [0, 0.0185, -0.225], 18);
+  gPSup.cylZ(0.0155, 0.0155, 0.014, mats.alu, [0, 0.0185, -0.158], 18);
+  root.add(pistolSuppressor);
+
+  // Toggleable extended magazine sleeve attached to mag group
+  const pistolExtMag = new THREE.Group();
+  pistolExtMag.visible = false;
+  const gPExt = new Gfx(t, pistolExtMag);
+  const pExtBody = gPExt.rbox(0.0225, 0.052, 0.031, 0.0025, mats.polymer, [0, -0.125, 0.036]);
+  pExtBody.rotation.x = 0.24;
+  const pExtBase = gPExt.rbox(0.025, 0.01, 0.035, 0.002, mats.darkSteel, [0, -0.151, 0.042]);
+  pExtBase.rotation.x = 0.24;
+  mag.add(pistolExtMag);
+
   // Anchors
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, 0.0185, -0.154);
@@ -3151,12 +3222,31 @@ export function buildPistol(
     slideStopMesh,
     optics,
     adsOffsets,
+    variants: {
+      m1911: m1911Group,
+      deagle: deagleGroup,
+      suppressor: pistolSuppressor,
+      extendedMag: pistolExtMag,
+      rarityAccentMat,
+    },
   };
 }
 
 // ---------------------------------------------------------------------------
 // MK18 CQB carbine
 // ---------------------------------------------------------------------------
+
+export interface CarbineVariantMeshes {
+  ak74: THREE.Group;
+  ak74Mag: THREE.Group;
+  aug: THREE.Group;
+  scar: THREE.Group;
+  sniper: THREE.Group;
+  barrettBrake: THREE.Group;
+  suppressor: THREE.Group;
+  extendedMag: THREE.Group;
+  rarityAccentMat: THREE.MeshPhysicalMaterial;
+}
 
 export interface CarbineParts {
   anchors: WeaponAnchors;
@@ -3168,6 +3258,7 @@ export interface CarbineParts {
   boltCatch: THREE.Mesh;
   optics: Record<OpticType, THREE.Group>;
   adsOffsets: Record<OpticType, THREE.Vector3>;
+  variants?: CarbineVariantMeshes;
 }
 
 export function buildCarbine(
@@ -3543,6 +3634,112 @@ export function buildCarbine(
     side: -1,
   });
 
+  // Procedural rifle/sniper variant & attachment meshes (toggleable via Gunsmith loadout)
+  const rarityAccentMat = t.mat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0xc9a24b,
+      metalness: 0.85,
+      roughness: 0.28,
+      clearcoat: 0.25,
+    })
+  );
+  const akWoodMat = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x6b3a1e,
+      roughness: 0.65,
+      metalness: 0.04,
+    })
+  );
+  const augGreenMat = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0x3f4c36,
+      roughness: 0.72,
+      metalness: 0.08,
+    })
+  );
+  const scarTanMat = t.mat(
+    new THREE.MeshStandardMaterial({
+      color: 0xa9926c,
+      roughness: 0.56,
+      metalness: 0.22,
+    })
+  );
+
+  // AK-74M: ribbed wood/polymer handguard + gas tube + front sight post + curved banana mag
+  const ak74Group = new THREE.Group();
+  ak74Group.visible = false;
+  const gAk = new Gfx(t, ak74Group);
+  gAk.rbox(0.044, 0.036, 0.165, 0.006, akWoodMat, [0, 0.004, -0.25]);
+  gAk.cylZ(0.011, 0.011, 0.16, mats.darkSteel, [0, 0.03, -0.25], 14);
+  gAk.rbox(0.012, 0.032, 0.016, 0.002, mats.darkSteel, [0, 0.032, -0.49]);
+  root.add(ak74Group);
+
+  const ak74Mag = new THREE.Group();
+  ak74Mag.visible = false;
+  const gAkMag = new Gfx(t, ak74Mag);
+  const akMagUpper = gAkMag.rbox(0.028, 0.085, 0.058, 0.004, akWoodMat, [0, -0.105, -0.055]);
+  akMagUpper.rotation.x = 0.22;
+  const akMagLower = gAkMag.rbox(0.027, 0.082, 0.056, 0.004, akWoodMat, [0, -0.178, -0.082]);
+  akMagLower.rotation.x = 0.42;
+  mag.add(ak74Mag);
+
+  // Steyr AUG A3: bullpup rear polymer chassis + green shroud + rear mag housing
+  const augGroup = new THREE.Group();
+  augGroup.visible = false;
+  const gAug = new Gfx(t, augGroup);
+  gAug.rbox(0.048, 0.068, 0.26, 0.008, augGreenMat, [0, -0.006, 0.085]);
+  gAug.rbox(0.044, 0.042, 0.17, 0.006, augGreenMat, [0, 0.006, -0.19]);
+  const augRearMag = gAug.rbox(0.03, 0.095, 0.056, 0.004, mats.polymer, [0, -0.088, 0.11]);
+  augRearMag.rotation.x = -0.14;
+  root.add(augGroup);
+
+  // FN SCAR-H: heavy FDE tan/black monolithic upper receiver + cheek riser + heavy magwell
+  const scarGroup = new THREE.Group();
+  scarGroup.visible = false;
+  const gScar = new Gfx(t, scarGroup);
+  gScar.rbox(0.046, 0.054, 0.34, 0.004, scarTanMat, [0, 0.016, -0.12]);
+  gScar.rbox(0.042, 0.044, 0.072, 0.003, scarTanMat, [0, -0.038, -0.044]);
+  gScar.rbox(0.042, 0.036, 0.14, 0.005, scarTanMat, [0, 0.006, 0.14]);
+  root.add(scarGroup);
+
+  // Sniper (M24 / Barrett): long fluted barrel + deployed tactical bipod legs
+  const sniperGroup = new THREE.Group();
+  sniperGroup.visible = false;
+  const gSnp = new Gfx(t, sniperGroup);
+  gSnp.cylZ(0.0125, 0.0145, 0.26, mats.darkSteel, [0, AX, -0.62], 18);
+  // Bipod mount & folded/angled legs
+  gSnp.rbox(0.036, 0.018, 0.036, 0.003, mats.darkSteel, [0, -0.022, -0.44]);
+  const bipodL = gSnp.rbox(0.01, 0.16, 0.01, 0.003, mats.steel, [-0.045, -0.095, -0.44]);
+  bipodL.rotation.set(0.15, 0, 0.34);
+  const bipodR = gSnp.rbox(0.01, 0.16, 0.01, 0.003, mats.steel, [0.045, -0.095, -0.44]);
+  bipodR.rotation.set(0.15, 0, -0.34);
+  root.add(sniperGroup);
+
+  // Barrett M82A1 heavy arrowhead muzzle brake
+  const barrettBrake = new THREE.Group();
+  barrettBrake.visible = false;
+  const gBar = new Gfx(t, barrettBrake);
+  gBar.rbox(0.048, 0.028, 0.078, 0.003, mats.darkSteel, [0, AX, -0.76]);
+  gBar.box(0.052, 0.012, 0.014, mats.black, [0, AX, -0.745]);
+  gBar.box(0.052, 0.012, 0.014, mats.black, [0, AX, -0.775]);
+  root.add(barrettBrake);
+
+  // Toggleable QD rifle suppressor
+  const rifleSuppressor = new THREE.Group();
+  rifleSuppressor.visible = false;
+  const gRSup = new Gfx(t, rifleSuppressor);
+  gRSup.cylZ(0.019, 0.019, 0.185, mats.darkSteel, [0, AX, -0.62], 20);
+  gRSup.cylZ(0.0205, 0.0205, 0.018, mats.alu, [0, AX, -0.535], 20);
+  root.add(rifleSuppressor);
+
+  // Toggleable extended / drum magazine attached to mag group
+  const rifleExtMag = new THREE.Group();
+  rifleExtMag.visible = false;
+  const gRExt = new Gfx(t, rifleExtMag);
+  gRExt.cylZ(0.052, 0.052, 0.046, mats.polymer, [0, -0.145, -0.048], 20);
+  gRExt.cylZ(0.036, 0.036, 0.05, mats.darkSteel, [0, -0.145, -0.048], 16);
+  mag.add(rifleExtMag);
+
   // Anchors
   const muzzle = new THREE.Object3D();
   muzzle.position.set(0, AX, -0.54);
@@ -3564,7 +3761,83 @@ export function buildCarbine(
     boltCatch,
     optics,
     adsOffsets,
+    variants: {
+      ak74: ak74Group,
+      ak74Mag,
+      aug: augGroup,
+      scar: scarGroup,
+      sniper: sniperGroup,
+      barrettBrake,
+      suppressor: rifleSuppressor,
+      extendedMag: rifleExtMag,
+      rarityAccentMat,
+    },
   };
+}
+
+const RARITY_ACCENT_COLORS: Record<ItemRarity, number> = {
+  common: 0x555c66,
+  uncommon: 0x4b8f62,
+  rare: 0x3b78c2,
+  ultra_rare: 0xd4a63d,
+  legendary: 0xd96b27,
+};
+
+export function applyWeaponVisualVariant(
+  pistolParts: PistolParts,
+  carbineParts: CarbineParts,
+  weaponId: WeaponId,
+  options: { suppressed?: boolean; extendedMag?: boolean; rarity?: ItemRarity } = {}
+): void {
+  const accentColor = RARITY_ACCENT_COLORS[options.rarity ?? 'common'];
+  const suppressed = Boolean(options.suppressed);
+  const extendedMag = Boolean(options.extendedMag);
+
+  if (pistolParts.variants) {
+    const pv = pistolParts.variants;
+    pv.m1911.visible = weaponId === 'm1911';
+    pv.deagle.visible = weaponId === 'deagle';
+    pv.suppressor.visible =
+      (weaponId === 'g19' || weaponId === 'm1911' || weaponId === 'deagle') && suppressed;
+    pv.extendedMag.visible =
+      (weaponId === 'g19' || weaponId === 'm1911' || weaponId === 'deagle') && extendedMag;
+    pv.rarityAccentMat.color.setHex(
+      weaponId === 'deagle' && (options.rarity === 'ultra_rare' || options.rarity === 'legendary')
+        ? 0xd4a63d
+        : accentColor
+    );
+    pistolParts.anchors.muzzle.position.z = pv.suppressor.visible ? -0.305 : -0.154;
+  }
+
+  if (carbineParts.variants) {
+    const cv = carbineParts.variants;
+    cv.ak74.visible = weaponId === 'ak74';
+    cv.ak74Mag.visible = weaponId === 'ak74';
+    cv.aug.visible = weaponId === 'aug';
+    cv.scar.visible = weaponId === 'scar';
+    const isSniper = weaponId === 'm24' || weaponId === 'barrett';
+    cv.sniper.visible = isSniper;
+    cv.barrettBrake.visible = weaponId === 'barrett' && !suppressed;
+    cv.suppressor.visible =
+      (weaponId === 'mk18' ||
+        weaponId === 'ak74' ||
+        weaponId === 'aug' ||
+        weaponId === 'scar' ||
+        isSniper) &&
+      suppressed;
+    cv.extendedMag.visible =
+      (weaponId === 'mk18' ||
+        weaponId === 'ak74' ||
+        weaponId === 'aug' ||
+        weaponId === 'scar') &&
+      extendedMag;
+    cv.rarityAccentMat.color.setHex(accentColor);
+    carbineParts.anchors.muzzle.position.z = cv.suppressor.visible
+      ? -0.72
+      : isSniper
+        ? -0.78
+        : -0.54;
+  }
 }
 
 // ---------------------------------------------------------------------------

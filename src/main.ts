@@ -9,13 +9,18 @@ import {
 } from './types/bodycam';
 import type { NetBotState } from './types/multiplayer';
 import {
+  DEFAULT_CHARACTER_CUSTOMIZATION,
   PLAYSTYLE_LABELS,
   type BusinessId,
   type CharacterCustomization,
   type PdRankId,
   type PlaystylePreference,
+  type PrisonOutfitId,
+  type PropertyId,
+  type RpArcPath,
   type RpFaction,
   type RpModeId,
+  type VehicleAssetId,
 } from './types/rp';
 import { BodycamPostProcess, type TraumaRenderState } from './optics/BodycamPostProcess';
 import { BodycamOSD } from './ui/BodycamOSD';
@@ -29,6 +34,7 @@ import { buildCityLevel } from './world/CityLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
+import { GunsmithSystem } from './combat/GunsmithSystem';
 import { OrdnanceSystem } from './combat/OrdnanceSystem';
 import { RpModeManager } from './combat/RpModeManager';
 import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
@@ -273,7 +279,51 @@ function bootstrap(): void {
     onPdRankChange: (rank) => {
       enemies.setCityRoleVisuals?.({ pdRank: rank });
     },
+    onOpenGunsmith: () => {
+      osd.setGunsmithOpen(true);
+    },
+    onWeaponsStrippedChange: (stripped, outfit) => {
+      weaponRig.setStripped(stripped);
+      if (stripped) {
+        const strippedOutfit =
+          outfit === 'orange_shirtless' || outfit === 'orange_tank'
+            ? 'streetwear'
+            : 'civilian_jacket';
+        applyOperatorCustomization(getActiveWeaponMaterials(), {
+          outfit: strippedOutfit,
+          palette: 'crimson',
+          tattoo: activeCustomization.tattoo,
+        });
+      } else {
+        applyOperatorCustomization(getActiveWeaponMaterials(), activeCustomization);
+      }
+    },
   });
+
+  // Modular Gunsmith & Rarity Armory System
+  let activeCustomization: CharacterCustomization = { ...DEFAULT_CHARACTER_CUSTOMIZATION };
+  const gunsmith = new GunsmithSystem();
+  const applyActiveGunsmithLoadout = (): void => {
+    const wid = gunsmith.getActiveWeaponId();
+    const bp = gunsmith.getActiveBlueprint(wid);
+    const stats = gunsmith.computeStats(wid);
+    weaponRig.applyGunsmithLoadout(wid, stats, bp.rarity);
+  };
+  applyActiveGunsmithLoadout();
+
+  osd.bindGunsmith(gunsmith, {
+    getCash: () => rpMode?.getHudState().cashSecured ?? 0,
+    spendCash: (amount: number) => rpMode?.spendCash(amount) ?? false,
+    onLoadoutChanged: () => {
+      applyActiveGunsmithLoadout();
+      if (rpMode) osd.updateRpState(rpMode.getHudState());
+    },
+  });
+
+  const syncPeacefulPolice = (): void => {
+    if (!rpMode) return;
+    enemies.setPeacefulMode(activeRpMode === 'cops_robbers' && !rpMode.isPoliceHostile());
+  };
 
   enemies.setZombieAudioCallbacks?.({
     onGroan: (d) => audio.playZombieGroan(d),
@@ -302,6 +352,7 @@ function bootstrap(): void {
       pdRank: rpState.pdRank,
     });
     enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState.zombieWave ?? 1);
+    syncPeacefulPolice();
     if (activeRpMode === 'zombie_horde') {
       const waveBots = Math.min(14, 7 + (rpState.zombieWave ?? 1) * 2);
       enemies.setMaxBots(waveBots);
@@ -320,6 +371,7 @@ function bootstrap(): void {
   });
 
   osd.setCustomizationCallback((custom: CharacterCustomization) => {
+    activeCustomization = { ...custom };
     applyOperatorCustomization(getActiveWeaponMaterials(), custom);
   });
 
@@ -347,6 +399,31 @@ function bootstrap(): void {
     },
   });
 
+  osd.setRpAssetCallbacks({
+    onSelectArcPath: (arc: RpArcPath) => {
+      if (!rpMode) return;
+      rpMode.setArcPath(arc);
+      activeRpFaction = arc === 'pd' ? 'blue' : 'red';
+      syncPeacefulPolice();
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onSelectPrisonOutfit: (outfit: PrisonOutfitId) => {
+      if (!rpMode) return;
+      rpMode.setPrisonOutfit(outfit);
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onBuyProperty: (id: PropertyId) => {
+      if (!rpMode) return;
+      rpMode.buyProperty(id);
+      osd.updateRpState(rpMode.getHudState());
+    },
+    onBuyVehicle: (id: VehicleAssetId) => {
+      if (!rpMode) return;
+      rpMode.buyVehicle(id);
+      osd.updateRpState(rpMode.getHudState());
+    },
+  });
+
   rpMode.configure(activeRpMode, activeRpFaction, activeMapId);
   const initialRpState = rpMode.getHudState();
   enemies.setRpVisualTheme(activeRpMode, activeRpFaction);
@@ -355,6 +432,7 @@ function bootstrap(): void {
     pdRank: initialRpState.pdRank,
   });
   enemies.setZombieMode(initialRpState.mode === 'zombie_horde', initialRpState.zombieWave ?? 1);
+  syncPeacefulPolice();
   osd.updateRpState(initialRpState);
   osd.setAdsCallbacks({
     onToggleFocusAds: () => {
@@ -763,6 +841,10 @@ function bootstrap(): void {
     if (playerCombat.dead || osd.isTitleScreenVisible()) return;
 
     if (e.code === 'Escape') {
+      if (osd.isGunsmithOpen()) {
+        osd.setGunsmithOpen(false);
+        return;
+      }
       if (osd.isDrawerOpen()) {
         osd.toggleSettingsDrawer(false);
         setFeedActive(true);
@@ -1428,6 +1510,10 @@ function bootstrap(): void {
       }
       const alertRange = weaponResult.state.weaponType === 'carbine' ? 42 : 30;
       enemies.notifyGunshot(camera.position, alertRange);
+      if (rpMode && activeRpMode === 'cops_robbers' && !rpMode.isPoliceHostile()) {
+        rpMode.provokePolice('SHOTS FIRED');
+        syncPeacefulPolice();
+      }
     }
     if (weaponResult.dryFireEvent) {
       audio.playDryFire();
