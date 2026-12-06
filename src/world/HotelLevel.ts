@@ -226,36 +226,27 @@ function createGreenExitTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Procedural framed corridor artwork canvas texture */
+/** Procedural framed oil painting & gallery wall art textures (6 distinct luxury styles) */
 function createWallArtTexture(variant: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 192;
   const ctx = c.getContext('2d')!;
+  const v = ((variant % 6) + 6) % 6;
 
-  const palettes: Array<[string, string, string, string]> = [
-    ['#1d242c', '#3c4d5e', '#c8a66a', '#0f1318'],
-    ['#261c19', '#5c3c2e', '#d6b47c', '#15100e'],
-    ['#182220', '#2d4741', '#b49f72', '#0e1413'],
-  ];
-  const [bg, mid, accent, dark] = palettes[variant % palettes.length];
-
-  const grad = ctx.createLinearGradient(0, 0, 0, 192);
-  grad.addColorStop(0, bg);
-  grad.addColorStop(0.58, mid);
-  grad.addColorStop(1, dark);
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 256, 192);
-
-  // Subtle moody horizon & geometric architectural composition
-  ctx.fillStyle = accent;
-  ctx.globalAlpha = 0.45;
-  if (variant % 3 === 0) {
+  if (v === 0) {
+    // Moonlit coastal horizon
+    const grad = ctx.createLinearGradient(0, 0, 0, 192);
+    grad.addColorStop(0, '#18222e');
+    grad.addColorStop(0.55, '#3b5064');
+    grad.addColorStop(1, '#0e1319');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = 'rgba(232, 200, 132, 0.65)';
     ctx.beginPath();
     ctx.arc(174, 62, 24, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 0.85;
-    ctx.fillStyle = dark;
+    ctx.fillStyle = '#0f141a';
     ctx.beginPath();
     ctx.moveTo(0, 140);
     ctx.lineTo(68, 96);
@@ -266,22 +257,130 @@ function createWallArtTexture(variant: number): THREE.CanvasTexture {
     ctx.lineTo(0, 192);
     ctx.closePath();
     ctx.fill();
-  } else if (variant % 3 === 1) {
-    ctx.fillRect(36, 36, 78, 120);
-    ctx.globalAlpha = 0.3;
-    ctx.fillStyle = '#ece0c8';
-    ctx.fillRect(102, 54, 112, 86);
-  } else {
+  } else if (v === 1) {
+    // Warm ochre & crimson abstract
+    const grad = ctx.createLinearGradient(0, 0, 0, 192);
+    grad.addColorStop(0, '#2a1816');
+    grad.addColorStop(1, '#140d0c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#7e2a24';
+    ctx.fillRect(28, 30, 96, 132);
+    ctx.fillStyle = 'rgba(222, 174, 96, 0.78)';
+    ctx.fillRect(98, 48, 122, 92);
+    ctx.fillStyle = 'rgba(242, 230, 204, 0.38)';
+    ctx.fillRect(136, 70, 56, 72);
+  } else if (v === 2) {
+    // Emerald & gold architectural colonnade
+    ctx.fillStyle = '#14221e';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#2d4c43';
     for (let i = 0; i < 6; i++) {
-      ctx.fillRect(28 + i * 36, 30 + (i % 2) * 18, 18, 130 - (i % 3) * 20);
+      ctx.fillRect(26 + i * 36, 28 + (i % 2) * 16, 20, 132 - (i % 3) * 18);
+    }
+    ctx.strokeStyle = '#c8a664';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(22, 22, 212, 148);
+  } else if (v === 3) {
+    // Golden Tuscan sunset hills
+    const g = ctx.createLinearGradient(0, 0, 0, 192);
+    g.addColorStop(0, '#362638');
+    g.addColorStop(0.42, '#9a5442');
+    g.addColorStop(0.72, '#e2ac64');
+    g.addColorStop(1, '#1e1916');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#342622';
+    ctx.beginPath();
+    ctx.moveTo(0, 136);
+    ctx.quadraticCurveTo(72, 94, 144, 130);
+    ctx.quadraticCurveTo(208, 102, 256, 126);
+    ctx.lineTo(256, 192);
+    ctx.lineTo(0, 192);
+    ctx.closePath();
+    ctx.fill();
+  } else if (v === 4) {
+    // Art-Deco cobalt & gold sunburst
+    ctx.fillStyle = '#121d2e';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.strokeStyle = '#d4af58';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(128, 96);
+      ctx.lineTo(128 + Math.cos(a) * 110, 96 + Math.sin(a) * 82);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#1a2f4a';
+    ctx.beginPath();
+    ctx.arc(128, 96, 44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Botanical ivory & sage study
+    ctx.fillStyle = '#202624';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#d8d0be';
+    ctx.fillRect(24, 20, 208, 152);
+    ctx.strokeStyle = '#2d4d3a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(128, 158);
+    ctx.quadraticCurveTo(118, 98, 136, 38);
+    ctx.stroke();
+    ctx.fillStyle = '#3a6248';
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.ellipse(112 - (i % 2) * 8, 136 - i * 20, 18, 8, -0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(144 + (i % 2) * 8, 126 - i * 20, 18, 8, 0.45, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
-  ctx.globalAlpha = 1.0;
 
-  // Inner mat border
+  // Inner museum mat border
   ctx.strokeStyle = '#d7ccb8';
   ctx.lineWidth = 10;
   ctx.strokeRect(5, 5, 246, 182);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Procedural luxury hotel woven area rug texture */
+function createHotelRugTexture(navy = false): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = navy ? '#1b283a' : '#581c24';
+  ctx.fillRect(0, 0, 256, 256);
+
+  ctx.strokeStyle = navy ? '#2a3e58' : '#3a1218';
+  ctx.lineWidth = 22;
+  ctx.strokeRect(18, 18, 220, 220);
+
+  ctx.strokeStyle = '#caa256';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, 240, 240);
+  ctx.strokeRect(30, 30, 196, 196);
+
+  ctx.fillStyle = navy ? '#263a52' : '#782630';
+  ctx.beginPath();
+  ctx.moveTo(128, 56);
+  ctx.lineTo(180, 128);
+  ctx.lineTo(128, 200);
+  ctx.lineTo(76, 128);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#d8b468';
+  ctx.lineWidth = 3;
+  ctx.stroke();
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -509,11 +608,11 @@ export function buildHotelLevel(
       roughness: 0.25,
     })
   );
-  const artMats = [0, 1, 2].map((v) =>
+  const artMats = [0, 1, 2, 3, 4, 5].map((v) =>
     trackMat(
       new THREE.MeshStandardMaterial({
         map: trackTex(createWallArtTexture(v)),
-        roughness: 0.55,
+        roughness: 0.52,
         metalness: 0.08,
       })
     )
@@ -1814,25 +1913,286 @@ export function buildHotelLevel(
   //     POTTED PLANTERS, TRASH BINS, LUGGAGE BAGS, DESK LAMPS, GREEN EXIT SIGNS)
   // ==========================================================================
 
-  // 1. Framed Corridor & Lounge Wall Art
-  const addWallArt = (x: number, y: number, z: number, rotY: number, variant: number): void => {
+  // 1. Framed Gallery Paintings & Wall Art (Gold Brass & Dark Walnut Frames)
+  const addWallArt = (
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+    variant: number,
+    w = 1.18,
+    h = 0.88,
+    goldFrame = true
+  ): void => {
     const frame = new THREE.Group();
     frame.position.set(x, y, z);
     frame.rotation.y = rotY;
-    const outer = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.88, 0.05), mats.brassTrim);
+    const outer = new THREE.Mesh(
+      new THREE.BoxGeometry(w, h, 0.05),
+      goldFrame ? mats.brassTrim : mats.woodPanel
+    );
     frame.add(outer);
-    const canvasMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.76), artMats[variant % artMats.length]);
+    const canvasMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w - 0.12, h - 0.12),
+      artMats[variant % artMats.length]
+    );
     canvasMesh.position.z = 0.028;
     frame.add(canvasMesh);
     group.add(frame);
   };
+  // Corridor gallery paintings
   addWallArt(-5.4, 1.95, -10.84, 0, 0);
   addWallArt(-1.2, 1.95, -10.84, 0, 1);
   addWallArt(7.6, 1.95, -10.84, 0, 2);
-  addWallArt(10.8, 1.95, -10.84, 0, 0);
-  addWallArt(8.4, 1.95, -7.34, 0, 1);
-  addWallArt(-7.84, 1.95, -2.5, Math.PI * 0.5, 2);
-  addWallArt(-14.34, 1.95, -20.6, Math.PI * 0.5, 0);
+  addWallArt(10.8, 1.95, -10.84, 0, 3);
+  // Grand Lobby large gold-framed masterpieces
+  addWallArt(-7.84, 2.05, -2.5, Math.PI * 0.5, 4, 1.65, 1.15, true);
+  addWallArt(-5.3, 2.1, -7.34, 0, 3, 1.5, 1.05, true);
+  addWallArt(5.84, 2.05, -4.6, -Math.PI * 0.5, 0, 1.45, 1.0, true);
+  // East Lounge / Bar art
+  addWallArt(8.4, 1.95, -7.34, 0, 1, 1.55, 1.08, true);
+  addWallArt(6.16, 1.95, -4.4, Math.PI * 0.5, 4, 1.35, 0.96, false);
+  // Executive Conference Room art
+  addWallArt(-14.34, 1.95, -20.6, Math.PI * 0.5, 2, 1.5, 1.05, true);
+  addWallArt(-2.66, 1.95, -15.0, -Math.PI * 0.5, 0, 1.45, 1.0, true);
+  // Guest Suites 101, 102, 103 paintings above beds & desks
+  addWallArt(-14.34, 1.95, 0.7, Math.PI * 0.5, 5, 1.35, 0.95, false); // Suite 101 above bed
+  addWallArt(8.34, 1.95, -14.4, -Math.PI * 0.5, 3, 1.45, 1.0, true); // Suite 102 above bed
+  addWallArt(3.0, 1.95, -23.82, 0, 1, 1.55, 1.05, true); // Suite 102 north sofa wall
+  addWallArt(14.6, 1.95, -23.82, 0, 4, 1.45, 1.0, true); // Suite 103 above bed
+  addWallArt(19.82, 1.95, -19.5, -Math.PI * 0.5, 5, 1.35, 0.95, false); // Suite 103 east wall
+
+  // 1B. Sculpted LatheGeometry Decorative Ceramic / Porcelain Vases
+  const hVaseAmphoraGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.085, 0.0),
+      new THREE.Vector2(0.068, 0.055),
+      new THREE.Vector2(0.155, 0.21),
+      new THREE.Vector2(0.14, 0.34),
+      new THREE.Vector2(0.062, 0.44),
+      new THREE.Vector2(0.092, 0.52),
+      new THREE.Vector2(0.074, 0.53),
+    ],
+    14
+  );
+  const hVaseUrnGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.105, 0.0),
+      new THREE.Vector2(0.065, 0.08),
+      new THREE.Vector2(0.185, 0.27),
+      new THREE.Vector2(0.175, 0.43),
+      new THREE.Vector2(0.105, 0.55),
+      new THREE.Vector2(0.135, 0.61),
+      new THREE.Vector2(0.112, 0.62),
+    ],
+    14
+  );
+  const hVaseBottleGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.115, 0.0),
+      new THREE.Vector2(0.145, 0.14),
+      new THREE.Vector2(0.125, 0.26),
+      new THREE.Vector2(0.046, 0.36),
+      new THREE.Vector2(0.046, 0.49),
+      new THREE.Vector2(0.06, 0.51),
+    ],
+    14
+  );
+  const hVaseGeos = [hVaseAmphoraGeo, hVaseUrnGeo, hVaseBottleGeo];
+  const hVaseMats = [
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xf2ece0, roughness: 0.14, metalness: 0.08 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x1d3f75, roughness: 0.14, metalness: 0.14 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x7ca290, roughness: 0.18, metalness: 0.08 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xb05a34, roughness: 0.28, metalness: 0.1 })),
+  ];
+  const addHotelVase = (x: number, y: number, z: number, style: number, scale = 1.0): void => {
+    const m = new THREE.Mesh(
+      hVaseGeos[style % hVaseGeos.length],
+      hVaseMats[style % hVaseMats.length]
+    );
+    m.position.set(x, y, z);
+    m.scale.setScalar(scale);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    group.add(m);
+  };
+
+  // Grand Lobby marble pedestals + vases flanking North Archway & on Reception/Coffee Table
+  for (const [px, pz, st] of [
+    [-3.15, -6.95, 1],
+    [1.45, -6.95, 0],
+  ] as const) {
+    addBox(0.5, 0.92, 0.5, px, 0.46, pz, mats.lobbyMarble, { collide: false });
+    addBox(0.56, 0.05, 0.56, px, 0.94, pz, mats.brassTrim, { collide: false });
+    addHotelVase(px, 0.96, pz, st, 1.05);
+  }
+  addHotelVase(2.05, 1.12, -4.4, 2, 0.72); // Reception counter
+  addHotelVase(-4.8, 0.44, -2.95, 0, 0.68); // Lobby coffee table
+  // East Lounge Bar & Cocktail Tables
+  addHotelVase(14.95, 1.14, -5.4, 1, 0.74);
+  addHotelVase(18.65, 1.14, -5.4, 3, 0.68);
+  addHotelVase(10.2, 0.72, 0.8, 2, 0.62);
+  // Conference Room Credenza & Table Centerpiece
+  addHotelVase(-7.2, 0.82, -23.3, 1, 0.85);
+  addHotelVase(-8.5, 0.78, -17.4, 0, 0.72);
+  // Main Corridor Console Vase
+  addHotelVase(-4.2, 0.85, -10.55, 3, 0.88);
+  // Guest Suites Desk / Nightstand Vases
+  addHotelVase(-8.5, 0.78, 0.1, 2, 0.64); // Suite 101 desk
+  addHotelVase(-1.9, 0.78, -15.85, 0, 0.66); // Suite 102 desk
+  addHotelVase(17.2, 0.78, -11.6, 1, 0.66); // Suite 103 desk
+
+  // 1C. Plush Woven Area Rugs (Grand Lobby, Lounge, Conference, Suites 101-103)
+  const rugRedMat = trackMat(
+    new THREE.MeshStandardMaterial({ map: trackTex(createHotelRugTexture(false)), roughness: 0.92 })
+  );
+  const rugNavyMat = trackMat(
+    new THREE.MeshStandardMaterial({ map: trackTex(createHotelRugTexture(true)), roughness: 0.92 })
+  );
+  const addAreaRug = (x: number, z: number, w: number, d: number, navy = false): void => {
+    const rug = new THREE.Mesh(new THREE.PlaneGeometry(w, d), navy ? rugNavyMat : rugRedMat);
+    rug.rotation.x = -Math.PI * 0.5;
+    rug.position.set(x, 0.015, z);
+    rug.receiveShadow = true;
+    group.add(rug);
+  };
+  addAreaRug(-5.6, -2.5, 3.8, 4.2, false); // Grand Lobby seating
+  addAreaRug(8.8, -4.8, 3.6, 3.4, true); // East Lounge seating
+  addAreaRug(-8.5, -17.4, 6.4, 3.6, true); // Conference Room under table
+  addAreaRug(-11.4, 0.6, 3.4, 3.2, false); // Suite 101
+  addAreaRug(4.8, -14.4, 3.8, 3.4, true); // Suite 102
+  addAreaRug(14.6, -20.2, 3.8, 3.4, false); // Suite 103
+
+  // 1D. Bedside Nightstands + Warm Lamps, Tall Brass Floor Lamps & Flatscreen TV Consoles
+  const addNightstand = (x: number, z: number): void => {
+    addBox(0.54, 0.56, 0.54, x, 0.28, z, mats.woodPanel, { collide: false });
+    addBox(0.16, 0.04, 0.16, x, 0.58, z, mats.brassTrim, { collide: false, shootable: false });
+    addBox(0.04, 0.26, 0.04, x, 0.72, z, mats.brassTrim, { collide: false, shootable: false });
+    addBox(0.22, 0.2, 0.22, x, 0.88, z, lampShadeMat, { collide: false, shootable: false });
+  };
+  addNightstand(-13.8, 2.15); // Suite 101 south bedside
+  addNightstand(7.65, -12.9); // Suite 102 south bedside
+  addNightstand(7.65, -15.9); // Suite 102 north bedside
+  addNightstand(13.2, -23.15); // Suite 103 west bedside
+  addNightstand(16.0, -23.15); // Suite 103 east bedside
+
+  // Tall Brass Standing Floor Lamps (Lobby, Lounge, Conference, Suites)
+  const hLampPoleGeo = new THREE.CylinderGeometry(0.025, 0.03, 1.5, 8);
+  const hLampBaseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.05, 10);
+  const hLampShadeGeo = new THREE.CylinderGeometry(0.16, 0.25, 0.34, 12, 1, true);
+  const addFloorLamp = (x: number, z: number): void => {
+    const lg = new THREE.Group();
+    lg.position.set(x, 0, z);
+    const b = new THREE.Mesh(hLampBaseGeo, mats.brassTrim);
+    b.position.y = 0.025;
+    lg.add(b);
+    const p = new THREE.Mesh(hLampPoleGeo, mats.brassTrim);
+    p.position.y = 0.77;
+    lg.add(p);
+    const s = new THREE.Mesh(hLampShadeGeo, lampShadeMat);
+    s.position.y = 1.6;
+    lg.add(s);
+    group.add(lg);
+  };
+  addFloorLamp(-7.3, -0.9); // Grand Lobby SW corner
+  addFloorLamp(6.8, -6.7); // East Lounge NW corner
+  addFloorLamp(-13.8, -11.8); // Conference Room SW corner
+  addFloorLamp(-8.5, 2.3); // Suite 101 SE corner
+  addFloorLamp(1.5, -23.1); // Suite 102 NW sofa corner
+  addFloorLamp(19.1, -23.1); // Suite 103 NE corner
+
+  // Sleek Flatscreen TV Consoles (Suites 101, 102, 103 & East Lounge)
+  const tvScreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x0e141c,
+      emissive: 0x1a2c40,
+      emissiveIntensity: 0.45,
+      roughness: 0.14,
+      metalness: 0.55,
+    })
+  );
+  const addFlatscreenTv = (x: number, y: number, z: number, rotY: number, w = 1.35, h = 0.78): void => {
+    const tg = new THREE.Group();
+    tg.position.set(x, y, z);
+    tg.rotation.y = rotY;
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(w + 0.06, h + 0.06, 0.05), mats.darkMetal);
+    tg.add(bezel);
+    const scr = new THREE.Mesh(new THREE.PlaneGeometry(w, h), tvScreenMat);
+    scr.position.z = 0.03;
+    tg.add(scr);
+    group.add(tg);
+  };
+  addFlatscreenTv(-8.16, 1.55, -0.4, -Math.PI * 0.5, 1.28, 0.74); // Suite 101 over desk
+  addFlatscreenTv(-2.34, 1.55, -16.4, Math.PI * 0.5, 1.36, 0.78); // Suite 102 over desk
+  addFlatscreenTv(17.8, 1.55, -11.16, Math.PI, 1.36, 0.78); // Suite 103 over desk
+  addFlatscreenTv(19.82, 2.25, -4.8, -Math.PI * 0.5, 1.65, 0.94); // East Lounge Bar TV
+
+  // 1E. East Lounge Backlit Liquor Bottle Shelves & Coffee Table Serving Trays
+  const barGlowStripMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffe4b4,
+      emissive: 0xffb85c,
+      emissiveIntensity: 1.85,
+      roughness: 0.25,
+    })
+  );
+  const bottleMats = [
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xb86a1e, roughness: 0.15, metalness: 0.2 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x1e6b3a, roughness: 0.15, metalness: 0.2 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0x7c1c28, roughness: 0.15, metalness: 0.2 })),
+    trackMat(new THREE.MeshStandardMaterial({ color: 0xc8dce8, roughness: 0.12, metalness: 0.3 })),
+  ];
+  const bottleGeo = new THREE.CylinderGeometry(0.034, 0.04, 0.28, 8);
+  // Two illuminated back-bar liquor tiers at Z = -7.02
+  addBox(3.8, 0.04, 0.2, 17.0, 1.66, -7.02, barGlowStripMat, { collide: false, shootable: false });
+  addBox(3.8, 0.04, 0.2, 17.0, 2.04, -7.02, barGlowStripMat, { collide: false, shootable: false });
+  for (let tier = 0; tier < 2; tier++) {
+    for (let i = 0; i < 12; i++) {
+      const bm = new THREE.Mesh(bottleGeo, bottleMats[(tier * 5 + i) % bottleMats.length]);
+      bm.position.set(15.32 + i * 0.3, 1.82 + tier * 0.38, -7.0);
+      group.add(bm);
+    }
+  }
+  // Brass Serving Trays with Decanter & Cups on Lobby & Lounge Tables
+  const addServingTray = (x: number, y: number, z: number): void => {
+    addBox(0.52, 0.03, 0.36, x, y + 0.015, z, mats.brassTrim, { collide: false, shootable: false });
+    addBox(0.1, 0.2, 0.1, x - 0.12, y + 0.12, z, bottleMats[0], { collide: false, shootable: false });
+    addBox(0.07, 0.09, 0.07, x + 0.08, y + 0.06, z - 0.05, towelMat, { collide: false, shootable: false });
+    addBox(0.07, 0.09, 0.07, x + 0.12, y + 0.06, z + 0.06, towelMat, { collide: false, shootable: false });
+  };
+  addServingTray(-4.8, 0.44, -2.15); // Lobby coffee table
+  addServingTray(8.8, 0.58, -4.4); // East Lounge booth table
+  addServingTray(15.8, 0.72, 0.9); // East Lounge cocktail table
+
+  // 1F. Decorative Potted Interior Palms / Ferns in Suites & Lounge Corners (non-colliding)
+  const hPotGeo = new THREE.CylinderGeometry(0.2, 0.14, 0.36, 10);
+  const hFrondGeo = new THREE.ConeGeometry(0.12, 0.52, 5);
+  const hLeafMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x264e2e, roughness: 0.72, side: THREE.DoubleSide })
+  );
+  const addSuitePlant = (x: number, z: number): void => {
+    const pg = new THREE.Group();
+    pg.position.set(x, 0, z);
+    const pot = new THREE.Mesh(hPotGeo, hVaseMats[3]);
+    pot.position.y = 0.18;
+    pg.add(pot);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const fr = new THREE.Mesh(hFrondGeo, hLeafMat);
+      fr.position.set(Math.cos(a) * 0.09, 0.52 + (i % 2) * 0.1, Math.sin(a) * 0.09);
+      fr.rotation.z = -Math.cos(a) * 0.4;
+      fr.rotation.x = Math.sin(a) * 0.4;
+      pg.add(fr);
+    }
+    group.add(pg);
+  };
+  addSuitePlant(-8.6, -3.35); // Suite 101 NE corner
+  addSuitePlant(7.85, -23.15); // Suite 102 NE corner
+  addSuitePlant(9.1, -23.15); // Suite 103 NW corner
+  addSuitePlant(19.2, -6.8); // East Lounge NE corner
 
   // 2. Red Wall-Mounted Fire Extinguishers
   const extCylGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.46, 12);
@@ -2762,6 +3122,29 @@ export function buildHotelLevel(
       shootableMeshes.length = 0;
     },
   };
+
+  // Freeze static world matrices so Three.js skips redundant per-frame matrix updates
+  const dynamicObjects = new Set<THREE.Object3D>([
+    sunLight,
+    sunLight.target,
+    life.group,
+    poolWaterMesh,
+  ]);
+  for (const target of targetList) dynamicObjects.add(target.pivot);
+  for (const decal of decalPool) dynamicObjects.add(decal);
+  for (const p of impactParticles) dynamicObjects.add(p.mesh);
+
+  group.updateMatrixWorld(true);
+  const freezeStatic = (obj: THREE.Object3D): void => {
+    if (dynamicObjects.has(obj)) return;
+    obj.matrixAutoUpdate = false;
+    obj.updateMatrix();
+    obj.matrixWorldAutoUpdate = false;
+    for (let i = 0; i < obj.children.length; i++) {
+      freezeStatic(obj.children[i]);
+    }
+  };
+  freezeStatic(group);
 
   setLightingPreset(initialPreset);
   return levelContext;

@@ -13,6 +13,13 @@ import { createAtmosphericLife } from './AtmosphericLife';
 // Exported Open-World Landmarks Contract (consumed by RpModeManager)
 // ============================================================================
 
+export const PRISON_BOUNDS = {
+  minX: -46.5,
+  maxX: -17.5,
+  minZ: -44.5,
+  maxZ: -13.5,
+} as const;
+
 export const CITY_LANDMARKS = {
   bank: [26, 0, -24] as [number, number, number],
   store: [24, 0, 22] as [number, number, number],
@@ -21,6 +28,7 @@ export const CITY_LANDMARKS = {
   prisonCell: [-36, 0, -34] as [number, number, number],
   prisonGate: [-18, 0, -24] as [number, number, number],
   prisonRelease: [-13.5, 0, -24] as [number, number, number],
+  prisonContraband: [-32.5, 0, -21.5] as [number, number, number],
   enterpriseHub: [-26, 0, -2] as [number, number, number],
   launderingDrop: [42, 0, 0] as [number, number, number],
   gunsmith: [26, 0, 40] as [number, number, number],
@@ -184,6 +192,205 @@ function createSteamPuffTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Procedural framed canvas oil painting / wall art textures (6 distinct styles) */
+function createCityPaintingTexture(variant: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 192;
+  const ctx = c.getContext('2d')!;
+  const v = ((variant % 6) + 6) % 6;
+
+  if (v === 0) {
+    // Classic maritime harbor oil painting (Bank / Executive)
+    const sky = ctx.createLinearGradient(0, 0, 0, 118);
+    sky.addColorStop(0, '#1e2c3e');
+    sky.addColorStop(0.65, '#68747e');
+    sky.addColorStop(1, '#d4a86e');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, 256, 118);
+    const sea = ctx.createLinearGradient(0, 118, 0, 192);
+    sea.addColorStop(0, '#2a3c4c');
+    sea.addColorStop(1, '#121a22');
+    ctx.fillStyle = sea;
+    ctx.fillRect(0, 118, 256, 74);
+    ctx.fillStyle = 'rgba(246, 212, 138, 0.72)';
+    ctx.beginPath();
+    ctx.arc(178, 72, 18, 0, Math.PI * 2);
+    ctx.fill();
+    // Harbor silhouette & sails
+    ctx.fillStyle = '#181e24';
+    ctx.fillRect(18, 92, 54, 28);
+    ctx.beginPath();
+    ctx.moveTo(106, 126);
+    ctx.lineTo(138, 126);
+    ctx.lineTo(130, 136);
+    ctx.lineTo(112, 136);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#dfd4be';
+    ctx.beginPath();
+    ctx.moveTo(122, 74);
+    ctx.lineTo(122, 122);
+    ctx.lineTo(140, 122);
+    ctx.closePath();
+    ctx.fill();
+  } else if (v === 1) {
+    // Golden dusk mountain valley (Bank / Safehouse)
+    const g = ctx.createLinearGradient(0, 0, 0, 192);
+    g.addColorStop(0, '#2c2234');
+    g.addColorStop(0.45, '#8a4c3e');
+    g.addColorStop(0.72, '#dba058');
+    g.addColorStop(1, '#1c1816');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#2d2428';
+    ctx.beginPath();
+    ctx.moveTo(0, 138);
+    ctx.lineTo(62, 86);
+    ctx.lineTo(128, 124);
+    ctx.lineTo(196, 78);
+    ctx.lineTo(256, 118);
+    ctx.lineTo(256, 192);
+    ctx.lineTo(0, 192);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#141214';
+    ctx.beginPath();
+    ctx.moveTo(0, 160);
+    ctx.lineTo(84, 126);
+    ctx.lineTo(176, 148);
+    ctx.lineTo(256, 124);
+    ctx.lineTo(256, 192);
+    ctx.lineTo(0, 192);
+    ctx.closePath();
+    ctx.fill();
+  } else if (v === 2) {
+    // Art-deco navy & gold modernist composition (Enterprise Hub)
+    ctx.fillStyle = '#142030';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#c89e48';
+    ctx.fillRect(28, 28, 86, 136);
+    ctx.fillStyle = '#20384e';
+    ctx.fillRect(76, 48, 132, 98);
+    ctx.strokeStyle = '#ebd08a';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(146, 96, 44, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (v === 3) {
+    // Crimson & ochre abstract expressionist (Bank / Executive)
+    ctx.fillStyle = '#221818';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#8e2624';
+    ctx.fillRect(22, 24, 120, 144);
+    ctx.fillStyle = '#d49a42';
+    ctx.fillRect(108, 44, 118, 96);
+    ctx.fillStyle = '#f0e2c6';
+    ctx.fillRect(142, 74, 54, 72);
+  } else if (v === 4) {
+    // Gritty urban street art / trap-house poster
+    ctx.fillStyle = '#1b1a18';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#c84824';
+    ctx.fillRect(14, 14, 228, 62);
+    ctx.fillStyle = '#e8c448';
+    ctx.font = '800 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('DREADPORT', 128, 56);
+    ctx.strokeStyle = '#d4cfc4';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(26, 108);
+    ctx.lineTo(106, 152);
+    ctx.lineTo(176, 104);
+    ctx.lineTo(232, 162);
+    ctx.stroke();
+  } else {
+    // Emerald & gold architectural study
+    ctx.fillStyle = '#12221e';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.fillStyle = '#264b42';
+    for (let i = 0; i < 5; i++) {
+      ctx.fillRect(26 + i * 44, 26 + (i % 2) * 16, 26, 134 - (i % 3) * 18);
+    }
+    ctx.strokeStyle = '#d4b468';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(20, 20, 216, 152);
+  }
+
+  // Subtle cream inner mat border
+  ctx.strokeStyle = '#dcd2be';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(4, 4, 248, 184);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Green reflective municipal street-name sign texture */
+function createStreetSignTexture(label: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#125434';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#e8ecea';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 496, 112);
+  ctx.fillStyle = '#f4f8f6';
+  ctx.font = '800 58px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 256, 66);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Illuminated bus shelter transit advertisement panel */
+function createBusAdTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 512;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createLinearGradient(0, 0, 0, 512);
+  g.addColorStop(0, '#0f2036');
+  g.addColorStop(0.55, '#1c4268');
+  g.addColorStop(1, '#0b1522');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 512);
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 236, 492);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '800 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('DREADPORT', 128, 96);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '700 28px monospace';
+  ctx.fillText('METRO TRANSIT', 128, 140);
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(36, 186, 184, 8);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText('BROAD ST ↔ HARBOR', 128, 256);
+  ctx.fillText('EXPRESS LINE 04', 128, 296);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 18px monospace';
+  ctx.fillText('24/7 NIGHT SERVICE', 128, 412);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   tex.needsUpdate = true;
   return tex;
 }
@@ -581,6 +788,323 @@ export function buildCityLevel(
   };
 
   // ==========================================================================
+  // 0B. SHARED LIGHTWEIGHT INTERIOR & STREETSCAPE PROP BUILDERS
+  // ==========================================================================
+  const paintingMats = [0, 1, 2, 3, 4, 5].map((v) =>
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        map: trackTex(createCityPaintingTexture(v)),
+        roughness: 0.48,
+        metalness: 0.06,
+      })
+    )
+  );
+  const vaseCobaltMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x1d4078, roughness: 0.14, metalness: 0.12 })
+  );
+  const vaseCeladonMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x7ea392, roughness: 0.18, metalness: 0.08 })
+  );
+  const vaseTerracottaMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xa45434, roughness: 0.34, metalness: 0.08 })
+  );
+  const leafGreenMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x264e2c, roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide })
+  );
+  const leatherDarkMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0x2a1d17, roughness: 0.44, metalness: 0.08 })
+  );
+  const lampShadeWarmMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf4e3be,
+      emissive: 0xffcf82,
+      emissiveIntensity: 1.4,
+      roughness: 0.55,
+    })
+  );
+  const screenCyanMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x1e4c64,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.95,
+      roughness: 0.2,
+    })
+  );
+  const screenGreenMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x164432,
+      emissive: 0x34d399,
+      emissiveIntensity: 0.85,
+      roughness: 0.2,
+    })
+  );
+  const prisonBlanketMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xb85224, roughness: 0.9, metalness: 0.02 })
+  );
+  const mattressMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xc8c2b4, roughness: 0.92, metalness: 0.02 })
+  );
+  const steelChromeMat = trackMat(
+    new THREE.MeshStandardMaterial({ color: 0xa8b2bc, roughness: 0.24, metalness: 0.88 })
+  );
+
+  // Sculpted LatheGeometry silhouettes for decorative ceramic/porcelain vases
+  const vaseAmphoraGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.09, 0.0),
+      new THREE.Vector2(0.075, 0.06),
+      new THREE.Vector2(0.16, 0.22),
+      new THREE.Vector2(0.145, 0.34),
+      new THREE.Vector2(0.065, 0.44),
+      new THREE.Vector2(0.095, 0.52),
+      new THREE.Vector2(0.075, 0.53),
+    ],
+    14
+  );
+  const vaseUrnGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.11, 0.0),
+      new THREE.Vector2(0.07, 0.08),
+      new THREE.Vector2(0.19, 0.28),
+      new THREE.Vector2(0.18, 0.44),
+      new THREE.Vector2(0.11, 0.56),
+      new THREE.Vector2(0.14, 0.62),
+      new THREE.Vector2(0.115, 0.63),
+    ],
+    14
+  );
+  const vaseBottleGeo = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.12, 0.0),
+      new THREE.Vector2(0.15, 0.14),
+      new THREE.Vector2(0.13, 0.26),
+      new THREE.Vector2(0.048, 0.36),
+      new THREE.Vector2(0.048, 0.49),
+      new THREE.Vector2(0.062, 0.51),
+    ],
+    14
+  );
+  const vaseGeos = [vaseAmphoraGeo, vaseUrnGeo, vaseBottleGeo];
+  const vaseMats = [mats.ceramicPorcelain, vaseCobaltMat, vaseCeladonMat, vaseTerracottaMat];
+
+  const addCeramicVase = (
+    x: number,
+    y: number,
+    z: number,
+    style = 0,
+    scale = 1.0
+  ): void => {
+    const mesh = new THREE.Mesh(
+      vaseGeos[style % vaseGeos.length],
+      vaseMats[style % vaseMats.length]
+    );
+    mesh.position.set(x, y, z);
+    mesh.scale.setScalar(scale);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+
+  const addFramedPainting = (
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+    w: number,
+    h: number,
+    variant: number,
+    goldFrame = true
+  ): void => {
+    const fGroup = new THREE.Group();
+    fGroup.position.set(x, y, z);
+    fGroup.rotation.y = rotY;
+    const frameMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(w + 0.12, h + 0.12, 0.05),
+      goldFrame ? mats.brassTrim : mats.mahoganyWood
+    );
+    fGroup.add(frameMesh);
+    const artMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      paintingMats[variant % paintingMats.length]
+    );
+    artMesh.position.z = 0.028;
+    fGroup.add(artMesh);
+    group.add(fGroup);
+  };
+
+  const plantPotGeo = new THREE.CylinderGeometry(0.24, 0.17, 0.42, 10);
+  const plantFrondGeo = new THREE.ConeGeometry(0.14, 0.62, 5);
+  const addPottedPlant = (x: number, y: number, z: number, scale = 1.0): void => {
+    const pGroup = new THREE.Group();
+    pGroup.position.set(x, y, z);
+    pGroup.scale.setScalar(scale);
+    const pot = new THREE.Mesh(plantPotGeo, vaseTerracottaMat);
+    pot.position.y = 0.21;
+    pot.castShadow = true;
+    pGroup.add(pot);
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      const frond = new THREE.Mesh(plantFrondGeo, leafGreenMat);
+      frond.position.set(Math.cos(a) * 0.11, 0.62 + (i % 2) * 0.12, Math.sin(a) * 0.11);
+      frond.rotation.z = -Math.cos(a) * 0.42;
+      frond.rotation.x = Math.sin(a) * 0.42;
+      pGroup.add(frond);
+    }
+    group.add(pGroup);
+  };
+
+  const monBezelGeo = new THREE.BoxGeometry(0.54, 0.34, 0.04);
+  const monScreenGeo = new THREE.PlaneGeometry(0.48, 0.28);
+  const monStandGeo = new THREE.BoxGeometry(0.12, 0.14, 0.12);
+  const addMonitorProp = (
+    x: number,
+    y: number,
+    z: number,
+    rotY: number,
+    green = false
+  ): void => {
+    const mGroup = new THREE.Group();
+    mGroup.position.set(x, y, z);
+    mGroup.rotation.y = rotY;
+    const stand = new THREE.Mesh(monStandGeo, mats.darkMetal);
+    stand.position.y = 0.07;
+    mGroup.add(stand);
+    const bezel = new THREE.Mesh(monBezelGeo, mats.darkMetal);
+    bezel.position.y = 0.28;
+    mGroup.add(bezel);
+    const scr = new THREE.Mesh(monScreenGeo, green ? screenGreenMat : screenCyanMat);
+    scr.position.set(0, 0.28, 0.024);
+    mGroup.add(scr);
+    group.add(mGroup);
+  };
+
+  const chairSeatGeo = new THREE.BoxGeometry(0.52, 0.08, 0.5);
+  const chairBackGeo = new THREE.BoxGeometry(0.52, 0.54, 0.08);
+  const chairStemGeo = new THREE.CylinderGeometry(0.04, 0.22, 0.44, 8);
+  const addOfficeChair = (
+    x: number,
+    z: number,
+    rotY: number,
+    mat: THREE.Material = leatherDarkMat
+  ): void => {
+    const cGroup = new THREE.Group();
+    cGroup.position.set(x, 0, z);
+    cGroup.rotation.y = rotY;
+    const stem = new THREE.Mesh(chairStemGeo, mats.darkMetal);
+    stem.position.y = 0.22;
+    cGroup.add(stem);
+    const seat = new THREE.Mesh(chairSeatGeo, mat);
+    seat.position.y = 0.46;
+    cGroup.add(seat);
+    const back = new THREE.Mesh(chairBackGeo, mat);
+    back.position.set(0, 0.74, -0.22);
+    cGroup.add(back);
+    group.add(cGroup);
+  };
+
+  const lampPoleGeo = new THREE.CylinderGeometry(0.025, 0.03, 1.52, 8);
+  const lampBaseGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.05, 10);
+  const lampShadeGeo = new THREE.CylinderGeometry(0.16, 0.26, 0.34, 12, 1, true);
+  const addFloorLamp = (x: number, z: number): void => {
+    const lGroup = new THREE.Group();
+    lGroup.position.set(x, 0, z);
+    const base = new THREE.Mesh(lampBaseGeo, mats.brassTrim);
+    base.position.y = 0.025;
+    lGroup.add(base);
+    const pole = new THREE.Mesh(lampPoleGeo, mats.brassTrim);
+    pole.position.y = 0.78;
+    lGroup.add(pole);
+    const shade = new THREE.Mesh(lampShadeGeo, lampShadeWarmMat);
+    shade.position.y = 1.62;
+    lGroup.add(shade);
+    group.add(lGroup);
+  };
+
+  const addRooftopHvac = (x: number, y: number, z: number, rotY = 0): void => {
+    addBox(2.2, 1.05, 1.6, x, y + 0.525, z, mats.darkMetal, {
+      rotY,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+    addBox(1.8, 0.14, 1.2, x, y + 1.12, z, mats.prisonBars, {
+      rotY,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+  };
+
+  const waterTankGeo = new THREE.CylinderGeometry(1.45, 1.5, 2.8, 12);
+  const waterRoofGeo = new THREE.ConeGeometry(1.62, 1.15, 12);
+  const addWaterTower = (x: number, y: number, z: number): void => {
+    const wt = new THREE.Group();
+    wt.position.set(x, y, z);
+    for (const [lx, lz] of [
+      [-0.85, -0.85],
+      [0.85, -0.85],
+      [-0.85, 0.85],
+      [0.85, 0.85],
+    ]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.2, 0.16), mats.darkMetal);
+      leg.position.set(lx, 1.1, lz);
+      wt.add(leg);
+    }
+    const tank = new THREE.Mesh(waterTankGeo, mats.woodBoard);
+    tank.position.y = 3.55;
+    wt.add(tank);
+    const roof = new THREE.Mesh(waterRoofGeo, mats.darkMetal);
+    roof.position.y = 5.52;
+    wt.add(roof);
+    group.add(wt);
+  };
+
+  const addWallAcUnit = (x: number, y: number, z: number, rotY = 0): void => {
+    addBox(0.78, 0.52, 0.44, x, y, z, mats.vanPaint, {
+      rotY,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+    addBox(0.58, 0.36, 0.06, x + Math.sin(rotY) * 0.21, y, z + Math.cos(rotY) * 0.21, mats.darkMetal, {
+      rotY,
+      collide: false,
+      shootable: false,
+      castShadow: false,
+    });
+  };
+
+  const addFireEscape = (x: number, yBase: number, z: number, rotY: number, levels = 2): void => {
+    const fe = new THREE.Group();
+    fe.position.set(x, yBase, z);
+    fe.rotation.y = rotY;
+    for (let lv = 0; lv < levels; lv++) {
+      const ly = lv * 2.4;
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.08, 0.95), mats.darkMetal);
+      plat.position.set(0, ly, 0.48);
+      fe.add(plat);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.06, 0.06), mats.darkMetal);
+      rail.position.set(0, ly + 0.9, 0.92);
+      fe.add(rail);
+      for (const px of [-1.24, 0, 1.24]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.92, 0.05), mats.darkMetal);
+        post.position.set(px, ly + 0.46, 0.92);
+        fe.add(post);
+      }
+      if (lv < levels - 1) {
+        const stair = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.7, 0.08), mats.darkMetal);
+        stair.position.set(0.5, ly + 1.2, 0.52);
+        stair.rotation.z = 0.42;
+        fe.add(stair);
+      }
+    }
+    group.add(fe);
+  };
+
+  // ==========================================================================
   // 1. OPEN-WORLD GROUND, ASPHALT ROADS, MARKINGS, CROSSWALKS & SIDEWALKS
   // ==========================================================================
   const groundMesh = addBox(112, 0.2, 112, 0, -0.1, 0, mats.cityAsphalt, {
@@ -656,6 +1180,30 @@ export function buildCityLevel(
     mh.position.set(mx, 0.015, mz);
     mh.receiveShadow = true;
     group.add(mh);
+  }
+
+  // Reflective wet asphalt rain puddles catching streetlamps & neon signage
+  const puddleGeo = new THREE.PlaneGeometry(1, 1);
+  const puddleSpecs: Array<[number, number, number, number, number]> = [
+    [2.4, -4.2, 5.2, 3.6, 0.3],
+    [-4.8, 3.5, 4.6, 3.2, -0.4],
+    [14.2, -5.4, 5.4, 3.4, 0.2],
+    [28.5, 4.2, 6.2, 3.8, -0.15],
+    [-4.2, -24.5, 4.8, 5.8, 0.1],
+    [4.4, -35.0, 4.4, 3.8, -0.25],
+    [-3.2, 16.5, 4.2, 3.5, 0.35],
+    [13.8, 18.5, 3.6, 4.2, -0.2],
+    [-19.5, 13.5, 4.4, 2.8, 0.18],
+    [39.5, -2.5, 4.8, 3.4, 0.05],
+  ];
+  for (const [px, pz, pw, pd, rot] of puddleSpecs) {
+    const pMesh = new THREE.Mesh(puddleGeo, mats.wetPuddle);
+    pMesh.rotation.x = -Math.PI * 0.5;
+    pMesh.rotation.z = rot;
+    pMesh.scale.set(pw, pd, 1);
+    pMesh.position.set(px, 0.012, pz);
+    pMesh.receiveShadow = true;
+    group.add(pMesh);
   }
 
   // Faint rising manhole steam wisps along Broad St & Harbor Blvd (single draw call, zero-alloc update)
@@ -789,8 +1337,20 @@ export function buildCityLevel(
       col.updateMatrixWorld(true);
       colliders.push({ box: new THREE.Box3().setFromObject(col), tag: 'bank-column' });
     }
-    // Portico pediment overhang
+    // Portico pediment overhang & architectural roof cornice
     addBox(18.5, 0.65, 2.6, 26, H - 0.15, -13.1, mats.bankLimestone, { collide: false });
+    addBox(21.2, 0.34, 21.2, 26, H + 0.52, -24, mats.bankLimestone, { collide: false, shootable: false });
+    addBox(20.9, 0.12, 20.9, 26, H + 0.72, -24, mats.brassTrim, { collide: false, shootable: false });
+    // Rooftop HVAC & classic timber water tower
+    addRooftopHvac(21.5, H + 0.45, -28.5, 0);
+    addRooftopHvac(31.0, H + 0.45, -27.5, Math.PI * 0.5);
+    addWaterTower(31.8, H + 0.45, -18.5);
+
+    // Recessed exterior side windows with warm interior depth
+    for (const wz of [-28.5, -24.5, -16.5]) {
+      addBox(0.24, 2.5, 2.2, 15.86, 3.8, wz, mats.darkMetal, { collide: false });
+      addBox(0.14, 2.2, 1.9, 15.8, 3.8, wz, mats.storefrontGlass, { collide: false });
+    }
 
     // Glowing "FIRST NATIONAL BANK" facade sign
     addSignboard(
@@ -815,6 +1375,66 @@ export function buildCityLevel(
     addBox(5.6, 1.15, 0.9, 31.6, 0.575, -20.5, mats.bankLimestone, { tag: 'bank-counter' });
     addBox(5.6, 0.1, 1.05, 31.6, 1.2, -20.5, mats.brassTrim, { collide: false });
 
+    // Teller glass security partitions, monitors & brass banker lamps
+    for (const tx of [18.8, 21.8, 30.2, 33.2]) {
+      addBox(2.2, 0.85, 0.05, tx, 1.66, -20.22, glassClearMat, { collide: false, shootable: false });
+      addBox(0.06, 0.9, 0.08, tx - 1.12, 1.66, -20.22, mats.brassTrim, { collide: false });
+      addMonitorProp(tx, 1.25, -20.65, 0, false);
+    }
+
+    // Marble check-writing islands flanking the lobby entrance (clear of center aisle & patrol)
+    for (const ix of [19.4, 32.6]) {
+      addBox(2.2, 1.02, 0.78, ix, 0.51, -15.6, mats.mahoganyWood, { tag: 'bank-island' });
+      addBox(2.34, 0.08, 0.9, ix, 1.05, -15.6, mats.bankMarble, { collide: false });
+      addBox(0.45, 0.12, 0.25, ix, 1.15, -15.6, mats.brassTrim, { collide: false });
+    }
+
+    // Velvet stanchion posts & burgundy ropes guiding teller queues
+    const stanchionPostGeo = new THREE.CylinderGeometry(0.032, 0.038, 0.92, 8);
+    const stanchionBaseGeo = new THREE.CylinderGeometry(0.14, 0.15, 0.04, 10);
+    const stanchionGroups: Array<[number, number]> = [
+      [18.4, -18.7],
+      [20.4, -18.7],
+      [22.4, -18.7],
+      [29.6, -18.7],
+      [31.6, -18.7],
+      [33.6, -18.7],
+    ];
+    for (const [sx, sz] of stanchionGroups) {
+      const base = new THREE.Mesh(stanchionBaseGeo, mats.brassTrim);
+      base.position.set(sx, 0.02, sz);
+      group.add(base);
+      const post = new THREE.Mesh(stanchionPostGeo, mats.brassTrim);
+      post.position.set(sx, 0.48, sz);
+      group.add(post);
+    }
+    addBox(3.9, 0.05, 0.05, 20.4, 0.78, -18.7, mats.velvetFabric, { collide: false, shootable: false });
+    addBox(3.9, 0.05, 0.05, 31.6, 0.78, -18.7, mats.velvetFabric, { collide: false, shootable: false });
+
+    // Framed oil paintings on Bank lobby walls (gold frames)
+    addFramedPainting(35.72, 2.6, -17.5, -Math.PI * 0.5, 2.2, 1.45, 0, true);
+    addFramedPainting(35.72, 2.6, -24.5, -Math.PI * 0.5, 2.2, 1.45, 1, true);
+    addFramedPainting(16.28, 2.6, -25.5, Math.PI * 0.5, 2.0, 1.4, 3, true);
+    addFramedPainting(18.6, 2.6, -33.72, 0, 1.9, 1.35, 2, true);
+    addFramedPainting(33.4, 2.6, -33.72, 0, 1.9, 1.35, 0, true);
+
+    // Decorative ceramic vases on marble pedestals & potted palms
+    const bankPedestals: Array<[number, number, number]> = [
+      [17.1, -15.2, 0],
+      [34.9, -15.2, 1],
+      [19.2, -26.4, 2],
+      [32.8, -26.4, 0],
+    ];
+    for (const [px, pz, vStyle] of bankPedestals) {
+      addBox(0.56, 0.96, 0.56, px, 0.48, pz, mats.bankMarble, { tag: 'bank-pedestal' });
+      addBox(0.64, 0.06, 0.64, px, 0.99, pz, mats.brassTrim, { collide: false });
+      addCeramicVase(px, 1.02, pz, vStyle, 1.15);
+    }
+    addPottedPlant(17.2, 0, -32.4, 1.35);
+    addPottedPlant(34.8, 0, -32.4, 1.35);
+    addPottedPlant(23.2, 0, -14.9, 1.05);
+    addPottedPlant(28.8, 0, -14.9, 1.05);
+
     // Open Steel Vault Chamber (X: 21..31, Z: -33..-27) with 3.4m wide open vault entrance at Z=-27
     addWallXWithDoor(21, 31, -27, 26, 3.4, 3.2, 4.4, 0.48, mats.darkMetal, 'bank-vault');
     addWallZ(-33.6, -27, 21, 0.45, 0, 4.4, mats.darkMetal, 2.5, 'bank-vault');
@@ -828,8 +1448,10 @@ export function buildCityLevel(
     // Gold Bullion Stacks & Cash Pallets inside Vault (north back wall Z=-31.5)
     addBox(2.2, 0.9, 1.2, 23.5, 0.45, -31.8, mats.woodBoard, { tag: 'vault-loot' });
     addBox(1.8, 0.35, 0.85, 23.5, 1.08, -31.8, mats.brassTrim, { collide: false });
+    addBox(1.2, 0.28, 0.62, 23.5, 1.39, -31.8, mats.brassTrim, { collide: false });
     addBox(2.2, 0.9, 1.2, 28.5, 0.45, -31.8, mats.woodBoard, { tag: 'vault-loot' });
     addBox(1.8, 0.42, 0.85, 28.5, 1.11, -31.8, cashGreenMat, { collide: false });
+    addBox(1.3, 0.32, 0.65, 28.5, 1.48, -31.8, cashGreenMat, { collide: false });
 
     // Warm bank interior lighting
     addCeilingLight(26, 6.8, -18, 0xffe6b8, 22, 22, 'interior');
@@ -850,12 +1472,22 @@ export function buildCityLevel(
       castShadow: false,
     });
     addBox(16.5, 0.35, 16.5, 24, H + 0.17, 22, mats.bodegaBrick, { collide: false });
+    // Roof cornice parapet & rooftop HVAC
+    addBox(16.9, 0.24, 16.9, 24, H + 0.42, 22, mats.darkMetal, { collide: false, shootable: false });
+    addRooftopHvac(27.5, H + 0.35, 25.5, 0);
 
     // West entrance 3.4m wide at Z=22, North entrance 3.0m wide at X=22
     addWallZWithDoor(14, 30, 16, 22, 3.4, 3.0, H, T, mats.bodegaBrick, 'store-wall');
     addWallXWithDoor(16, 32, 14, 22, 3.0, 3.0, H, T, mats.bodegaBrick, 'store-wall');
     addWallZ(14, 30, 32, T, 0, H, mats.bodegaBrick, 2.8, 'store-wall');
     addWallX(16, 32, 30, T, 0, H, mats.bodegaBrick, 2.8, 'store-wall');
+
+    // Storefront striped awnings over West & North entrances + Wall-mounted AC units
+    addBox(1.5, 0.16, 5.2, 15.1, 3.25, 22, mats.velvetFabric, { collide: false, shootable: false });
+    addBox(1.56, 0.08, 5.26, 15.1, 3.15, 22, mats.brassTrim, { collide: false, shootable: false });
+    addBox(4.4, 0.16, 1.4, 22, 3.25, 13.15, mats.velvetFabric, { collide: false, shootable: false });
+    addWallAcUnit(32.38, 3.1, 18.5, Math.PI * 0.5);
+    addWallAcUnit(32.38, 3.1, 26.0, Math.PI * 0.5);
 
     // Illuminated Storefront Window Panels
     addBox(0.18, 2.1, 4.6, 15.85, 2.1, 17.2, mats.storefrontGlass, { collide: false });
@@ -878,13 +1510,43 @@ export function buildCityLevel(
       -Math.PI * 0.5
     );
 
-    // Grocery Shelves & Checkout Counter (keeping (24, 0, 22) completely clear!)
-    addBox(1.0, 1.8, 3.8, 19.6, 0.9, 17.6, mats.darkMetal, { tag: 'store-shelf' });
-    addBox(1.0, 1.8, 3.8, 19.6, 0.9, 26.4, mats.darkMetal, { tag: 'store-shelf' });
-    // Checkout counter on east side
+    // Multi-tier Stocked Grocery Shelves (keeping (24, 0, 22) completely clear!)
+    const prodColors = [redHydrantMat, newsBlueMat, yellowLineMat, cashGreenMat, stashWrapMat, vaseTerracottaMat];
+    for (const sz of [17.6, 26.4]) {
+      addBox(1.0, 1.8, 3.8, 19.6, 0.9, sz, mats.darkMetal, { tag: 'store-shelf' });
+      // Multi-tier colorful bottles/cans/boxes stocked on both sides of each gondola
+      for (let tier = 0; tier < 3; tier++) {
+        const ty = 0.52 + tier * 0.52;
+        for (let slot = 0; slot < 6; slot++) {
+          const pz = sz - 1.45 + slot * 0.58;
+          const pMat = prodColors[(tier * 5 + slot) % prodColors.length];
+          addBox(0.18, 0.28, 0.36, 20.14, ty, pz, pMat, { collide: false, shootable: false, castShadow: false });
+          addBox(0.18, 0.28, 0.36, 19.06, ty, pz, prodColors[(tier * 3 + slot + 2) % prodColors.length], {
+            collide: false,
+            shootable: false,
+            castShadow: false,
+          });
+        }
+      }
+    }
+    // Checkout counter on east side with POS register & monitor
     addBox(1.2, 1.05, 4.2, 28.4, 0.525, 22, mats.woodBoard, { tag: 'store-counter' });
-    // Refrigerated drink coolers along east back wall
+    addBox(0.55, 0.24, 0.48, 28.35, 1.17, 21.4, mats.darkMetal, { collide: false });
+    addMonitorProp(28.35, 1.28, 21.4, -Math.PI * 0.5, true);
+    addBox(0.42, 0.16, 0.55, 28.35, 1.13, 22.8, yellowLineMat, { collide: false });
+
+    // Glowing backlit refrigerated drink coolers along east back wall
     addBox(0.85, 2.3, 6.2, 31.2, 1.15, 22, mats.storefrontGlass, { tag: 'store-cooler' });
+    addBox(0.12, 0.12, 6.0, 30.72, 2.26, 22, screenCyanMat, { collide: false, shootable: false });
+    for (let cRow = 0; cRow < 3; cRow++) {
+      for (let cCol = 0; cCol < 8; cCol++) {
+        addBox(0.14, 0.26, 0.42, 30.82, 0.55 + cRow * 0.54, 19.4 + cCol * 0.74, prodColors[(cRow + cCol) % prodColors.length], {
+          collide: false,
+          shootable: false,
+          castShadow: false,
+        });
+      }
+    }
 
     addCeilingLight(21, 4.5, 22, 0xe8f8ff, 18, 18, 'interior');
     addCeilingLight(27, 4.5, 22, 0xe8f8ff, 16, 18, 'interior');
@@ -903,6 +1565,12 @@ export function buildCityLevel(
       castShadow: false,
     });
     addBox(16.5, 0.35, 16.5, -28, H + 0.17, 24, mats.bodegaBrick, { collide: false });
+    addBox(16.8, 0.22, 16.8, -28, H + 0.42, 24, mats.darkMetal, { collide: false, shootable: false });
+    addRooftopHvac(-31.5, H + 0.35, 27.5, 0);
+    // Exterior wall-mounted AC units & steel fire-escape ladder on East flank
+    addWallAcUnit(-19.58, 2.6, 29.0, Math.PI * 0.5);
+    addWallAcUnit(-36.42, 2.8, 24.5, -Math.PI * 0.5);
+    addFireEscape(-19.78, 2.2, 28.4, Math.PI * 0.5, 2);
 
     // North alley entrance 3.0m wide at X=-28, East alley entrance 3.0m wide at Z=24
     addWallXWithDoor(-36, -20, 16, -28, 3.0, 2.9, H, T, mats.bodegaBrick, 'drughouse-wall');
@@ -934,14 +1602,29 @@ export function buildCityLevel(
 
     // Stash Table (south-west corner, well clear of (-28, 0, 24))
     addBox(3.0, 0.85, 1.3, -31.8, 0.425, 28.8, mats.woodBoard, { tag: 'stash-table' });
-    // Wrapped stash bricks on table
+    // Wrapped stash bricks, digital scales & glowing desk lamp on table
     addBox(0.55, 0.24, 0.35, -32.4, 0.97, 28.8, stashWrapMat, { collide: false });
     addBox(0.55, 0.24, 0.35, -31.6, 0.97, 28.7, stashWrapMat, { collide: false });
     addBox(0.45, 0.18, 0.32, -30.9, 0.94, 28.9, cashGreenMat, { collide: false });
+    addBox(0.28, 0.06, 0.24, -30.65, 0.88, 28.45, steelChromeMat, { collide: false });
 
-    // Wooden supply crates & torn couch
+    // Wooden supply crates, worn sofa + coffee table (cash, glowing lamp, scales) & back-room mattress
     addBox(1.5, 1.2, 1.5, -34.2, 0.6, 21.5, mats.woodBoard, { tag: 'alley-crate' });
-    addBox(2.6, 0.85, 1.1, -23.2, 0.425, 29.8, mats.darkMetal, { tag: 'trap-couch' });
+    addBox(1.0, 0.85, 1.0, -34.2, 1.62, 21.5, mats.woodBoard, { collide: false });
+    // Worn sofa with cushions & backrest
+    addBox(2.6, 0.46, 1.05, -23.2, 0.23, 29.8, mats.velvetFabric, { tag: 'trap-couch' });
+    addBox(2.6, 0.88, 0.24, -23.2, 0.44, 30.22, leatherDarkMat, { collide: false });
+    // Low coffee table in front of sofa with cash stacks, amber lamp & scales
+    addBox(1.6, 0.42, 0.78, -23.2, 0.21, 28.2, mats.woodBoard, { tag: 'trap-coffee-table' });
+    addBox(0.36, 0.12, 0.22, -23.55, 0.48, 28.2, cashGreenMat, { collide: false });
+    addBox(0.24, 0.05, 0.22, -23.0, 0.45, 28.25, steelChromeMat, { collide: false });
+    addBox(0.18, 0.28, 0.18, -22.65, 0.56, 28.15, lampShadeWarmMat, { collide: false });
+    // Back-room mattress along West wall (clear of patrol & landmark)
+    addBox(1.45, 0.26, 2.15, -34.5, 0.13, 25.4, mattressMat, { collide: false });
+    addBox(0.56, 0.14, 0.36, -34.5, 0.32, 24.65, prisonBlanketMat, { collide: false });
+    // Framed gritty urban wall art
+    addFramedPainting(-35.72, 2.1, 25.4, Math.PI * 0.5, 1.55, 1.15, 4, false);
+    addFramedPainting(-23.2, 2.1, 31.72, Math.PI, 1.65, 1.15, 4, false);
 
     // Flickering amber trap-house light
     addCeilingLight(-28, 4.6, 24, 0xffa84c, 14, 18, 'alley', true);
@@ -960,6 +1643,9 @@ export function buildCityLevel(
       castShadow: false,
     });
     addBox(24.6, 0.42, 14.6, 0, H + 0.21, 35, mats.prisonConcrete, { collide: false });
+    addBox(25.2, 0.26, 15.2, 0, H + 0.5, 35, mats.darkMetal, { collide: false, shootable: false });
+    addRooftopHvac(-5.5, H + 0.42, 36.5, 0);
+    addRooftopHvac(5.5, H + 0.42, 36.5, 0);
 
     // North main double doorway 4.0m wide at X=0, East & West doors 2.8m wide at Z=35
     addWallXWithDoor(-12, 12, 28, 0, 4.0, 3.4, H, T, mats.prisonConcrete, 'pd-wall');
@@ -996,8 +1682,49 @@ export function buildCityLevel(
       group.add(g);
     }
 
-    // Dispatch Desk (Z=39.2, well clear of (0, 0, 34))
+    // Dispatch Desk (Z=39.2, well clear of (0, 0, 34)) + Reception Glass & Dual Monitors
     addBox(6.8, 1.12, 1.2, 0, 0.56, 39.2, mats.darkMetal, { tag: 'pd-desk' });
+    addBox(6.6, 1.05, 0.06, 0, 1.65, 38.68, glassClearMat, { collide: false, shootable: false });
+    addBox(6.8, 0.08, 0.1, 0, 2.18, 38.68, mats.darkMetal, { collide: false });
+    addMonitorProp(-1.6, 1.12, 39.35, Math.PI, false);
+    addMonitorProp(1.6, 1.12, 39.35, Math.PI, false);
+    addOfficeChair(-1.6, 40.45, Math.PI, leatherDarkMat);
+    addOfficeChair(1.6, 40.45, Math.PI, leatherDarkMat);
+
+    // Officer Workstations with Dual Monitors & Chairs (south flanks, clear of patrol at Z=34)
+    for (const ox of [-7.6, 7.6]) {
+      addBox(2.4, 0.78, 1.05, ox, 0.39, 38.6, mats.mahoganyWood, { tag: 'pd-officer-desk' });
+      addMonitorProp(ox - 0.45, 0.78, 38.6, Math.PI, false);
+      addMonitorProp(ox + 0.45, 0.78, 38.6, Math.PI, true);
+      addOfficeChair(ox, 39.75, Math.PI, leatherDarkMat);
+    }
+
+    // Evidence Corkboard with pinned case cards & red yarn (South wall + East wall)
+    addBox(2.9, 1.65, 0.08, -6.8, 2.15, 41.72, mats.woodBoard, { collide: false });
+    const cork1 = new THREE.Mesh(new THREE.PlaneGeometry(2.72, 1.48), mats.corkBoard);
+    cork1.position.set(-6.8, 2.15, 41.66);
+    cork1.rotation.y = Math.PI;
+    group.add(cork1);
+    addBox(0.08, 1.55, 2.5, 11.72, 2.15, 38.8, mats.woodBoard, { collide: false });
+    const cork2 = new THREE.Mesh(new THREE.PlaneGeometry(2.34, 1.38), mats.corkBoard);
+    cork2.position.set(11.66, 2.15, 38.8);
+    cork2.rotation.y = -Math.PI * 0.5;
+    group.add(cork2);
+
+    // Tall Steel Filing Cabinets (South-East wall)
+    for (const fx of [4.8, 5.5, 6.2]) {
+      addBox(0.58, 1.52, 0.62, fx, 0.76, 41.35, mats.darkMetal, { tag: 'pd-filing' });
+      addBox(0.42, 0.04, 0.06, fx, 1.25, 41.02, steelChromeMat, { collide: false });
+      addBox(0.42, 0.04, 0.06, fx, 0.85, 41.02, steelChromeMat, { collide: false });
+      addBox(0.42, 0.04, 0.06, fx, 0.45, 41.02, steelChromeMat, { collide: false });
+    }
+
+    // Wall-Mounted Tactical Weapon Rack (West wall south of doorway)
+    addBox(0.22, 1.9, 2.8, -11.66, 1.65, 39.0, mats.darkMetal, { collide: false });
+    for (let r = 0; r < 5; r++) {
+      addBox(0.08, 1.05, 0.1, -11.5, 1.62, 37.95 + r * 0.52, mats.prisonBars, { collide: false });
+    }
+
     // Evidence Lockers (West wall) & Holding Bench (East wall)
     addBox(0.85, 2.2, 5.2, -11.1, 1.1, 31.2, mats.darkMetal, { tag: 'pd-lockers' });
     addBox(0.8, 0.6, 4.6, 11.1, 0.3, 31.2, mats.darkMetal, { tag: 'pd-bench' });
@@ -1009,24 +1736,30 @@ export function buildCityLevel(
 
   // ==========================================================================
   // 7. LANDMARK 5: DREADPORT CORRECTIONAL FACILITY / PRISON WING
-  //    Walled Compound: X -46..-18, Z -44..-14
+  //    Walled Compound: X -46..-18, Z -44..-14 (PRISON_BOUNDS: X -46.5..-17.5, Z -44.5..-13.5)
   //    Prison Gate: (-18, 0, -24)  |  Prison Cell Block: (-36, 0, -34)
   // ==========================================================================
   {
-    const WALL_H = 4.8;
-    const T = 0.48;
-    // Compound Perimeter Concrete Walls with 4.0m wide Prison Gate at X=-18, Z=-24
+    const WALL_H = 5.4;
+    const T = 0.52;
+    // Tall Sealed Compound Perimeter Concrete Walls with Solid Gate Frame at X=-18, Z=-24
     addWallZWithDoor(-44, -14, -18, -24, 4.0, 3.8, WALL_H, T, mats.prisonConcrete, 'prison-wall');
     addWallZ(-44, -14, -46, T, 0, WALL_H, mats.prisonConcrete, 3.2, 'prison-wall');
     addWallX(-46, -18, -44, T, 0, WALL_H, mats.prisonConcrete, 3.2, 'prison-wall');
     addWallX(-46, -18, -14, T, 0, WALL_H, mats.prisonConcrete, 3.2, 'prison-wall');
 
-    // Steel Razor-Wire Top Trim along compound walls
-    addBox(28.4, 0.35, 0.35, -32, WALL_H + 0.18, -14, mats.prisonBars, { collide: false });
-    addBox(28.4, 0.35, 0.35, -32, WALL_H + 0.18, -44, mats.prisonBars, { collide: false });
-    addBox(0.35, 0.35, 30.4, -46, WALL_H + 0.18, -29, mats.prisonBars, { collide: false });
+    // Continuous Steel Razor-Wire Top Trim along ALL 4 compound walls (including East wall)
+    addBox(28.5, 0.42, 0.42, -32, WALL_H + 0.22, -14, mats.prisonBars, { collide: false });
+    addBox(28.5, 0.42, 0.42, -32, WALL_H + 0.22, -44, mats.prisonBars, { collide: false });
+    addBox(0.42, 0.42, 30.5, -46, WALL_H + 0.22, -29, mats.prisonBars, { collide: false });
+    addBox(0.42, 0.42, 30.5, -18, WALL_H + 0.22, -29, mats.prisonBars, { collide: false });
 
-    // Prison Yard Gate Visual Framing + Swung-Open Steel Gate Leaves (100% clear at (-18, 0, -24)!)
+    // Heavy Reinforced Steel Sally-Port Gate Frame & Pillars (clear at (-18, 0, -24) for breakout/release)
+    addBox(0.75, 4.2, 0.55, -18, 2.1, -26.25, mats.darkMetal, { tag: 'prison-gate-pillar' });
+    addBox(0.75, 4.2, 0.55, -18, 2.1, -21.75, mats.darkMetal, { tag: 'prison-gate-pillar' });
+    addBox(1.1, 0.55, 5.2, -18, 4.05, -24, mats.darkMetal, { collide: false });
+
+    // Prison Yard Gate Visual Framing + Swung-Open Steel Gate Leaves
     addSignboard(
       'DREADPORT PRISON',
       'CORRECTIONAL FACILITY  •  RESTRICTED ZONE',
@@ -1038,13 +1771,13 @@ export function buildCityLevel(
       6.4,
       1.3,
       -17.65,
-      4.45,
+      4.85,
       -24,
       Math.PI * 0.5
     );
     // Swung-open barred gate leaves on north & south gateposts (positioned clear of Z -26..-22)
-    addBox(1.8, 3.4, 0.14, -16.8, 1.7, -26.25, mats.prisonBars, { rotY: 0.2, collide: false });
-    addBox(1.8, 3.4, 0.14, -16.8, 1.7, -21.75, mats.prisonBars, { rotY: -0.2, collide: false });
+    addBox(1.8, 3.5, 0.14, -16.8, 1.75, -26.45, mats.prisonBars, { rotY: 0.2, collide: false });
+    addBox(1.8, 3.5, 0.14, -16.8, 1.75, -21.55, mats.prisonBars, { rotY: -0.2, collide: false });
 
     // 2 Corner Prison Watchtowers with Floodlights
     const towerCoords: Array<[number, number]> = [
@@ -1091,9 +1824,61 @@ export function buildCityLevel(
       addWallZ(-32.4, -29.6, bx, 0.18, 0, 3.6, mats.prisonBars, 2.0, 'cell-bars');
     }
 
-    // Metal bunks inside cells (behind bars)
-    addBox(1.8, 0.55, 0.85, -41.5, 0.275, -38.5, mats.darkMetal, { tag: 'cell-bunk' });
-    addBox(1.8, 0.55, 0.85, -30.5, 0.275, -38.5, mats.darkMetal, { tag: 'cell-bunk' });
+    // Double-tier Cell Bunks with Mattresses & Folded Blankets + Steel Combo Sinks/Toilets
+    const bunkCoords: Array<[number, number]> = [
+      [-41.4, -38.8],
+      [-30.6, -38.8],
+      [-41.4, -31.2],
+      [-30.6, -31.2],
+    ];
+    for (const [bx, bz] of bunkCoords) {
+      addBox(1.85, 0.45, 0.85, bx, 0.225, bz, mats.darkMetal, { tag: 'cell-bunk' });
+      addBox(1.75, 0.14, 0.76, bx, 0.52, bz, mattressMat, { collide: false });
+      addBox(0.62, 0.12, 0.68, bx + 0.45, 0.64, bz, prisonBlanketMat, { collide: false });
+      // Upper bunk tier
+      addBox(1.85, 0.08, 0.85, bx, 1.55, bz, mats.darkMetal, { collide: false });
+      addBox(1.75, 0.14, 0.76, bx, 1.66, bz, mattressMat, { collide: false });
+      addBox(0.58, 0.11, 0.66, bx - 0.45, 1.77, bz, prisonBlanketMat, { collide: false });
+    }
+    // Steel Institutional Combo Sink / Toilet Units in Cells
+    for (const [sx, sz] of [
+      [-42.25, -36.5],
+      [-29.75, -36.5],
+      [-42.25, -33.6],
+      [-29.75, -33.6],
+    ]) {
+      addBox(0.55, 0.86, 0.52, sx, 0.43, sz, steelChromeMat, { collide: false });
+      addBox(0.42, 0.42, 0.42, sx + (sx < -36 ? 0.32 : -0.32), 0.21, sz, steelChromeMat, { collide: false });
+    }
+
+    // Prison Yard Mess-Hall Steel Tables & Attached Benches (SE yard, clear of guard patrols)
+    for (const mx of [-24.5, -29.2]) {
+      addBox(2.6, 0.78, 0.95, mx, 0.39, -16.4, steelChromeMat, { tag: 'prison-mess-table' });
+      addBox(2.6, 0.44, 0.34, mx, 0.22, -15.55, mats.darkMetal, { collide: false });
+      addBox(2.6, 0.44, 0.34, mx, 0.22, -17.25, mats.darkMetal, { collide: false });
+    }
+
+    // Prison Yard Weight Bench & Barbell Rack (SW yard, clear of watchtower & prisonContraband)
+    addBox(1.55, 0.46, 0.42, -39.2, 0.23, -19.2, leatherDarkMat, { tag: 'prison-weight-bench' });
+    addBox(0.12, 1.15, 0.12, -40.1, 0.575, -18.75, mats.darkMetal, { collide: false });
+    addBox(0.12, 1.15, 0.12, -40.1, 0.575, -19.65, mats.darkMetal, { collide: false });
+    addBox(0.06, 0.06, 1.85, -40.1, 1.12, -19.2, steelChromeMat, { collide: false });
+    const plateGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 12);
+    plateGeo.rotateX(Math.PI * 0.5);
+    for (const pz of [-18.4, -20.0]) {
+      const pl = new THREE.Mesh(plateGeo, mats.darkMetal);
+      pl.position.set(-40.1, 1.12, pz);
+      group.add(pl);
+    }
+
+    // Guard CCTV Security Desk in NE Yard (clear of guard patrols)
+    addBox(2.4, 0.85, 0.95, -22.2, 0.425, -36.8, mats.darkMetal, { tag: 'prison-cctv-desk' });
+    addMonitorProp(-22.7, 0.85, -36.8, 0, true);
+    addMonitorProp(-21.7, 0.85, -36.8, 0, false);
+    addOfficeChair(-22.2, -37.8, 0, leatherDarkMat);
+
+    // Subtle Contraband Stash Crate Visual right beside CITY_LANDMARKS.prisonContraband (-32.5, 0, -21.5)
+    addBox(0.68, 0.42, 0.52, -33.35, 0.21, -21.5, mats.woodBoard, { collide: false });
 
     // Cell block & yard lighting
     addCeilingLight(-36, 4.0, -34, 0xdbeeff, 18, 16, 'prison');
@@ -1101,7 +1886,7 @@ export function buildCityLevel(
   }
 
   // ==========================================================================
-  // 8. LANDMARK 6: COMMERCIAL PLAZA / ENTERPRISE HUB (X -36..-18, Z -10..+8)
+  // 8. LANDMARK 6: COMMERCIAL PLAZA / ENTERPRISE HUB / SAFEHOUSE (X -36..-18, Z -10..+8)
   //    Landmark center: (-26, 0, -2) — 100% clear corporate lobby
   // ==========================================================================
   {
@@ -1113,6 +1898,11 @@ export function buildCityLevel(
       castShadow: false,
     });
     addBox(18.6, 0.45, 18.6, -27, H + 0.22, -1, mats.commercialFacade, { collide: false });
+    // Architectural cornice, rooftop water tower, HVAC & exterior fire-escape
+    addBox(19.2, 0.32, 19.2, -27, H + 0.56, -1, mats.darkMetal, { collide: false, shootable: false });
+    addRooftopHvac(-23.0, H + 0.45, -5.0, 0);
+    addWaterTower(-31.5, H + 0.45, 3.5);
+    addFireEscape(-36.22, 2.4, -2.5, -Math.PI * 0.5, 2);
 
     // East entrance 3.8m wide at Z=-2 facing Harbor Blvd, South entrance 3.2m wide at X=-26
     addWallZWithDoor(-10, 8, -18, -2, 3.8, 3.6, H, T, mats.commercialFacade, 'corp-wall');
@@ -1140,11 +1930,75 @@ export function buildCityLevel(
       Math.PI * 0.5
     );
 
-    // Corporate reception desk (West side, clear of (-26, 0, -2))
-    addBox(1.3, 1.1, 4.6, -32.2, 0.55, -2, mats.darkMetal, { tag: 'corp-desk' });
-    addBox(1.4, 0.08, 4.7, -32.2, 1.14, -2, mats.brassTrim, { collide: false });
-    // Office workstations along North wall
-    addBox(4.2, 0.8, 1.1, -24, 0.4, -8.4, mats.darkMetal, { tag: 'corp-workstation' });
+    // Executive Mahogany Desk (West side, clear of (-26, 0, -2)) + Leather Chair & Monitors
+    addBox(1.3, 1.04, 4.6, -32.2, 0.52, -2, mats.mahoganyWood, { tag: 'corp-desk' });
+    addBox(1.4, 0.08, 4.7, -32.2, 1.08, -2, mats.brassTrim, { collide: false });
+    addMonitorProp(-32.2, 1.12, -2.8, Math.PI * 0.5, false);
+    addMonitorProp(-32.2, 1.12, -1.2, Math.PI * 0.5, false);
+    addOfficeChair(-33.45, -2.0, Math.PI * 0.5, leatherDarkMat);
+
+    // Plush Persian Area Rug & Executive Lounge Seating (SW corner, clear of patrol [-26, 4])
+    const corpRug = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 4.4), mats.rugPersian);
+    corpRug.rotation.x = -Math.PI * 0.5;
+    corpRug.position.set(-31.6, 0.068, 4.2);
+    corpRug.receiveShadow = true;
+    group.add(corpRug);
+    addBox(1.45, 0.44, 0.85, -31.6, 0.22, 4.2, mats.mahoganyWood, { tag: 'corp-coffee-table' });
+    addCeramicVase(-31.6, 0.44, 4.2, 2, 0.72);
+    addOfficeChair(-31.6, 2.9, 0, leatherDarkMat);
+    addOfficeChair(-31.6, 5.5, Math.PI, leatherDarkMat);
+
+    // Mahogany Bookshelves stocked with colorful volumes (West wall & North wall)
+    const bookColors = [mats.velvetFabric, newsBlueMat, cashGreenMat, mats.brassTrim, vaseTerracottaMat];
+    for (const [bsx, bsz, rotY] of [
+      [-35.35, 4.2, Math.PI * 0.5],
+      [-30.5, -9.35, 0],
+    ] as const) {
+      const isZ = Math.abs(Math.sin(rotY)) > 0.5;
+      addBox(isZ ? 0.55 : 2.8, 2.35, isZ ? 2.8 : 0.55, bsx, 1.175, bsz, mats.mahoganyWood, {
+        tag: 'corp-bookshelf',
+      });
+      for (let shelf = 0; shelf < 4; shelf++) {
+        for (let b = 0; b < 6; b++) {
+          const offset = -1.05 + b * 0.42;
+          addBox(
+            isZ ? 0.26 : 0.3,
+            0.34,
+            isZ ? 0.3 : 0.26,
+            bsx + (isZ ? 0.16 : offset),
+            0.42 + shelf * 0.52,
+            bsz + (isZ ? offset : 0.16),
+            bookColors[(shelf * 3 + b) % bookColors.length],
+            { collide: false, shootable: false, castShadow: false }
+          );
+        }
+      }
+    }
+
+    // Office workstations along North wall with decorative vase
+    addBox(4.2, 0.8, 1.1, -24, 0.4, -8.4, mats.mahoganyWood, { tag: 'corp-workstation' });
+    addMonitorProp(-25.0, 0.8, -8.4, 0, false);
+    addCeramicVase(-22.5, 0.8, -8.4, 0, 0.85);
+
+    // Ceramic/Porcelain Decorative Vases on Marble Pedestals flanking East Entrance
+    for (const [px, pz, st] of [
+      [-19.2, -5.2, 1],
+      [-19.2, 1.2, 0],
+    ] as const) {
+      addBox(0.54, 0.94, 0.54, px, 0.47, pz, mats.bankMarble, { tag: 'corp-pedestal' });
+      addCeramicVase(px, 0.94, pz, st, 1.12);
+    }
+
+    // Framed Oil Paintings on Corporate / Safehouse walls
+    addFramedPainting(-35.72, 2.55, -2.0, Math.PI * 0.5, 2.1, 1.4, 2, true);
+    addFramedPainting(-24.0, 2.55, -9.72, 0, 2.2, 1.45, 5, true);
+    addFramedPainting(-31.6, 2.55, 7.72, Math.PI, 1.9, 1.35, 1, true);
+
+    // Warm Glowing Brass Floor Lamps & Potted Interior Palms
+    addFloorLamp(-34.3, 6.4);
+    addFloorLamp(-34.3, -8.2);
+    addPottedPlant(-19.2, 0, -8.4, 1.3);
+    addPottedPlant(-19.2, 0, 6.4, 1.3);
 
     addCeilingLight(-26, 7.5, -2, 0xe6f4ff, 22, 22, 'interior');
     addCeilingLight(-26, 7.5, 4, 0xe6f4ff, 16, 18, 'interior');
@@ -1544,10 +2398,91 @@ export function buildCityLevel(
   addBox(2.2, 1.35, 1.3, -38.8, 0.675, 18.5, dumpsterMat, { tag: 'dumpster' });
   addBox(1.3, 1.35, 2.2, 34.5, 0.675, 15.2, dumpsterMat, { tag: 'dumpster' });
 
-  // Bus Stop Shelter on Broad St West Sidewalk (-12.4, 0, 15.5)
+  // Bus Stop Shelter on Broad St West Sidewalk (-12.4, 0, 15.5) with illuminated ad panel
   addBox(0.14, 2.6, 3.8, -13.1, 1.3, 15.5, glassClearMat, { tag: 'bus-stop' });
   addBox(1.5, 0.12, 4.0, -12.4, 2.62, 15.5, mats.darkMetal, { collide: false });
   addBox(0.55, 0.48, 2.4, -12.6, 0.24, 15.5, mats.woodBoard, { tag: 'bus-bench' });
+  addBox(0.12, 0.42, 2.4, -12.88, 0.68, 15.5, mats.woodBoard, { collide: false });
+  // Shelter steel frame posts & glowing transit ad lightbox on south side panel
+  for (const bz of [13.65, 17.35]) {
+    addBox(0.1, 2.62, 0.1, -13.1, 1.31, bz, mats.darkMetal, { collide: false });
+    addBox(0.1, 2.62, 0.1, -11.75, 1.31, bz, mats.darkMetal, { collide: false });
+  }
+  const busAdTex = trackTex(createBusAdTexture());
+  const busAdMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: busAdTex,
+      emissiveMap: busAdTex,
+      emissive: new THREE.Color(0x9be2ff),
+      emissiveIntensity: 1.35,
+      roughness: 0.25,
+    })
+  );
+  signMaterials.push(busAdMat);
+  addBox(1.22, 2.1, 0.14, -12.42, 1.35, 17.35, mats.darkMetal, { collide: false });
+  const adFace = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 1.92), busAdMat);
+  adFace.position.set(-12.42, 1.35, 17.44);
+  group.add(adFace);
+
+  // Municipal Street-Name Signs ("BROAD ST" & "HARBOR BLVD") at Central Intersection
+  const broadSignMat = trackMat(
+    new THREE.MeshStandardMaterial({ map: trackTex(createStreetSignTexture('BROAD ST')), roughness: 0.45 })
+  );
+  const harborSignMat = trackMat(
+    new THREE.MeshStandardMaterial({ map: trackTex(createStreetSignTexture('HARBOR BLVD')), roughness: 0.45 })
+  );
+  const addStreetNameBlade = (x: number, y: number, z: number, rotY: number, mat: THREE.Material): void => {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.34, 0.04), mat);
+    blade.position.set(x, y, z);
+    blade.rotation.y = rotY;
+    group.add(blade);
+  };
+  addStreetNameBlade(10.2, 4.1, -10.2, 0, broadSignMat);
+  addStreetNameBlade(10.2, 3.72, -10.2, Math.PI * 0.5, harborSignMat);
+  addStreetNameBlade(-10.2, 4.1, 10.2, Math.PI, broadSignMat);
+  addStreetNameBlade(-10.2, 3.72, 10.2, -Math.PI * 0.5, harborSignMat);
+
+  // Sidewalk Steel Protective Bollards (Bank Portico & Metro PD Plaza)
+  const bollardGeo = new THREE.CylinderGeometry(0.095, 0.105, 0.88, 10);
+  const bollardBandGeo = new THREE.CylinderGeometry(0.102, 0.102, 0.12, 10);
+  const bollardCoords: Array<[number, number]> = [
+    [19.5, -10.6],
+    [22.5, -10.6],
+    [29.5, -10.6],
+    [32.5, -10.6],
+    [-8.5, 26.4],
+    [-4.5, 26.4],
+    [4.5, 26.4],
+    [8.5, 26.4],
+  ];
+  for (const [bx, bz] of bollardCoords) {
+    const b = new THREE.Mesh(bollardGeo, mats.darkMetal);
+    b.position.set(bx, 0.44, bz);
+    b.castShadow = true;
+    group.add(b);
+    const band = new THREE.Mesh(bollardBandGeo, yellowLineMat);
+    band.position.set(bx, 0.72, bz);
+    group.add(band);
+  }
+
+  // Urban Metal Trash Bins at Street Corners
+  const trashBinGeo = new THREE.CylinderGeometry(0.28, 0.24, 0.82, 10);
+  const trashLidGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.08, 10);
+  for (const [tbx, tbz] of [
+    [11.4, -11.4],
+    [11.4, 13.4],
+    [-11.4, 13.4],
+    [-11.4, -11.4],
+    [26.5, 11.4],
+  ]) {
+    const bin = new THREE.Mesh(trashBinGeo, dumpsterMat);
+    bin.position.set(tbx, 0.41, tbz);
+    bin.castShadow = true;
+    group.add(bin);
+    const lid = new THREE.Mesh(trashLidGeo, mats.darkMetal);
+    lid.position.set(tbx, 0.84, tbz);
+    group.add(lid);
+  }
 
   // Newspaper Boxes
   addBox(0.55, 1.05, 0.5, 11.8, 0.525, 12.2, newsBlueMat, { tag: 'news-box' });
@@ -1878,7 +2813,7 @@ export function buildCityLevel(
   };
 
   // ==========================================================================
-  // 15. 14 TACTICAL OPEN-WORLD ENEMY SPAWNS (2 PRISON GUARDS + CITY PATROLS)
+  // 15. 16 TACTICAL OPEN-WORLD ENEMY SPAWNS (2 PRISON GUARDS + 2 INMATES + 12 CITY PATROLS)
   // ==========================================================================
   const enemySpawns: EnemySpawnSpec[] = [
     {
@@ -1886,10 +2821,10 @@ export function buildCityLevel(
       position: [-23.5, 0, -24.0],
       patrol: [
         [-23.5, 0, -24.0],
-        [-23.5, 0, -18.5],
+        [-23.5, 0, -19.0],
         [-30.5, 0, -22.0],
       ],
-      zone: 'Prison Yard Gatehouse',
+      zone: 'prison_guard',
     },
     {
       id: 'city-prison-guard-2',
@@ -1897,9 +2832,29 @@ export function buildCityLevel(
       patrol: [
         [-26.5, 0, -34.0],
         [-26.5, 0, -25.0],
-        [-35.0, 0, -25.0],
+        [-34.5, 0, -25.0],
       ],
-      zone: 'Prison Cellblock Yard',
+      zone: 'prison_guard',
+    },
+    {
+      id: 'city-prison-inmate-1',
+      position: [-34.0, 0, -24.5],
+      patrol: [
+        [-34.0, 0, -24.5],
+        [-37.5, 0, -22.5],
+        [-31.0, 0, -19.5],
+      ],
+      zone: 'prison_inmate',
+    },
+    {
+      id: 'city-prison-inmate-2',
+      position: [-36.0, 0, -33.0],
+      patrol: [
+        [-36.0, 0, -33.0],
+        [-36.0, 0, -27.0],
+        [-31.5, 0, -26.5],
+      ],
+      zone: 'prison_inmate',
     },
     {
       id: 'city-bank-lobby',

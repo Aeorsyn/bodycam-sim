@@ -24,10 +24,19 @@ export interface TouchSnapshot {
 }
 
 const STYLE_ID = 'bc-touch-controls-style';
-const STICK_MAX_RADIUS = 48;
-const STICK_DEADZONE = 0.12;
-const SPRINT_THRESHOLD = 0.85;
+const STICK_MAX_RADIUS = 50;
+const STICK_DEADZONE = 0.11;
+const SPRINT_THRESHOLD = 0.88;
 const MAX_LOOK_STEP_PX = 120;
+
+// Non-linear right-side look acceleration curve parameters (px/s -> sensitivity multiplier)
+const LOOK_PRECISION_GAIN = 0.48;   // Slow micro-drags for steady Focus ADS headshots
+const LOOK_TRACK_GAIN = 1.0;        // Mid-speed 1:1 target tracking
+const LOOK_SWIPE_BOOST = 0.95;      // Additional turn gain on fast flick swipes (up to 1.95x)
+const LOOK_PRECISION_LOW_SPEED = 45;
+const LOOK_PRECISION_HIGH_SPEED = 260;
+const LOOK_TURN_LOW_SPEED = 260;
+const LOOK_TURN_HIGH_SPEED = 1150;
 
 const TOUCH_CSS = `
 .bc-touch-root {
@@ -48,56 +57,68 @@ const TOUCH_CSS = `
   display: none !important;
 }
 
-/* Left half: dynamic virtual thumbstick touch area */
+/* Left 45%: dynamic floating virtual thumbstick touch area */
 .bc-touch-move-zone {
   position: absolute;
   top: 0;
   left: 0;
-  width: 48%;
+  width: 45%;
   height: 100%;
   pointer-events: auto;
   touch-action: none;
+  overscroll-behavior: none;
 }
 
-/* Right half: smooth touch-drag camera look area */
+/* Right 55%: smooth non-linear touch-drag camera look area */
 .bc-touch-look-zone {
   position: absolute;
   top: 0;
   right: 0;
-  width: 52%;
+  width: 55%;
   height: 100%;
   pointer-events: auto;
   touch-action: none;
+  overscroll-behavior: none;
 }
 
-/* Dynamic virtual thumbstick ring + knob */
+/* Dynamic floating virtual thumbstick ring + knob (subtle resting guide when idle) */
 .bc-touch-stick-base {
   position: absolute;
-  left: calc(max(24px, env(safe-area-inset-left, 0px) + 18px) + 58px);
-  bottom: calc(max(24px, env(safe-area-inset-bottom, 0px) + 18px) + 58px);
-  width: 116px;
-  height: 116px;
-  margin-left: -58px;
-  margin-bottom: -58px;
+  left: calc(max(24px, env(safe-area-inset-left, 0px) + 18px) + 60px);
+  bottom: calc(max(24px, env(safe-area-inset-bottom, 0px) + 18px) + 60px);
+  width: 120px;
+  height: 120px;
+  margin-left: -60px;
+  margin-bottom: -60px;
   border-radius: 50%;
-  background: rgba(7, 10, 14, 0.34);
-  border: 1.5px solid rgba(215, 232, 245, 0.22);
-  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: radial-gradient(circle, rgba(12, 18, 24, 0.16) 0%, rgba(7, 10, 14, 0.34) 100%);
+  border: 1.5px solid rgba(215, 232, 245, 0.2);
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.4), 0 0 12px rgba(0, 0, 0, 0.2);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
   pointer-events: none;
-  opacity: 0.62;
-  transition: opacity 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  opacity: 0.36;
+  transition: opacity 0.14s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+}
+
+.bc-touch-stick-base::before {
+  content: '';
+  position: absolute;
+  inset: 14px;
+  border-radius: 50%;
+  border: 1px dashed rgba(215, 232, 245, 0.14);
+  pointer-events: none;
 }
 
 .bc-touch-stick-base.bc-active {
-  opacity: 0.96;
-  border-color: rgba(120, 218, 255, 0.56);
+  opacity: 0.94;
+  border-color: rgba(120, 218, 255, 0.62);
+  box-shadow: inset 0 0 18px rgba(76, 198, 255, 0.14), 0 0 14px rgba(0, 0, 0, 0.38);
 }
 
 .bc-touch-stick-base.bc-sprint {
-  border-color: rgba(92, 225, 255, 0.92);
-  box-shadow: inset 0 0 20px rgba(76, 198, 255, 0.26), 0 0 16px rgba(76, 198, 255, 0.32);
+  border-color: rgba(92, 225, 255, 0.96);
+  box-shadow: inset 0 0 22px rgba(76, 198, 255, 0.3), 0 0 18px rgba(76, 198, 255, 0.38);
 }
 
 .bc-touch-stick-knob {
@@ -109,25 +130,29 @@ const TOUCH_CSS = `
   margin-left: -23px;
   margin-top: -23px;
   border-radius: 50%;
-  background: radial-gradient(circle at 38% 35%, rgba(235, 246, 255, 0.36), rgba(14, 20, 28, 0.72));
-  border: 1.5px solid rgba(226, 240, 250, 0.54);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+  background: radial-gradient(circle at 38% 35%, rgba(235, 246, 255, 0.42), rgba(14, 20, 28, 0.78));
+  border: 1.5px solid rgba(226, 240, 250, 0.58);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.52);
   transform: translate3d(0, 0, 0);
   will-change: transform;
+}
+
+.bc-touch-stick-base.bc-active .bc-touch-stick-knob {
+  border-color: rgba(155, 232, 255, 0.85);
 }
 
 .bc-touch-stick-sprint-tag {
   position: absolute;
   left: 50%;
-  top: -18px;
+  top: -19px;
   transform: translateX(-50%);
   font-size: 9px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.15em;
   color: #5ce1ff;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
   opacity: 0;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.1s ease;
   white-space: nowrap;
 }
 
@@ -139,38 +164,48 @@ const TOUCH_CSS = `
 .bc-touch-btn {
   position: relative;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   pointer-events: auto;
   touch-action: none;
   background: rgba(7, 10, 14, 0.48);
-  border: 1px solid rgba(220, 234, 246, 0.22);
-  color: rgba(235, 244, 250, 0.9);
+  border: 1px solid rgba(220, 234, 246, 0.24);
+  color: rgba(235, 244, 250, 0.92);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;
+  line-height: 1.05;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-  border-radius: 4px;
+  border-radius: 6px;
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
-  transition: background 0.08s ease, border-color 0.08s ease, transform 0.08s ease, box-shadow 0.08s ease;
+  transition: background 0.06s ease, border-color 0.06s ease, transform 0.06s ease, box-shadow 0.06s ease;
 }
 
 .bc-touch-btn.bc-pressed {
-  background: rgba(76, 198, 255, 0.28);
-  border-color: rgba(120, 218, 255, 0.88);
-  color: #f4fbff;
-  box-shadow: 0 0 12px rgba(76, 198, 255, 0.35);
-  transform: scale(0.95);
+  background: rgba(76, 198, 255, 0.34);
+  border-color: rgba(135, 224, 255, 0.95);
+  color: #f7fdff;
+  box-shadow: 0 0 14px rgba(76, 198, 255, 0.48), inset 0 0 8px rgba(135, 224, 255, 0.22);
+  transform: scale(0.93);
 }
 
-/* Top-left Q/E lean pills */
-.bc-touch-lean-row {
+/* Top-left: Q/E lean pills + optional secondary claw FIRE trigger */
+.bc-touch-top-left {
   position: absolute;
-  top: max(16px, env(safe-area-inset-top, 0px) + 12px);
-  left: max(18px, env(safe-area-inset-left, 0px) + 14px);
+  top: max(12px, env(safe-area-inset-top, 0px) + 8px);
+  left: max(14px, env(safe-area-inset-left, 0px) + 10px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.bc-touch-lean-row {
   display: flex;
   gap: 8px;
   pointer-events: none;
@@ -182,39 +217,44 @@ const TOUCH_CSS = `
   font-size: 11px;
 }
 
-/* Top-right MENU pill */
+/* Compact secondary 3-finger claw FIRE button */
+.bc-touch-claw-fire-btn {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  background: rgba(170, 36, 30, 0.22);
+  border: 1.5px solid rgba(255, 118, 102, 0.44);
+  color: rgba(255, 240, 238, 0.88);
+  box-shadow: 0 0 12px rgba(200, 42, 34, 0.18), inset 0 0 10px rgba(255, 100, 86, 0.1);
+}
+
+.bc-touch-claw-fire-btn.bc-pressed {
+  background: rgba(235, 58, 46, 0.56);
+  border-color: rgba(255, 160, 146, 0.98);
+  color: #ffffff;
+  box-shadow: 0 0 20px rgba(255, 78, 62, 0.6), inset 0 0 12px rgba(255, 150, 138, 0.26);
+  transform: scale(0.92);
+}
+
+/* Top-right: MENU pill + ordnance strip (clear of thumb arc) */
 .bc-touch-top-right {
   position: absolute;
-  top: max(16px, env(safe-area-inset-top, 0px) + 12px);
-  right: max(18px, env(safe-area-inset-right, 0px) + 14px);
+  top: max(12px, env(safe-area-inset-top, 0px) + 8px);
+  right: max(14px, env(safe-area-inset-right, 0px) + 10px);
   display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
   pointer-events: none;
 }
 
 .bc-touch-menu-btn {
-  height: 34px;
+  height: 32px;
   padding: 0 12px;
   font-size: 10px;
   letter-spacing: 0.14em;
-}
-
-/* Right thumb action cluster */
-.bc-touch-right-cluster {
-  position: absolute;
-  right: max(18px, env(safe-area-inset-right, 0px) + 14px);
-  bottom: max(18px, env(safe-area-inset-bottom, 0px) + 14px);
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 10px;
-  pointer-events: none;
-}
-
-.bc-touch-utility-row {
-  display: flex;
-  gap: 7px;
-  pointer-events: none;
 }
 
 .bc-touch-ordnance-row {
@@ -225,128 +265,261 @@ const TOUCH_CSS = `
 
 .bc-touch-ord-btn {
   min-width: 42px;
-  height: 30px;
+  height: 28px;
   padding: 0 7px;
   font-size: 9.5px;
   letter-spacing: 0.08em;
-  background: rgba(7, 10, 14, 0.42);
+  background: rgba(7, 10, 14, 0.44);
   border-color: rgba(240, 210, 150, 0.28);
-  color: rgba(246, 232, 200, 0.9);
+  color: rgba(246, 232, 200, 0.92);
+}
+
+.bc-touch-ord-btn.bc-pressed {
+  background: rgba(240, 185, 76, 0.34);
+  border-color: rgba(255, 220, 140, 0.95);
+  box-shadow: 0 0 12px rgba(245, 188, 72, 0.42);
 }
 
 .bc-touch-ord-det-btn {
   background: rgba(165, 32, 28, 0.3);
-  border-color: rgba(255, 105, 92, 0.52);
+  border-color: rgba(255, 105, 92, 0.54);
   color: #ffdcd8;
 }
 
 .bc-touch-ord-det-btn.bc-pressed {
-  background: rgba(235, 52, 42, 0.56);
-  border-color: rgba(255, 148, 136, 0.95);
-  box-shadow: 0 0 14px rgba(255, 72, 58, 0.5);
+  background: rgba(235, 52, 42, 0.58);
+  border-color: rgba(255, 154, 142, 0.98);
+  box-shadow: 0 0 14px rgba(255, 72, 58, 0.55);
 }
 
-.bc-touch-util-btn {
-  min-width: 46px;
-  height: 36px;
-  padding: 0 8px;
+/* Bottom-right ergonomic thumb arc (gaps pass through to look zone) */
+.bc-touch-right-arc {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right, 0px) + 10px);
+  bottom: max(14px, env(safe-area-inset-bottom, 0px) + 10px);
+  width: 242px;
+  height: 204px;
+  pointer-events: none;
+}
+
+.bc-touch-right-arc .bc-touch-btn {
+  position: absolute;
+}
+
+/* Primary large right-thumb FIRE trigger */
+.bc-touch-fire-btn {
+  right: 6px;
+  bottom: 8px;
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  font-size: 12.5px;
+  letter-spacing: 0.15em;
+  background: radial-gradient(circle at 42% 38%, rgba(215, 52, 42, 0.34), rgba(145, 24, 20, 0.36));
+  border: 1.5px solid rgba(255, 122, 106, 0.64);
+  color: #fff4f2;
+  box-shadow: 0 0 18px rgba(200, 42, 34, 0.28), inset 0 0 14px rgba(255, 108, 92, 0.16);
+}
+
+.bc-touch-fire-btn::after {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 152, 138, 0.24);
+  pointer-events: none;
+}
+
+.bc-touch-fire-btn.bc-pressed {
+  background: radial-gradient(circle at 42% 38%, rgba(255, 74, 58, 0.66), rgba(196, 32, 24, 0.62));
+  border-color: rgba(255, 168, 154, 0.98);
+  color: #ffffff;
+  box-shadow: 0 0 26px rgba(255, 78, 62, 0.62), inset 0 0 16px rgba(255, 160, 146, 0.32);
+  transform: scale(0.93);
+}
+
+/* Inner combat arc around FIRE */
+.bc-touch-aim-btn {
+  right: 104px;
+  bottom: 14px;
+  width: 62px;
+  height: 50px;
+  border-radius: 8px;
+  font-size: 11px;
+  border-color: rgba(160, 220, 255, 0.38);
+}
+
+.bc-touch-ads-btn {
+  right: 108px;
+  bottom: 74px;
+  width: 56px;
+  height: 40px;
   font-size: 10px;
 }
 
+.bc-touch-rld-btn {
+  right: 12px;
+  bottom: 108px;
+  width: 54px;
+  height: 42px;
+  font-size: 10px;
+}
+
+.bc-touch-crch-btn {
+  right: 76px;
+  bottom: 124px;
+  width: 54px;
+  height: 40px;
+  font-size: 10px;
+}
+
+/* Outer tactical arc */
 .bc-touch-act-btn {
+  right: 176px;
+  bottom: 20px;
+  width: 58px;
+  height: 40px;
+  font-size: 10px;
   background: rgba(24, 152, 112, 0.32);
-  border-color: rgba(112, 240, 192, 0.62);
+  border-color: rgba(112, 240, 192, 0.64);
   color: #e6fff5;
 }
 
 .bc-touch-act-btn.bc-pressed {
-  background: rgba(54, 210, 152, 0.52);
-  border-color: rgba(164, 255, 220, 0.96);
-  box-shadow: 0 0 14px rgba(72, 232, 168, 0.45);
+  background: rgba(54, 210, 152, 0.56);
+  border-color: rgba(168, 255, 224, 0.98);
+  box-shadow: 0 0 16px rgba(72, 232, 168, 0.5);
 }
 
-.bc-touch-combat-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  pointer-events: none;
-}
-
-.bc-touch-aim-col {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-end;
-  pointer-events: none;
-}
-
-.bc-touch-aim-btn {
-  width: 60px;
-  height: 46px;
-  border-radius: 6px;
-  font-size: 11px;
-}
-
-.bc-touch-ads-row {
-  display: flex;
-  gap: 7px;
-  pointer-events: none;
-}
-
-.bc-touch-ads-btn {
-  min-width: 52px;
+.bc-touch-optic-btn {
+  right: 176px;
+  bottom: 76px;
+  width: 58px;
   height: 36px;
-  padding: 0 8px;
+  font-size: 9.5px;
+}
+
+.bc-touch-wpn-btn {
+  right: 140px;
+  bottom: 124px;
+  width: 54px;
+  height: 36px;
   font-size: 10px;
 }
 
-.bc-touch-fire-btn {
-  width: 78px;
-  height: 78px;
-  border-radius: 50%;
-  font-size: 12px;
-  letter-spacing: 0.14em;
-  background: rgba(180, 38, 32, 0.28);
-  border: 1.5px solid rgba(255, 118, 102, 0.56);
-  color: #fff2f0;
-  box-shadow: 0 0 16px rgba(200, 42, 34, 0.24), inset 0 0 12px rgba(255, 100, 86, 0.12);
-}
-
-.bc-touch-fire-btn.bc-pressed {
-  background: rgba(235, 58, 46, 0.52);
-  border-color: rgba(255, 152, 138, 0.95);
-  box-shadow: 0 0 22px rgba(255, 78, 62, 0.55);
-  transform: scale(0.94);
+.bc-touch-lgt-btn {
+  right: 12px;
+  bottom: 160px;
+  width: 52px;
+  height: 36px;
+  font-size: 10px;
 }
 
 @media (max-height: 460px) {
-  .bc-touch-right-cluster {
+  .bc-touch-top-left {
     gap: 7px;
   }
-  .bc-touch-fire-btn {
-    width: 68px;
-    height: 68px;
-  }
-  .bc-touch-util-btn,
-  .bc-touch-ads-btn {
+  .bc-touch-lean-btn {
+    width: 42px;
     height: 32px;
+    font-size: 10px;
+  }
+  .bc-touch-claw-fire-btn {
+    width: 48px;
+    height: 48px;
+    font-size: 9px;
+  }
+  .bc-touch-top-right {
+    gap: 6px;
+  }
+  .bc-touch-menu-btn {
+    height: 28px;
+    padding: 0 10px;
     font-size: 9.5px;
   }
   .bc-touch-ord-btn {
     min-width: 38px;
-    height: 26px;
+    height: 24px;
     padding: 0 6px;
     font-size: 8.5px;
   }
+  .bc-touch-right-arc {
+    width: 208px;
+    height: 172px;
+  }
+  .bc-touch-fire-btn {
+    right: 4px;
+    bottom: 6px;
+    width: 74px;
+    height: 74px;
+    font-size: 11px;
+  }
   .bc-touch-aim-btn {
+    right: 88px;
+    bottom: 10px;
     width: 54px;
-    height: 40px;
+    height: 42px;
+    font-size: 10px;
+  }
+  .bc-touch-act-btn {
+    right: 150px;
+    bottom: 14px;
+    width: 50px;
+    height: 34px;
+    font-size: 9.5px;
+  }
+  .bc-touch-ads-btn {
+    right: 90px;
+    bottom: 60px;
+    width: 50px;
+    height: 34px;
+    font-size: 9.5px;
+  }
+  .bc-touch-optic-btn {
+    right: 150px;
+    bottom: 60px;
+    width: 50px;
+    height: 32px;
+    font-size: 9px;
+  }
+  .bc-touch-rld-btn {
+    right: 8px;
+    bottom: 90px;
+    width: 48px;
+    height: 36px;
+    font-size: 9.5px;
+  }
+  .bc-touch-crch-btn {
+    right: 64px;
+    bottom: 104px;
+    width: 48px;
+    height: 34px;
+    font-size: 9.5px;
+  }
+  .bc-touch-wpn-btn {
+    right: 120px;
+    bottom: 104px;
+    width: 48px;
+    height: 32px;
+    font-size: 9.5px;
+  }
+  .bc-touch-lgt-btn {
+    right: 8px;
+    bottom: 134px;
+    width: 46px;
+    height: 32px;
+    font-size: 9.5px;
   }
 }
 `;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 function detectTouchCapable(): boolean {
@@ -390,24 +563,36 @@ export class TouchControls {
   private lookTouchId: number | null = null;
   private lookLastX = 0;
   private lookLastY = 0;
+  private lookLastTime = 0;
   private lookDeltaX = 0;
   private lookDeltaY = 0;
 
-  // Continuous hold states
+  // Continuous hold states (primary + secondary claw FIRE share fireHeld cleanly)
+  private primaryFireHeld = false;
+  private clawFireHeld = false;
   private fireHeld = false;
   private aimBtnHeld = false;
   private leanLeftHeld = false;
   private leanRightHeld = false;
 
-  // Track drag-to-look while holding FIRE or AIM
+  // Track independent multi-touch IDs for all continuous hold/drag buttons
   private fireTouchId: number | null = null;
   private fireLastX = 0;
   private fireLastY = 0;
+  private fireLastTime = 0;
+  private clawFireTouchId: number | null = null;
   private aimTouchId: number | null = null;
   private aimLastX = 0;
   private aimLastY = 0;
+  private aimLastTime = 0;
+  private leanLeftTouchId: number | null = null;
+  private leanRightTouchId: number | null = null;
+
   private fireBtn: HTMLButtonElement | null = null;
+  private clawFireBtn: HTMLButtonElement | null = null;
   private aimBtn: HTMLButtonElement | null = null;
+  private leanLeftBtn: HTMLButtonElement | null = null;
+  private leanRightBtn: HTMLButtonElement | null = null;
 
   // Timestamp of most recent touch event (blocks synthetic ghost mouse events on mobile WebViews)
   private lastTouchTime = 0;
@@ -427,6 +612,7 @@ export class TouchControls {
   private interactPressed = false;
 
   private buttons: HTMLButtonElement[] = [];
+  private holdResets: Array<() => void> = [];
   private cleanups: Array<() => void> = [];
 
   constructor(parent?: HTMLElement) {
@@ -468,7 +654,7 @@ export class TouchControls {
 
   public poll(): TouchSnapshot {
     const visible = this.isVisible();
-    // Holding FIRE automatically engages regular canted point-aim alongside firing
+    // Holding FIRE (primary or secondary claw) automatically engages regular canted point-aim
     const effectiveAimHeld = this.aimBtnHeld || this.fireHeld;
     // Suppress auto-sprint whenever firing or aiming so walk + aim + shoot is never interrupted
     const effectiveSprint = this.sprint && !effectiveAimHeld;
@@ -521,6 +707,7 @@ export class TouchControls {
     this.resetAllInputs();
     for (const fn of this.cleanups) fn();
     this.cleanups.length = 0;
+    this.holdResets.length = 0;
     this.buttons.length = 0;
     if (this.root && this.root.parentElement) {
       this.root.parentElement.removeChild(this.root);
@@ -531,7 +718,10 @@ export class TouchControls {
     this.stickBase = null;
     this.stickKnob = null;
     this.fireBtn = null;
+    this.clawFireBtn = null;
     this.aimBtn = null;
+    this.leanLeftBtn = null;
+    this.leanRightBtn = null;
   }
 
   private injectStyles(): void {
@@ -547,13 +737,13 @@ export class TouchControls {
     root.id = 'bc-touch-controls';
     root.className = 'bc-touch-root';
 
-    // Full-height left move zone & right look zone
+    // Full-height left 45% move zone & right 55% look zone
     const moveZone = document.createElement('div');
     moveZone.className = 'bc-touch-move-zone';
     const lookZone = document.createElement('div');
     lookZone.className = 'bc-touch-look-zone';
 
-    // Virtual thumbstick visuals
+    // Dynamic floating virtual thumbstick visuals
     const stickBase = document.createElement('div');
     stickBase.className = 'bc-touch-stick-base';
     const sprintTag = document.createElement('div');
@@ -564,24 +754,22 @@ export class TouchControls {
     stickBase.appendChild(sprintTag);
     stickBase.appendChild(stickKnob);
 
-    // Top-left lean pills (Q / E)
+    // Top-left: Q/E lean pills + optional compact 3-finger claw FIRE trigger
+    const topLeft = document.createElement('div');
+    topLeft.className = 'bc-touch-top-left';
     const leanRow = document.createElement('div');
     leanRow.className = 'bc-touch-lean-row';
     const btnLeanL = this.makeBtn('Q', 'bc-touch-btn bc-touch-lean-btn');
     const btnLeanR = this.makeBtn('E', 'bc-touch-btn bc-touch-lean-btn');
-    leanRow.appendChild(btnLeanL);
-    leanRow.appendChild(btnLeanR);
+    leanRow.append(btnLeanL, btnLeanR);
+    const btnClawFire = this.makeBtn('FIRE', 'bc-touch-btn bc-touch-claw-fire-btn');
+    btnClawFire.setAttribute('aria-label', 'Secondary Claw Fire');
+    topLeft.append(leanRow, btnClawFire);
 
-    // Top-right MENU pill
+    // Top-right: MENU pill + ordnance strip
     const topRight = document.createElement('div');
     topRight.className = 'bc-touch-top-right';
     const btnMenu = this.makeBtn('MENU', 'bc-touch-btn bc-touch-menu-btn');
-    topRight.appendChild(btnMenu);
-
-    // Right thumb tactical cluster
-    const rightCluster = document.createElement('div');
-    rightCluster.className = 'bc-touch-right-cluster';
-
     const ordnanceRow = document.createElement('div');
     ordnanceRow.className = 'bc-touch-ordnance-row';
     const btnFrag = this.makeBtn('FRAG', 'bc-touch-btn bc-touch-ord-btn');
@@ -589,37 +777,25 @@ export class TouchControls {
     const btnC4 = this.makeBtn('C4', 'bc-touch-btn bc-touch-ord-btn');
     const btnDet = this.makeBtn('DET', 'bc-touch-btn bc-touch-ord-btn bc-touch-ord-det-btn');
     ordnanceRow.append(btnFrag, btnFlash, btnC4, btnDet);
+    topRight.append(btnMenu, ordnanceRow);
 
-    const utilRow = document.createElement('div');
-    utilRow.className = 'bc-touch-utility-row';
-    const btnAct = this.makeBtn('ACT', 'bc-touch-btn bc-touch-util-btn bc-touch-act-btn');
-    const btnLgt = this.makeBtn('LGT', 'bc-touch-btn bc-touch-util-btn');
-    const btnWpn = this.makeBtn('WPN', 'bc-touch-btn bc-touch-util-btn');
-    const btnCrch = this.makeBtn('CRCH', 'bc-touch-btn bc-touch-util-btn');
-    const btnRld = this.makeBtn('RLD', 'bc-touch-btn bc-touch-util-btn');
-    utilRow.append(btnAct, btnLgt, btnWpn, btnCrch, btnRld);
-
-    const combatRow = document.createElement('div');
-    combatRow.className = 'bc-touch-combat-row';
-
-    const aimCol = document.createElement('div');
-    aimCol.className = 'bc-touch-aim-col';
-
-    const adsRow = document.createElement('div');
-    adsRow.className = 'bc-touch-ads-row';
-    const btnOptic = this.makeBtn('OPTIC', 'bc-touch-btn bc-touch-ads-btn');
-    const btnAds = this.makeBtn('ADS', 'bc-touch-btn bc-touch-ads-btn');
-    adsRow.append(btnOptic, btnAds);
-
-    const btnAim = this.makeBtn('AIM', 'bc-touch-btn bc-touch-aim-btn');
-    aimCol.append(adsRow, btnAim);
+    // Bottom-right ergonomic thumb arc
+    const rightArc = document.createElement('div');
+    rightArc.className = 'bc-touch-right-arc';
 
     const btnFire = this.makeBtn('FIRE', 'bc-touch-btn bc-touch-fire-btn');
-    combatRow.append(aimCol, btnFire);
+    const btnAim = this.makeBtn('AIM', 'bc-touch-btn bc-touch-aim-btn');
+    const btnAds = this.makeBtn('ADS', 'bc-touch-btn bc-touch-ads-btn');
+    const btnOptic = this.makeBtn('OPTIC', 'bc-touch-btn bc-touch-optic-btn');
+    const btnRld = this.makeBtn('RLD', 'bc-touch-btn bc-touch-rld-btn');
+    const btnCrch = this.makeBtn('CRCH', 'bc-touch-btn bc-touch-crch-btn');
+    const btnAct = this.makeBtn('ACT', 'bc-touch-btn bc-touch-act-btn');
+    const btnWpn = this.makeBtn('WPN', 'bc-touch-btn bc-touch-wpn-btn');
+    const btnLgt = this.makeBtn('LGT', 'bc-touch-btn bc-touch-lgt-btn');
 
-    rightCluster.append(ordnanceRow, utilRow, combatRow);
+    rightArc.append(btnFire, btnAim, btnAds, btnOptic, btnRld, btnCrch, btnAct, btnWpn, btnLgt);
 
-    root.append(moveZone, lookZone, stickBase, leanRow, topRight, rightCluster);
+    root.append(moveZone, lookZone, stickBase, topLeft, topRight, rightArc);
     this.parent?.appendChild(root);
 
     this.root = root;
@@ -628,20 +804,42 @@ export class TouchControls {
     this.stickBase = stickBase;
     this.stickKnob = stickKnob;
     this.fireBtn = btnFire;
+    this.clawFireBtn = btnClawFire;
     this.aimBtn = btnAim;
+    this.leanLeftBtn = btnLeanL;
+    this.leanRightBtn = btnLeanR;
 
-    // Bind button actions
+    // Bind primary FIRE (hold + non-linear drag-to-look)
     this.bindHoldDragBtn(
       btnFire,
       (v) => {
-        this.fireHeld = v;
-        this.syncSprintVisual();
+        this.primaryFireHeld = v;
+        this.syncFireState();
       },
       () => this.fireTouchId,
       (id) => { this.fireTouchId = id; },
-      () => ({ x: this.fireLastX, y: this.fireLastY }),
-      (x, y) => { this.fireLastX = x; this.fireLastY = y; }
+      () => ({ x: this.fireLastX, y: this.fireLastY, t: this.fireLastTime }),
+      (x, y, t) => {
+        this.fireLastX = x;
+        this.fireLastY = y;
+        this.fireLastTime = t;
+      },
+      10
     );
+
+    // Bind secondary top-left claw FIRE (independent multi-touch ID, shares fireHeld)
+    this.bindHoldBtn(
+      btnClawFire,
+      (v) => {
+        this.clawFireHeld = v;
+        this.syncFireState();
+      },
+      () => this.clawFireTouchId,
+      (id) => { this.clawFireTouchId = id; },
+      10
+    );
+
+    // Bind AIM (hold + non-linear drag-to-look)
     this.bindHoldDragBtn(
       btnAim,
       (v) => {
@@ -650,11 +848,30 @@ export class TouchControls {
       },
       () => this.aimTouchId,
       (id) => { this.aimTouchId = id; },
-      () => ({ x: this.aimLastX, y: this.aimLastY }),
-      (x, y) => { this.aimLastX = x; this.aimLastY = y; }
+      () => ({ x: this.aimLastX, y: this.aimLastY, t: this.aimLastTime }),
+      (x, y, t) => {
+        this.aimLastX = x;
+        this.aimLastY = y;
+        this.aimLastTime = t;
+      },
+      8
     );
-    this.bindHoldBtn(btnLeanL, (v) => { this.leanLeftHeld = v; });
-    this.bindHoldBtn(btnLeanR, (v) => { this.leanRightHeld = v; });
+
+    // Bind Q / E lean holds with tracked touch IDs
+    this.bindHoldBtn(
+      btnLeanL,
+      (v) => { this.leanLeftHeld = v; },
+      () => this.leanLeftTouchId,
+      (id) => { this.leanLeftTouchId = id; },
+      6
+    );
+    this.bindHoldBtn(
+      btnLeanR,
+      (v) => { this.leanRightHeld = v; },
+      () => this.leanRightTouchId,
+      (id) => { this.leanRightTouchId = id; },
+      6
+    );
 
     this.bindTapBtn(btnAds, () => { this.focusAdsTogglePressed = true; });
     this.bindTapBtn(btnOptic, () => { this.opticCyclePressed = true; });
@@ -680,12 +897,30 @@ export class TouchControls {
     return btn;
   }
 
+  private triggerHaptic(ms = 8): void {
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(ms);
+      }
+    } catch {
+      // Ignore blocked or unsupported Vibration API
+    }
+  }
+
+  private syncFireState(): void {
+    this.fireHeld = this.primaryFireHeld || this.clawFireHeld;
+    this.syncSprintVisual();
+  }
+
   private isTouchOwned(id: number): boolean {
     return (
       id === this.moveTouchId ||
       id === this.lookTouchId ||
       id === this.fireTouchId ||
-      id === this.aimTouchId
+      id === this.clawFireTouchId ||
+      id === this.aimTouchId ||
+      id === this.leanLeftTouchId ||
+      id === this.leanRightTouchId
     );
   }
 
@@ -706,6 +941,31 @@ export class TouchControls {
     return this.lastTouchTime > 0 && performance.now() - this.lastTouchTime < 700;
   }
 
+  /**
+   * Apply a smooth velocity-based precision-to-turn acceleration curve to touch look deltas.
+   * Slow thumb drags receive damped precision gain for effortless Focus ADS headshots,
+   * while fast swipes ramp smoothly up for snappy 90°/180° turns.
+   */
+  private applyLookDelta(rawDx: number, rawDy: number, dtMs: number): void {
+    const dx = clamp(rawDx, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
+    const dy = clamp(rawDy, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-4) return;
+
+    const safeDtMs = clamp(dtMs, 4, 60);
+    const speedPxPerSec = (dist / safeDtMs) * 1000;
+
+    const precisionBlend = smoothstep(LOOK_PRECISION_LOW_SPEED, LOOK_PRECISION_HIGH_SPEED, speedPxPerSec);
+    const turnBlend = smoothstep(LOOK_TURN_LOW_SPEED, LOOK_TURN_HIGH_SPEED, speedPxPerSec);
+    const gain =
+      LOOK_PRECISION_GAIN +
+      (LOOK_TRACK_GAIN - LOOK_PRECISION_GAIN) * precisionBlend +
+      LOOK_SWIPE_BOOST * turnBlend;
+
+    this.lookDeltaX += dx * gain;
+    this.lookDeltaY += dy * gain;
+  }
+
   private bindEvents(): void {
     const root = this.root;
     const moveZone = this.moveZone;
@@ -719,7 +979,7 @@ export class TouchControls {
     root.addEventListener('contextmenu', onContextMenu);
     this.cleanups.push(() => root.removeEventListener('contextmenu', onContextMenu));
 
-    // --- Left zone: dynamic virtual thumbstick ---
+    // --- Left 45% zone: dynamic floating virtual thumbstick ---
     const onMoveStart = (e: TouchEvent): void => {
       if (!this.isVisible()) return;
       this.markTouchActivity();
@@ -765,7 +1025,7 @@ export class TouchControls {
       moveZone.removeEventListener('touchcancel', onMoveEnd);
     });
 
-    // --- Right zone: smooth touch-drag camera look ---
+    // --- Right 55% zone: non-linear precision-to-turn camera look ---
     const onLookStart = (e: TouchEvent): void => {
       if (!this.isVisible()) return;
       this.markTouchActivity();
@@ -776,6 +1036,7 @@ export class TouchControls {
       this.lookTouchId = t.identifier;
       this.lookLastX = t.clientX;
       this.lookLastY = t.clientY;
+      this.lookLastTime = performance.now();
     };
 
     const onLookDrag = (e: TouchEvent): void => {
@@ -785,12 +1046,11 @@ export class TouchControls {
       if (this.lookTouchId === null) return;
       const t = findTouchById(e.changedTouches, this.lookTouchId);
       if (!t) return;
-      const dx = clamp(t.clientX - this.lookLastX, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
-      const dy = clamp(t.clientY - this.lookLastY, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
+      const now = performance.now();
+      this.applyLookDelta(t.clientX - this.lookLastX, t.clientY - this.lookLastY, now - this.lookLastTime);
       this.lookLastX = t.clientX;
       this.lookLastY = t.clientY;
-      this.lookDeltaX += dx;
-      this.lookDeltaY += dy;
+      this.lookLastTime = now;
     };
 
     const onLookEnd = (e: TouchEvent): void => {
@@ -824,15 +1084,31 @@ export class TouchControls {
       }
       if (this.fireTouchId !== null && findTouchById(e.changedTouches, this.fireTouchId)) {
         this.fireTouchId = null;
-        this.fireHeld = false;
+        this.primaryFireHeld = false;
         this.fireBtn?.classList.remove('bc-pressed');
-        this.syncSprintVisual();
+        this.syncFireState();
+      }
+      if (this.clawFireTouchId !== null && findTouchById(e.changedTouches, this.clawFireTouchId)) {
+        this.clawFireTouchId = null;
+        this.clawFireHeld = false;
+        this.clawFireBtn?.classList.remove('bc-pressed');
+        this.syncFireState();
       }
       if (this.aimTouchId !== null && findTouchById(e.changedTouches, this.aimTouchId)) {
         this.aimTouchId = null;
         this.aimBtnHeld = false;
         this.aimBtn?.classList.remove('bc-pressed');
         this.syncSprintVisual();
+      }
+      if (this.leanLeftTouchId !== null && findTouchById(e.changedTouches, this.leanLeftTouchId)) {
+        this.leanLeftTouchId = null;
+        this.leanLeftHeld = false;
+        this.leanLeftBtn?.classList.remove('bc-pressed');
+      }
+      if (this.leanRightTouchId !== null && findTouchById(e.changedTouches, this.leanRightTouchId)) {
+        this.leanRightTouchId = null;
+        this.leanRightHeld = false;
+        this.leanRightBtn?.classList.remove('bc-pressed');
       }
     };
     window.addEventListener('touchend', onGlobalTouchEnd, { passive: true });
@@ -855,12 +1131,13 @@ export class TouchControls {
     });
   }
 
-  private bindTapBtn(btn: HTMLButtonElement, onTap: () => void): void {
+  private bindTapBtn(btn: HTMLButtonElement, onTap: () => void, hapticMs = 8): void {
     const onTouchStart = (e: TouchEvent): void => {
       this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
       btn.classList.add('bc-pressed');
+      this.triggerHaptic(hapticMs);
       onTap();
     };
     const onTouchMove = (e: TouchEvent): void => {
@@ -907,19 +1184,28 @@ export class TouchControls {
     });
   }
 
-  private bindHoldBtn(btn: HTMLButtonElement, setHeld: (held: boolean) => void): void {
-    let activeTouchId: number | null = null;
+  private bindHoldBtn(
+    btn: HTMLButtonElement,
+    setHeld: (held: boolean) => void,
+    getId: () => number | null,
+    setId: (id: number | null) => void,
+    hapticMs = 8
+  ): void {
     let mouseHeld = false;
+    this.holdResets.push(() => {
+      mouseHeld = false;
+    });
 
     const onTouchStart = (e: TouchEvent): void => {
       this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
-      if (activeTouchId !== null) return;
-      const t = this.findFirstUnownedTouch(e.changedTouches) ?? e.changedTouches[0];
+      if (getId() !== null) return;
+      const t = this.findFirstUnownedTouch(e.changedTouches);
       if (!t) return;
-      activeTouchId = t.identifier;
+      setId(t.identifier);
       btn.classList.add('bc-pressed');
+      this.triggerHaptic(hapticMs);
       setHeld(true);
     };
     const onTouchMove = (e: TouchEvent): void => {
@@ -931,14 +1217,15 @@ export class TouchControls {
       this.markTouchActivity();
       e.preventDefault();
       e.stopPropagation();
-      if (activeTouchId === null) return;
-      if (!findTouchById(e.changedTouches, activeTouchId)) return;
-      activeTouchId = null;
+      const id = getId();
+      if (id === null) return;
+      if (!findTouchById(e.changedTouches, id)) return;
+      setId(null);
       btn.classList.remove('bc-pressed');
       setHeld(false);
     };
     const onMouseDown = (e: MouseEvent): void => {
-      if (e.button !== 0 || this.isRecentTouch() || activeTouchId !== null) return;
+      if (e.button !== 0 || this.isRecentTouch() || getId() !== null) return;
       e.preventDefault();
       e.stopPropagation();
       mouseHeld = true;
@@ -946,7 +1233,7 @@ export class TouchControls {
       setHeld(true);
     };
     const onMouseUp = (e: MouseEvent): void => {
-      if (!mouseHeld || activeTouchId !== null) return;
+      if (!mouseHeld || getId() !== null) return;
       e.stopPropagation();
       mouseHeld = false;
       btn.classList.remove('bc-pressed');
@@ -972,18 +1259,22 @@ export class TouchControls {
   }
 
   /**
-   * Hold button (FIRE / AIM) that also forwards thumb-drag deltas to camera look
-   * so players can track targets smoothly while firing or aiming.
+   * Hold button (primary FIRE / AIM) that also forwards thumb-drag deltas through the
+   * non-linear look acceleration curve so players can track targets smoothly while firing or aiming.
    */
   private bindHoldDragBtn(
     btn: HTMLButtonElement,
     setHeld: (held: boolean) => void,
     getId: () => number | null,
     setId: (id: number | null) => void,
-    getLast: () => { x: number; y: number },
-    setLast: (x: number, y: number) => void
+    getLast: () => { x: number; y: number; t: number },
+    setLast: (x: number, y: number, t: number) => void,
+    hapticMs = 8
   ): void {
     let mouseHeld = false;
+    this.holdResets.push(() => {
+      mouseHeld = false;
+    });
 
     const onTouchStart = (e: TouchEvent): void => {
       this.markTouchActivity();
@@ -993,8 +1284,9 @@ export class TouchControls {
       const t = this.findFirstUnownedTouch(e.changedTouches);
       if (!t) return;
       setId(t.identifier);
-      setLast(t.clientX, t.clientY);
+      setLast(t.clientX, t.clientY, performance.now());
       btn.classList.add('bc-pressed');
+      this.triggerHaptic(hapticMs);
       setHeld(true);
     };
     const onTouchMove = (e: TouchEvent): void => {
@@ -1005,12 +1297,10 @@ export class TouchControls {
       if (id === null) return;
       const t = findTouchById(e.changedTouches, id);
       if (!t) return;
+      const now = performance.now();
       const last = getLast();
-      const dx = clamp(t.clientX - last.x, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
-      const dy = clamp(t.clientY - last.y, -MAX_LOOK_STEP_PX, MAX_LOOK_STEP_PX);
-      setLast(t.clientX, t.clientY);
-      this.lookDeltaX += dx;
-      this.lookDeltaY += dy;
+      this.applyLookDelta(t.clientX - last.x, t.clientY - last.y, now - last.t);
+      setLast(t.clientX, t.clientY, now);
     };
     const onTouchEnd = (e: TouchEvent): void => {
       this.markTouchActivity();
@@ -1089,11 +1379,15 @@ export class TouchControls {
       this.moveY = 0;
       this.sprint = false;
     } else {
-      const scaled = (normMag - STICK_DEADZONE) / (1 - STICK_DEADZONE);
-      this.moveX = clamp(Math.cos(angle) * scaled, -1, 1);
+      const linear = (normMag - STICK_DEADZONE) / (1 - STICK_DEADZONE);
+      // Blended quadratic/cubic response curve: ultra-precise slow clearing near center, full walk at rim
+      const curved = 0.22 * linear + 0.43 * linear * linear + 0.35 * linear * linear * linear;
+      this.moveX = clamp(Math.cos(angle) * curved, -1, 1);
       // Forward is upward on screen (negative dy -> positive moveY)
-      this.moveY = clamp(-Math.sin(angle) * scaled, -1, 1);
-      this.sprint = this.moveY > SPRINT_THRESHOLD;
+      this.moveY = clamp(-Math.sin(angle) * curved, -1, 1);
+      // Trigger auto-sprint when raw thumb push exceeds 88% forward
+      const rawForward = -Math.sin(angle) * linear;
+      this.sprint = rawForward > SPRINT_THRESHOLD;
     }
 
     this.syncSprintVisual();
@@ -1118,9 +1412,14 @@ export class TouchControls {
     this.releaseStick();
     this.lookTouchId = null;
     this.fireTouchId = null;
+    this.clawFireTouchId = null;
     this.aimTouchId = null;
+    this.leanLeftTouchId = null;
+    this.leanRightTouchId = null;
     this.lookDeltaX = 0;
     this.lookDeltaY = 0;
+    this.primaryFireHeld = false;
+    this.clawFireHeld = false;
     this.fireHeld = false;
     this.aimBtnHeld = false;
     this.leanLeftHeld = false;
@@ -1137,6 +1436,9 @@ export class TouchControls {
     this.c4PlantPressed = false;
     this.c4DetonatePressed = false;
     this.interactPressed = false;
+    for (const resetHold of this.holdResets) {
+      resetHold();
+    }
     for (const btn of this.buttons) {
       btn.classList.remove('bc-pressed');
     }

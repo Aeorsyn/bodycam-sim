@@ -27,6 +27,12 @@ export interface CityMaterialLibrary {
   carPaintDark: THREE.MeshStandardMaterial;
   carPaintSilver: THREE.MeshStandardMaterial;
   vanPaint: THREE.MeshStandardMaterial;
+  mahoganyWood: THREE.MeshStandardMaterial;
+  velvetFabric: THREE.MeshStandardMaterial;
+  ceramicPorcelain: THREE.MeshStandardMaterial;
+  wetPuddle: THREE.MeshStandardMaterial;
+  corkBoard: THREE.MeshStandardMaterial;
+  rugPersian: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -1390,6 +1396,313 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     })
   );
 
+  // ==========================================================================
+  // 15. mahoganyWood (512) — satin-polished executive mahogany wood
+  // ==========================================================================
+  const buildMahoganyWood = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3015);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#4a2318';
+    aCtx.fillRect(0, 0, S, S);
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, S, S);
+    rCtx.fillStyle = '#5a5a5a';
+    rCtx.fillRect(0, 0, S, S);
+
+    for (let i = 0; i < 88; i++) {
+      const y = (i / 88) * S;
+      const dark = rng() > 0.45;
+      aCtx.fillStyle = dark ? 'rgba(26, 10, 6, 0.28)' : 'rgba(114, 58, 36, 0.2)';
+      aCtx.fillRect(0, y, S, 2 + rng() * 5);
+      hCtx.fillStyle = dark ? 'rgba(64, 64, 64, 0.24)' : 'rgba(164, 164, 164, 0.2)';
+      hCtx.fillRect(0, y, S, 2 + rng() * 4);
+    }
+
+    aCtx.globalAlpha = 0.14;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 1.5),
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: toTexture(rC, false),
+        roughness: 0.36,
+        metalness: 0.08,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 16. velvetFabric (512) — deep burgundy woven velvet for stanchions & seating
+  // ==========================================================================
+  const buildVelvetFabric = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3016);
+    const [aC, aCtx] = makeCanvas(S);
+    const [hC, hCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#5e1622';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.22;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 0.16;
+    aCtx.drawImage(microNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    hCtx.fillStyle = '#808080';
+    hCtx.fillRect(0, 0, S, S);
+    hCtx.globalAlpha = 0.35;
+    hCtx.drawImage(microNoise, 0, 0, S, S);
+    hCtx.globalAlpha = 1.0;
+
+    addSpeckleGrit(aCtx, S, rng, 2800, 0.18, 0.1, 1.4);
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        normalMap: heightToNormalTexture(hC, 1.4),
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughness: 0.88,
+        metalness: 0.04,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 17. ceramicPorcelain (512) — glossy glazed decorative porcelain
+  // ==========================================================================
+  const buildCeramicPorcelain = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const [aC, aCtx] = makeCanvas(S);
+    const [rC, rCtx] = makeCanvas(S);
+
+    const g = aCtx.createLinearGradient(0, 0, 0, S);
+    g.addColorStop(0, '#ebe6dc');
+    g.addColorStop(0.5, '#f6f3ec');
+    g.addColorStop(1, '#d8d0c2');
+    aCtx.fillStyle = g;
+    aCtx.fillRect(0, 0, S, S);
+
+    // Subtle cobalt decorative filigree band around vase belly
+    aCtx.fillStyle = 'rgba(34, 68, 124, 0.72)';
+    aCtx.fillRect(0, S * 0.42, S, 10);
+    aCtx.fillRect(0, S * 0.56, S, 10);
+    aCtx.strokeStyle = 'rgba(34, 68, 124, 0.58)';
+    aCtx.lineWidth = 4;
+    for (let x = 0; x < S; x += 32) {
+      aCtx.beginPath();
+      aCtx.arc(x + 16, S * 0.49, 12, 0, Math.PI * 2);
+      aCtx.stroke();
+    }
+
+    rCtx.fillStyle = '#262626';
+    rCtx.fillRect(0, 0, S, S);
+    rCtx.globalAlpha = 0.1;
+    rCtx.drawImage(microNoise, 0, 0, S, S);
+    rCtx.globalAlpha = 1.0;
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        roughnessMap: toTexture(rC, false),
+        roughness: 0.16,
+        metalness: 0.08,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 18. wetPuddle (512) — reflective feathered wet rain puddle on city asphalt
+  // ==========================================================================
+  const buildWetPuddle = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const [aC, aCtx] = makeCanvas(S);
+    const [alC, alCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#121820';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.18;
+    aCtx.drawImage(coarseNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    alCtx.fillStyle = '#000000';
+    alCtx.fillRect(0, 0, S, S);
+    const rad = alCtx.createRadialGradient(S * 0.5, S * 0.5, S * 0.14, S * 0.5, S * 0.5, S * 0.48);
+    rad.addColorStop(0.0, '#ffffff');
+    rad.addColorStop(0.55, '#c8c8c8');
+    rad.addColorStop(0.82, '#3a3a3a');
+    rad.addColorStop(1.0, '#000000');
+    alCtx.fillStyle = rad;
+    alCtx.fillRect(0, 0, S, S);
+
+    const alphaTex = toTexture(alC, false);
+    alphaTex.wrapS = THREE.ClampToEdgeWrapping;
+    alphaTex.wrapT = THREE.ClampToEdgeWrapping;
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: toTexture(aC, true),
+        alphaMap: alphaTex,
+        transparent: true,
+        opacity: 0.72,
+        roughness: 0.05,
+        metalness: 0.62,
+        depthWrite: false,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 19. corkBoard (512) — Metro PD evidence corkboard with pinned cards & red yarn
+  // ==========================================================================
+  const buildCorkBoard = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const rng = createRng(3019);
+    const [aC, aCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#9b744b';
+    aCtx.fillRect(0, 0, S, S);
+    aCtx.globalAlpha = 0.3;
+    aCtx.drawImage(fineNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+    addSpeckleGrit(aCtx, S, rng, 3500, 0.25, 0.18, 2.0);
+
+    // Pinned case cards / mugshots / notes
+    const cardCoords: Array<[number, number, number, number, string]> = [
+      [36, 48, 92, 112, '#e6e0d4'],
+      [158, 38, 108, 86, '#f4e6a4'],
+      [304, 52, 98, 116, '#dcd8ce'],
+      [420, 62, 68, 84, '#f0d494'],
+      [56, 210, 114, 92, '#e4e0d8'],
+      [212, 184, 104, 122, '#ebe5d8'],
+      [350, 214, 118, 96, '#f4e6a4'],
+      [96, 344, 102, 108, '#dcd8ce'],
+      [252, 348, 118, 94, '#e6e0d4'],
+    ];
+
+    for (const [cx, cy, cw, ch, col] of cardCoords) {
+      aCtx.fillStyle = 'rgba(20, 14, 8, 0.35)';
+      aCtx.fillRect(cx + 4, cy + 5, cw, ch);
+      aCtx.fillStyle = col;
+      aCtx.fillRect(cx, cy, cw, ch);
+      // Photo/text blocks on card
+      aCtx.fillStyle = '#343a42';
+      aCtx.fillRect(cx + 10, cy + 16, cw - 20, ch * 0.42);
+      aCtx.fillStyle = '#6c6860';
+      aCtx.fillRect(cx + 10, cy + ch * 0.68, cw - 24, 6);
+      aCtx.fillRect(cx + 10, cy + ch * 0.8, cw - 36, 6);
+    }
+
+    // Red investigation yarn connecting evidence pins
+    aCtx.strokeStyle = '#c82424';
+    aCtx.lineWidth = 3;
+    const links: Array<[number, number]> = [
+      [0, 1],
+      [1, 2],
+      [0, 5],
+      [2, 6],
+      [5, 6],
+      [4, 5],
+      [5, 8],
+      [4, 7],
+    ];
+    for (const [a, b] of links) {
+      const ca = cardCoords[a];
+      const cb = cardCoords[b];
+      aCtx.beginPath();
+      aCtx.moveTo(ca[0] + ca[2] * 0.5, ca[1] + 8);
+      aCtx.lineTo(cb[0] + cb[2] * 0.5, cb[1] + 8);
+      aCtx.stroke();
+    }
+
+    // Red pushpins
+    for (const [cx, cy, cw] of cardCoords) {
+      aCtx.fillStyle = '#dc2626';
+      aCtx.beginPath();
+      aCtx.arc(cx + cw * 0.5, cy + 8, 5, 0, Math.PI * 2);
+      aCtx.fill();
+    }
+
+    const tex = toTexture(aC, true);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.88,
+        metalness: 0.02,
+      })
+    );
+  };
+
+  // ==========================================================================
+  // 20. rugPersian (512) — plush woven Persian executive area rug
+  // ==========================================================================
+  const buildRugPersian = (): THREE.MeshStandardMaterial => {
+    const S = ACCENT_SIZE;
+    const [aC, aCtx] = makeCanvas(S);
+
+    aCtx.fillStyle = '#5a1a22';
+    aCtx.fillRect(0, 0, S, S);
+
+    // Outer navy & gold filigree borders
+    aCtx.strokeStyle = '#182436';
+    aCtx.lineWidth = 34;
+    aCtx.strokeRect(24, 24, S - 48, S - 48);
+    aCtx.strokeStyle = '#c8a256';
+    aCtx.lineWidth = 6;
+    aCtx.strokeRect(12, 12, S - 24, S - 24);
+    aCtx.strokeRect(42, 42, S - 84, S - 84);
+    aCtx.strokeRect(58, 58, S - 116, S - 116);
+
+    // Center diamond medallion
+    const cx = S * 0.5;
+    const cy = S * 0.5;
+    aCtx.fillStyle = '#182436';
+    aCtx.beginPath();
+    aCtx.moveTo(cx, cy - 118);
+    aCtx.lineTo(cx + 88, cy);
+    aCtx.lineTo(cx, cy + 118);
+    aCtx.lineTo(cx - 88, cy);
+    aCtx.closePath();
+    aCtx.fill();
+    aCtx.strokeStyle = '#d4b064';
+    aCtx.lineWidth = 5;
+    aCtx.stroke();
+
+    aCtx.fillStyle = '#8b2630';
+    aCtx.beginPath();
+    aCtx.moveTo(cx, cy - 64);
+    aCtx.lineTo(cx + 48, cy);
+    aCtx.lineTo(cx, cy + 64);
+    aCtx.lineTo(cx - 48, cy);
+    aCtx.closePath();
+    aCtx.fill();
+
+    aCtx.globalAlpha = 0.2;
+    aCtx.drawImage(microNoise, 0, 0, S, S);
+    aCtx.globalAlpha = 1.0;
+
+    const tex = toTexture(aC, true);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+
+    return registerMat(
+      new THREE.MeshStandardMaterial({
+        map: tex,
+        roughness: 0.92,
+        metalness: 0.02,
+      })
+    );
+  };
+
   const library: CityMaterialLibrary = {
     cityAsphalt: buildCityAsphalt(),
     citySidewalk: buildCitySidewalk(),
@@ -1409,6 +1722,12 @@ export function createCityMaterialLibrary(): CityMaterialLibrary {
     carPaintDark,
     carPaintSilver,
     vanPaint,
+    mahoganyWood: buildMahoganyWood(),
+    velvetFabric: buildVelvetFabric(),
+    ceramicPorcelain: buildCeramicPorcelain(),
+    wetPuddle: buildWetPuddle(),
+    corkBoard: buildCorkBoard(),
+    rugPersian: buildRugPersian(),
     dispose: () => {
       releaseMaterialDetail();
       for (const tex of textures) {

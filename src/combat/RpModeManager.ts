@@ -61,6 +61,7 @@ const TEAM_TARGET_SCORE = 15;
 const LOOT_INTERACT_RADIUS = 2.8;
 const EXTRACT_INTERACT_RADIUS = 3.4;
 const PRISON_GATE_INTERACT_RADIUS = 3.4;
+const CONTRABAND_INTERACT_RADIUS = 2.8;
 const SUPPLY_INTERACT_RADIUS = 2.8;
 const SUPPLY_COOLDOWN_SEC = 20;
 const WAVE_PULSE_DURATION = 4.0;
@@ -349,14 +350,18 @@ export class RpModeManager {
   private strobeRedLensMat: THREE.MeshBasicMaterial | null = null;
   private strobeBlueLensMat: THREE.MeshBasicMaterial | null = null;
 
-  // Prison breakout gate & cell coordinates
+  // Prison breakout gate, cell & contraband stash coordinates
   private prisonCellPos = new THREE.Vector3();
   private prisonGatePos = new THREE.Vector3();
   private prisonReleasePos = new THREE.Vector3();
+  private prisonContrabandPos = new THREE.Vector3();
   private prisonGateGroup: THREE.Group | null = null;
   private prisonGateRingMesh: THREE.Mesh | null = null;
   private prisonGateBeaconMesh: THREE.Mesh | null = null;
   private prisonGateLight: THREE.PointLight | null = null;
+  private contrabandGroup: THREE.Group | null = null;
+  private contrabandRingMesh: THREE.Mesh | null = null;
+  private contrabandLight: THREE.PointLight | null = null;
 
   // Zombie Horde wave & tactical supply crate state
   private zombieWave = 1;
@@ -381,6 +386,7 @@ export class RpModeManager {
   private nearbyLootIndex = -1;
   private inExtractionZone = false;
   private nearPrisonGate = false;
+  private nearContraband = false;
   private heistWave = 1;
   private killLineCursor = 0;
 
@@ -389,6 +395,7 @@ export class RpModeManager {
   private crimesCommitted: string[] = [];
   private inPrison = false;
   private prisonTimeRemaining = 0;
+  private prisonGuardsProvoked = false;
   private pdRank: PdRankId = 'street_patrol';
   private pdXp = PD_RANK_XP_THRESHOLDS.street_patrol;
   private gangName: string | null = null;
@@ -430,6 +437,7 @@ export class RpModeManager {
     this.nearbyLootIndex = -1;
     this.inExtractionZone = false;
     this.nearPrisonGate = false;
+    this.nearContraband = false;
     this.nearGunsmith = false;
     this.heistWave = 1;
     this.killLineCursor = 0;
@@ -438,6 +446,7 @@ export class RpModeManager {
     this.crimesCommitted = [];
     this.inPrison = false;
     this.prisonTimeRemaining = 0;
+    this.prisonGuardsProvoked = false;
     this.pdRank = 'street_patrol';
     this.pdXp = PD_RANK_XP_THRESHOLDS.street_patrol;
     this.gangName = null;
@@ -568,7 +577,7 @@ export class RpModeManager {
       }
     }
 
-    // Prison sentence countdown & breakout gate animation
+    // Prison sentence countdown, breakout gate & contraband stash animation
     if (this.inPrison) {
       this.prisonTimeRemaining = Math.max(0, this.prisonTimeRemaining - dt);
       if (this.prisonGateGroup) {
@@ -586,13 +595,37 @@ export class RpModeManager {
         this.prisonGateLight.intensity = 1.8 + 0.7 * Math.sin(elapsed * 5.0);
       }
 
+      const showContraband = this.weaponsStripped;
+      if (this.contrabandGroup) {
+        this.contrabandGroup.visible = showContraband;
+      }
+      if (showContraband) {
+        if (this.contrabandRingMesh) {
+          const cPulse = 0.9 + 0.14 * Math.sin(elapsed * 3.8);
+          this.contrabandRingMesh.scale.set(cPulse, cPulse, 1);
+          const cMat = this.contrabandRingMesh.material as THREE.MeshBasicMaterial;
+          cMat.opacity = 0.45 + 0.25 * Math.sin(elapsed * 3.8);
+        }
+        if (this.contrabandLight) {
+          this.contrabandLight.intensity = 1.15 + 0.4 * Math.sin(elapsed * 3.8);
+        }
+      } else if (this.contrabandLight) {
+        this.contrabandLight.intensity = 0;
+      }
+
       if (this.prisonTimeRemaining <= 0) {
         this.releaseFromPrison(false);
         return;
       }
-    } else if (this.prisonGateGroup) {
-      this.prisonGateGroup.visible = false;
-      if (this.prisonGateLight) this.prisonGateLight.intensity = 0;
+    } else {
+      if (this.prisonGateGroup) {
+        this.prisonGateGroup.visible = false;
+        if (this.prisonGateLight) this.prisonGateLight.intensity = 0;
+      }
+      if (this.contrabandGroup) {
+        this.contrabandGroup.visible = false;
+        if (this.contrabandLight) this.contrabandLight.intensity = 0;
+      }
     }
 
     // Animate loot bags (gentle halo pulse + vertical hover on glow ring)
@@ -644,21 +677,31 @@ export class RpModeManager {
       if (this.strobeBlueLight) this.strobeBlueLight.intensity = 0;
     }
 
-    // Prison gate proximity check when incarcerated
+    // Prison contraband stash & breakout gate proximity check when incarcerated
     if (this.inPrison) {
       this.nearbyLootIndex = -1;
       this.inExtractionZone = false;
+      const contrabandDist = Math.hypot(
+        playerPos.x - this.prisonContrabandPos.x,
+        playerPos.z - this.prisonContrabandPos.z
+      );
+      this.nearContraband = this.weaponsStripped && contrabandDist <= CONTRABAND_INTERACT_RADIUS;
       const gateDist = Math.hypot(
         playerPos.x - this.prisonGatePos.x,
         playerPos.z - this.prisonGatePos.z
       );
       this.nearPrisonGate = gateDist <= PRISON_GATE_INTERACT_RADIUS;
-      this.interactPrompt = this.nearPrisonGate
-        ? '[SPACE] BREAK OUT OF PRISON'
-        : null;
+      if (this.nearContraband) {
+        this.interactPrompt = '[SPACE] GRAB CONTRABAND PISTOL';
+      } else if (this.nearPrisonGate) {
+        this.interactPrompt = '[SPACE] BREAK OUT OF PRISON';
+      } else {
+        this.interactPrompt = null;
+      }
       return;
     }
     this.nearPrisonGate = false;
+    this.nearContraband = false;
 
     // Proximity checks (horizontal XZ distance so eye height vs ground height both work)
     let closestIdx = -1;
@@ -755,13 +798,39 @@ export class RpModeManager {
 
     if (this.mode !== 'cops_robbers') return false;
 
-    // Prison breakout gate interaction when incarcerated
+    // Prison contraband stash & breakout gate interaction when incarcerated
     if (this.inPrison) {
+      if (this.weaponsStripped) {
+        const contrabandDist = Math.hypot(
+          playerPos.x - this.prisonContrabandPos.x,
+          playerPos.z - this.prisonContrabandPos.z
+        );
+        if (contrabandDist <= CONTRABAND_INTERACT_RADIUS) {
+          this.weaponsStripped = false;
+          this.nearContraband = false;
+          this.interactPrompt = null;
+          if (this.contrabandGroup) {
+            this.contrabandGroup.visible = false;
+          }
+          if (this.contrabandLight) {
+            this.contrabandLight.intensity = 0;
+          }
+          this.callbacks.onWeaponsStrippedChange?.(false);
+          this.emitRadio({
+            sender: 'YARD INMATE',
+            text: 'SHH... STASHED 9MM IS YOURS. KEEP IT LOW OR LIGHT UP THE GUARDS AND HIT THE GATE!',
+            tone: 'info',
+          });
+          return true;
+        }
+      }
+
       const gateDist = Math.hypot(
         playerPos.x - this.prisonGatePos.x,
         playerPos.z - this.prisonGatePos.z
       );
       if (gateDist <= PRISON_GATE_INTERACT_RADIUS) {
+        this.provokePrisonGuards('PRISON BREAKOUT ATTEMPT');
         this.releaseFromPrison(true);
         return true;
       }
@@ -1084,6 +1153,7 @@ export class RpModeManager {
 
     this.inPrison = true;
     this.prisonTimeRemaining = sentenceSec;
+    this.prisonGuardsProvoked = false;
     this.weaponsStripped = true;
     this.alarmActive = false;
     this.sirenPulse = 0;
@@ -1092,16 +1162,43 @@ export class RpModeManager {
     if (this.prisonGateGroup) {
       this.prisonGateGroup.visible = true;
     }
+    if (this.contrabandGroup) {
+      this.contrabandGroup.visible = true;
+    }
 
     this.callbacks.onWeaponsStrippedChange?.(true, this.prisonOutfit);
     this.callbacks.onTeleportPlayer?.(this.prisonCellPos.clone(), 0);
     this.callbacks.onPrisonStateChange?.(true, sentenceSec);
     this.emitRadio({
       sender: 'METRO CORRECTIONS',
-      text: `BOOKING: WEAPONS CONFISCATED — INCARCERATED (${sentenceSec}s). SERVE TIME OR BREAK OUT`,
+      text: `BOOKING: WEAPONS CONFISCATED — INCARCERATED (${sentenceSec}s). SERVE TIME, FIND CONTRABAND OR BREAK OUT.`,
       tone: 'alert',
     });
     return true;
+  }
+
+  public provokePrisonGuards(reason?: string): void {
+    if (this.mode !== 'cops_robbers') return;
+    const wasProvoked = this.prisonGuardsProvoked;
+    this.prisonGuardsProvoked = true;
+    if (reason && this.crimesCommitted.length < 16) {
+      this.crimesCommitted.push(reason);
+    }
+    if (!this.alarmActive) {
+      this.alarmActive = true;
+      this.callbacks.onAlarmTrigger?.();
+    }
+    if (!wasProvoked) {
+      this.emitRadio({
+        sender: 'METRO CORRECTIONS',
+        text: `YARD LOCKDOWN! ${reason ?? 'INMATE HOSTILE'} — CORRECTIONAL OFFICERS WEAPONS FREE!`,
+        tone: 'alert',
+      });
+    }
+  }
+
+  public arePrisonGuardsProvoked(): boolean {
+    return this.prisonGuardsProvoked;
   }
 
   public setArcPath(arc: RpArcPath): void {
@@ -1497,6 +1594,7 @@ export class RpModeManager {
     this.prisonTimeRemaining = 0;
     this.weaponsStripped = false;
     this.nearPrisonGate = false;
+    this.nearContraband = false;
     this.interactPrompt = null;
 
     if (this.prisonGateGroup) {
@@ -1505,10 +1603,17 @@ export class RpModeManager {
     if (this.prisonGateLight) {
       this.prisonGateLight.intensity = 0;
     }
+    if (this.contrabandGroup) {
+      this.contrabandGroup.visible = false;
+    }
+    if (this.contrabandLight) {
+      this.contrabandLight.intensity = 0;
+    }
 
     this.callbacks.onWeaponsStrippedChange?.(false);
 
     if (escaped) {
+      this.prisonGuardsProvoked = true;
       this.crimesCommitted.push('PRISON ESCAPE');
       this.wantedLevel = Math.min(5, Math.max(this.wantedLevel + 2, 3));
       this.policeHostile = true;
@@ -1522,6 +1627,7 @@ export class RpModeManager {
         tone: 'alert',
       });
     } else {
+      this.prisonGuardsProvoked = false;
       this.wantedLevel = 0;
       this.crimesCommitted = [];
       this.policeHostile = false;
@@ -1583,7 +1689,9 @@ export class RpModeManager {
         return `WAVE ${this.zombieWave} — SURVIVE THE HORDE (${this.zombiesRemaining} LEFT · ${this.zombieKills} KILLS)`;
       case 'cops_robbers': {
         if (this.inPrison) {
-          return `INCARCERATED — SERVE ${Math.ceil(this.prisonTimeRemaining)}s OR FIGHT TO PRISON GATE TO BREAK OUT`;
+          return this.weaponsStripped
+            ? `INCARCERATED — SERVE ${Math.ceil(this.prisonTimeRemaining)}s, FIND YARD CONTRABAND OR BREAK OUT`
+            : `INCARCERATED (ARMED) — SERVE ${Math.ceil(this.prisonTimeRemaining)}s OR FIGHT TO PRISON GATE TO BREAK OUT`;
         }
         const remaining = this.countRemainingBags();
         if (this.faction === 'red') {
@@ -1877,7 +1985,7 @@ export class RpModeManager {
       });
     }
 
-    // Prison cell, breakout gate & release coordinates
+    // Prison cell, breakout gate, release & contraband stash coordinates
     this.prisonCellPos.set(
       layout.prisonCell[0],
       layout.prisonCell[1],
@@ -1893,6 +2001,16 @@ export class RpModeManager {
       layout.prisonRelease[1],
       layout.prisonRelease[2]
     );
+    if (mapId === 'city') {
+      const [cx, cy, cz] = CITY_LANDMARKS.prisonContraband;
+      this.prisonContrabandPos.set(cx, cy, cz);
+    } else {
+      this.prisonContrabandPos.set(
+        layout.prisonCell[0] + 1.8,
+        layout.prisonCell[1],
+        layout.prisonCell[2] + 1.2
+      );
+    }
 
     // Prison Yard Breakout Gate marker (visible when incarcerated)
     const prisonGateGroup = new THREE.Group();
@@ -1936,6 +2054,85 @@ export class RpModeManager {
 
     this.prisonGateGroup = prisonGateGroup;
     root.add(prisonGateGroup);
+
+    // Concealed Prison Yard Contraband Stash prop (visible when incarcerated & unarmed)
+    const contrabandGroup = new THREE.Group();
+    contrabandGroup.name = 'rp-prison-contraband';
+    contrabandGroup.position.copy(this.prisonContrabandPos);
+    contrabandGroup.visible = false;
+
+    const stashWrapMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x3f3c36,
+        roughness: 0.92,
+        metalness: 0.08,
+      })
+    );
+    const stashGunMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x16191d,
+        roughness: 0.36,
+        metalness: 0.82,
+      })
+    );
+    const stashBrassMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd99b26,
+        roughness: 0.3,
+        metalness: 0.85,
+      })
+    );
+
+    const wrapGeo = this.trackGeo(new THREE.BoxGeometry(0.46, 0.09, 0.32));
+    const wrapMesh = new THREE.Mesh(wrapGeo, stashWrapMat);
+    wrapMesh.position.y = 0.045;
+    wrapMesh.rotation.y = 0.35;
+    wrapMesh.castShadow = true;
+    wrapMesh.receiveShadow = true;
+    contrabandGroup.add(wrapMesh);
+
+    // Concealed 9mm pistol slide & grip resting on rolled canvas wrap
+    const slideGeo = this.trackGeo(new THREE.BoxGeometry(0.24, 0.042, 0.046));
+    const slideMesh = new THREE.Mesh(slideGeo, stashGunMat);
+    slideMesh.position.set(0.02, 0.115, 0);
+    slideMesh.rotation.y = 0.25;
+    contrabandGroup.add(slideMesh);
+
+    const gripGeo = this.trackGeo(new THREE.BoxGeometry(0.055, 0.04, 0.11));
+    const gripMesh = new THREE.Mesh(gripGeo, stashGunMat);
+    gripMesh.position.set(-0.075, 0.105, 0.045);
+    gripMesh.rotation.y = 0.52;
+    contrabandGroup.add(gripMesh);
+
+    // Spare 9mm magazine beside pistol
+    const magGeo = this.trackGeo(new THREE.BoxGeometry(0.04, 0.026, 0.11));
+    const magMesh = new THREE.Mesh(magGeo, stashBrassMat);
+    magMesh.position.set(0.11, 0.102, 0.075);
+    magMesh.rotation.y = -0.3;
+    contrabandGroup.add(magMesh);
+
+    const contrabandRingGeo = this.trackGeo(new THREE.RingGeometry(0.42, 0.56, 28));
+    contrabandRingGeo.rotateX(-Math.PI / 2);
+    const contrabandRingMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.62,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
+    );
+    this.contrabandRingMesh = new THREE.Mesh(contrabandRingGeo, contrabandRingMat);
+    this.contrabandRingMesh.position.y = 0.03;
+    contrabandGroup.add(this.contrabandRingMesh);
+
+    this.contrabandLight = new THREE.PointLight(0xf59e0b, 0, 5.5, 2.0);
+    this.contrabandLight.position.set(0, 0.55, 0);
+    contrabandGroup.add(this.contrabandLight);
+
+    this.contrabandGroup = contrabandGroup;
+    root.add(contrabandGroup);
 
     // Extraction / Getaway Zone
     this.extractionPos.set(
@@ -2326,6 +2523,9 @@ export class RpModeManager {
     this.prisonGateRingMesh = null;
     this.prisonGateBeaconMesh = null;
     this.prisonGateLight = null;
+    this.contrabandGroup = null;
+    this.contrabandRingMesh = null;
+    this.contrabandLight = null;
     this.supplyBeaconRing = null;
     this.supplyBeaconCyl = null;
     this.supplyCrateLight = null;

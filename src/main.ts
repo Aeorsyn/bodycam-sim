@@ -30,7 +30,7 @@ import { applyOperatorCustomization, getActiveWeaponMaterials } from './player/W
 import { createCQBLevel } from './world/CQBLevel';
 import { buildHotelLevel } from './world/HotelLevel';
 import { buildForestLevel } from './world/ForestLevel';
-import { buildCityLevel } from './world/CityLevel';
+import { buildCityLevel, PRISON_BOUNDS } from './world/CityLevel';
 import { BodycamAudio } from './audio/BodycamAudio';
 import { BallisticsSystem } from './combat/Ballistics';
 import { EnemyManager } from './combat/EnemyManager';
@@ -300,6 +300,7 @@ function bootstrap(): void {
     },
     onPrisonStateChange: (inPrison, sentenceSec) => {
       enemies.setCityRoleVisuals?.({ prisonGuardsActive: inPrison });
+      syncPrisonMode();
       dialogue.trigger('prison_taunt', 'PRISON GUARD', 8);
       if (inPrison) {
         osd.pushKillFeed(`ARRESTED // DREADPORT CORRECTIONAL (${Math.ceil(sentenceSec)}s)`);
@@ -361,6 +362,15 @@ function bootstrap(): void {
     enemies.setPeacefulMode(activeRpMode === 'cops_robbers' && !rpMode.isPoliceHostile());
   };
 
+  const syncPrisonMode = (): void => {
+    if (!rpMode) return;
+    enemies.setPrisonMode({
+      active: activeMapId === 'city' && activeRpMode === 'cops_robbers',
+      bounds: PRISON_BOUNDS,
+      guardsProvoked: rpMode.arePrisonGuardsProvoked(),
+    });
+  };
+
   enemies.setZombieAudioCallbacks?.({
     onGroan: (d) => {
       audio.playZombieGroan(d);
@@ -395,6 +405,7 @@ function bootstrap(): void {
     });
     enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState.zombieWave ?? 1);
     syncPeacefulPolice();
+    syncPrisonMode();
     if (activeRpMode === 'zombie_horde') {
       const waveBots = Math.min(14, 7 + (rpState.zombieWave ?? 1) * 2);
       enemies.setMaxBots(waveBots);
@@ -447,6 +458,7 @@ function bootstrap(): void {
       rpMode.setArcPath(arc);
       activeRpFaction = arc === 'pd' ? 'blue' : 'red';
       syncPeacefulPolice();
+      syncPrisonMode();
       if (arc === 'criminal') {
         dialogue.trigger('police_challenge', 'METRO PD', 14);
       }
@@ -478,6 +490,7 @@ function bootstrap(): void {
   });
   enemies.setZombieMode(initialRpState.mode === 'zombie_horde', initialRpState.zombieWave ?? 1);
   syncPeacefulPolice();
+  syncPrisonMode();
   osd.updateRpState(initialRpState);
   osd.setAdsCallbacks({
     onToggleFocusAds: () => {
@@ -757,6 +770,8 @@ function bootstrap(): void {
     rpMode?.configure(activeRpMode, activeRpFaction, mapId);
     const rpState = rpMode?.getHudState();
     enemies.setZombieMode(activeRpMode === 'zombie_horde', rpState?.zombieWave ?? 1);
+    syncPeacefulPolice();
+    syncPrisonMode();
     if (activeRpMode === 'zombie_horde') {
       const waveBots = Math.min(14, 7 + (rpState?.zombieWave ?? 1) * 2);
       enemies.setMaxBots(waveBots);
@@ -1714,10 +1729,18 @@ function bootstrap(): void {
       }
       const alertRange = weaponResult.state.weaponType === 'carbine' ? 42 : 30;
       enemies.notifyGunshot(camera.position, alertRange);
-      if (rpMode && activeRpMode === 'cops_robbers' && !rpMode.isPoliceHostile()) {
-        rpMode.provokePolice('SHOTS FIRED');
-        syncPeacefulPolice();
-        dialogue.trigger('police_challenge', 'METRO PD', 12);
+      if (rpMode && activeRpMode === 'cops_robbers') {
+        if (rpMode.isInPrison()) {
+          rpMode.provokePrisonGuards('INMATE ARMED');
+          syncPrisonMode();
+          dialogue.trigger('prison_taunt', 'PRISON GUARD', 10);
+        } else if (!rpMode.isPoliceHostile()) {
+          rpMode.provokePolice('SHOTS FIRED');
+          syncPeacefulPolice();
+          dialogue.trigger('police_challenge', 'METRO PD', 12);
+        } else if (enemies.aliveCount > 0) {
+          dialogue.trigger('combat_callout', undefined, 14);
+        }
       } else if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
         dialogue.trigger('combat_callout', undefined, 14);
       }

@@ -2331,6 +2331,9 @@ export class EnemyManager {
   private zombieMode = false;
   private zombieWave = 1;
   private peacefulMode = false;
+  private prisonModeActive = false;
+  private prisonBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
+  private prisonGuardsProvoked = false;
   private globalPrisonLook: PrisonInmateStyle | null = null;
   private zombieGroanGlobalCd = 0;
   private zombieAudioCallbacks: {
@@ -3088,9 +3091,10 @@ export class EnemyManager {
     this.rpPlayerFaction = playerFaction;
 
     for (const e of this.enemyPool) {
-      const pal = this.resolvePalette(e.index, e.archetype);
+      const pal = this.resolvePalette(e.index, e.archetype, e.zone);
       e.palette = pal;
       this.applyPaletteToEnemy(e, pal);
+      this.applyPrisonRoleToEnemy(e);
     }
   }
 
@@ -3110,9 +3114,166 @@ export class EnemyManager {
       this.cityPdRank = options.pdRank;
     }
     for (const e of this.enemyPool) {
-      const pal = this.resolvePalette(e.index, e.archetype);
+      const pal = this.resolvePalette(e.index, e.archetype, e.zone);
       e.palette = pal;
       this.applyPaletteToEnemy(e, pal);
+      this.applyPrisonRoleToEnemy(e);
+    }
+  }
+
+  /**
+   * Configures Dreadport Correctional Facility strict boundary isolation and
+   * non-hostile prison guard / inmate AI behavior.
+   */
+  public setPrisonMode(opts: {
+    active: boolean;
+    bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+    guardsProvoked?: boolean;
+  }): void {
+    this.prisonModeActive = opts.active;
+    if (opts.bounds !== undefined) {
+      this.prisonBounds = { ...opts.bounds };
+    }
+    if (opts.guardsProvoked !== undefined) {
+      this.prisonGuardsProvoked = opts.guardsProvoked;
+    }
+    this.refreshPrisonRoles();
+  }
+
+  private isPointInPrison(x: number, z: number, margin = 0): boolean {
+    const b = this.prisonBounds;
+    if (!this.prisonModeActive || !b) return false;
+    return (
+      x >= b.minX - margin &&
+      x <= b.maxX + margin &&
+      z >= b.minZ - margin &&
+      z <= b.maxZ + margin
+    );
+  }
+
+  private isPrisonInmate(e: Enemy): boolean {
+    return this.prisonModeActive && !this.zombieMode && e.zone === 'prison_inmate';
+  }
+
+  private isPrisonGuard(e: Enemy): boolean {
+    return this.prisonModeActive && !this.zombieMode && e.zone === 'prison_guard';
+  }
+
+  private isOutsidePrisonBot(e: Enemy): boolean {
+    if (!this.prisonModeActive || !this.prisonBounds || this.zombieMode) return false;
+    if (e.zone === 'prison_guard' || e.zone === 'prison_inmate') return false;
+    return !this.isPointInPrison(e.home.x, e.home.z, 0);
+  }
+
+  private isBotNonHostileToPlayer(e: Enemy, playerPos: THREE.Vector3): boolean {
+    if (this.zombieMode) return false;
+    if (this.prisonModeActive) {
+      if (e.zone === 'prison_inmate') return true;
+      if (e.zone === 'prison_guard') return !this.prisonGuardsProvoked;
+      if (this.isOutsidePrisonBot(e) && this.isPointInPrison(playerPos.x, playerPos.z, 0)) {
+        return true;
+      }
+    }
+    return this.peacefulMode;
+  }
+
+  private clearInmateLookOnEnemy(e: Enemy): void {
+    if (e.prisonStyle === null) return;
+    e.prisonStyle = null;
+    const tm = e.themeMats;
+    const restoreMats = new Set<THREE.Material>([tm.vest, tm.plate, tm.helmet, tm.lens, tm.patch]);
+    e.root.traverse((obj) => {
+      if (obj === e.gun.group) return;
+      if (obj instanceof THREE.Mesh && restoreMats.has(obj.material as THREE.Material)) {
+        let cur: THREE.Object3D | null = obj.parent;
+        while (cur) {
+          if (cur === e.gun.group) return;
+          cur = cur.parent;
+        }
+        obj.visible = true;
+      }
+    });
+    const restoreArmMat = (grp: THREE.Group) => {
+      for (const child of grp.children) {
+        if (child instanceof THREE.Mesh && child.material === tm.skinInk) {
+          // Preserve wrist skin cylinder (small cylinder at wrist) while restoring upper/forearm sleeves
+          if (!(child.geometry instanceof THREE.CylinderGeometry)) {
+            child.material = tm.uniform;
+          }
+        }
+      }
+    };
+    e.torsoMesh.material = tm.uniform;
+    restoreArmMat(e.shoulderL);
+    restoreArmMat(e.shoulderR);
+    restoreArmMat(e.elbowL);
+    restoreArmMat(e.elbowR);
+    e.bareTorsoGroup.visible = false;
+  }
+
+  private applyPrisonRoleToEnemy(e: Enemy): void {
+    if (this.zombieMode) return;
+    if (this.prisonModeActive && e.zone === 'prison_inmate') {
+      const styles: PrisonInmateStyle[] = ['orange_white_tee', 'orange_tank', 'orange_shirtless'];
+      this.applyInmateLookToEnemy(e, styles[e.index % styles.length]);
+      e.gun.group.visible = false;
+      e.gun.flash.visible = false;
+      if (e.alive) {
+        e.mode = 'patrol';
+        e.hasLOS = false;
+        e.burstLeft = 0;
+        e.alertT = 0;
+        e.suppressT = 0;
+        e.flankTarget = null;
+        e.cover = null;
+      }
+      return;
+    }
+
+    if (!this.globalPrisonLook) {
+      this.clearInmateLookOnEnemy(e);
+    }
+
+    if (this.prisonModeActive && e.zone === 'prison_guard') {
+      const pal = this.resolvePalette(e.index, e.archetype, e.zone);
+      e.palette = pal;
+      this.applyPaletteToEnemy(e, pal);
+      e.gun.group.visible = true;
+      if (e.alive && !this.prisonGuardsProvoked) {
+        e.mode = 'patrol';
+        e.hasLOS = false;
+        e.burstLeft = 0;
+        e.alertT = 0;
+        e.suppressT = 0;
+        e.flankTarget = null;
+        e.cover = null;
+      }
+      return;
+    }
+
+    // Outside bot or prison mode inactive
+    e.gun.group.visible = true;
+    const pal = this.resolvePalette(e.index, e.archetype, e.zone);
+    e.palette = pal;
+    this.applyPaletteToEnemy(e, pal);
+    if (
+      e.alive &&
+      this.isOutsidePrisonBot(e) &&
+      (this.isPointInPrison(this.lastPlayerPos.x, this.lastPlayerPos.z, 0) ||
+        this.isPointInPrison(e.lastKnown.x, e.lastKnown.z, 0))
+    ) {
+      e.mode = 'patrol';
+      e.hasLOS = false;
+      e.burstLeft = 0;
+      e.alertT = 0;
+      e.flankTarget = null;
+      e.cover = null;
+    }
+  }
+
+  private refreshPrisonRoles(): void {
+    for (const e of this.enemyPool) {
+      this.applyPrisonRoleToEnemy(e);
     }
   }
 
@@ -3340,11 +3501,17 @@ export class EnemyManager {
     }
   }
 
-  private resolvePalette(index: number, archetype: BotArchetype): Palette {
+  private resolvePalette(index: number, archetype: BotArchetype, zone?: string): Palette {
     if (this.zombieMode || this.rpMode === 'zombie_horde') {
       if (archetype === 'breacher') return RP_ZOMBIE_HORDE_THEME.breacher;
       if (archetype === 'marksman') return RP_ZOMBIE_HORDE_THEME.marksman;
       return RP_ZOMBIE_HORDE_THEME.riflemen[index % RP_ZOMBIE_HORDE_THEME.riflemen.length];
+    }
+
+    if (this.prisonModeActive && zone === 'prison_guard') {
+      if (archetype === 'breacher') return RP_PD_PRISON_GUARD_THEME.breacher;
+      if (archetype === 'marksman') return RP_PD_PRISON_GUARD_THEME.marksman;
+      return RP_PD_PRISON_GUARD_THEME.riflemen[index % RP_PD_PRISON_GUARD_THEME.riflemen.length];
     }
 
     let themeSet: RpFactionPaletteSet | null = null;
@@ -4575,6 +4742,7 @@ export class EnemyManager {
     } else {
       this.placeEnemy(e, e.home.clone());
     }
+    this.applyPrisonRoleToEnemy(e);
   }
 
   private computeSpawns(): void {
@@ -4594,6 +4762,7 @@ export class EnemyManager {
         e.patrolRoute = spec.patrol.map(([px, py, pz]) => new THREE.Vector3(px, py, pz));
         e.patrolIndex = 0;
         this.placeEnemy(e, pos);
+        this.applyPrisonRoleToEnemy(e);
       });
       this.spawnPoints = chosen;
       this.spawnsReady = true;
@@ -4625,6 +4794,7 @@ export class EnemyManager {
       e.patrolRoute = [];
       e.patrolIndex = 0;
       this.placeEnemy(e, p);
+      this.applyPrisonRoleToEnemy(e);
     });
     this.syncHitboxes();
   }
@@ -4703,7 +4873,7 @@ export class EnemyManager {
     // Re-attach gun to chest
     e.chest.attach(e.gun.group);
     e.gun.group.rotation.set(0, 0, 0);
-    e.gun.group.visible = !this.zombieMode;
+    e.gun.group.visible = !this.zombieMode && !this.isPrisonInmate(e);
     for (const m of e.materials) {
       const baseOp = typeof m.userData.baseOpacity === 'number' ? m.userData.baseOpacity : 1;
       m.transparent = baseOp < 1;
@@ -4782,17 +4952,34 @@ export class EnemyManager {
     return false;
   }
 
+  private blockedAtForEnemy(e: Enemy, x: number, z: number, r: number): boolean {
+    if (this.blockedAt(x, z, r)) return true;
+    if (this.prisonModeActive && this.prisonBounds && !this.zombieMode) {
+      if (this.isOutsidePrisonBot(e)) {
+        // Outside street cops/NPCs are strictly forbidden from entering PRISON_BOUNDS
+        if (this.isPointInPrison(x, z, r + 0.35)) return true;
+      } else if (
+        (this.isPrisonGuard(e) || this.isPrisonInmate(e)) &&
+        this.isPointInPrison(e.home.x, e.home.z, 0.5)
+      ) {
+        // Prison guards & inmates stay strictly inside PRISON_BOUNDS
+        if (!this.isPointInPrison(x, z, -r)) return true;
+      }
+    }
+    return false;
+  }
+
   /** Move with axis-separated sliding. Returns distance actually moved. */
   private tryMove(e: Enemy, dx: number, dz: number): number {
     const p = e.root.position;
     const ox = p.x;
     const oz = p.z;
-    if (!this.blockedAt(p.x + dx, p.z, ENEMY_RADIUS)) p.x += dx;
-    if (!this.blockedAt(p.x, p.z + dz, ENEMY_RADIUS)) p.z += dz;
+    if (!this.blockedAtForEnemy(e, p.x + dx, p.z, ENEMY_RADIUS)) p.x += dx;
+    if (!this.blockedAtForEnemy(e, p.x, p.z + dz, ENEMY_RADIUS)) p.z += dz;
     // Escape if overlapping (e.g. due to knockback)
     if (this.blockedAt(p.x, p.z, ENEMY_RADIUS * 0.8)) {
       const f = this.findFree(p.x, p.z, ENEMY_RADIUS, _vFree);
-      if (f) {
+      if (f && !this.blockedAtForEnemy(e, f.x, f.z, ENEMY_RADIUS)) {
         p.x = f.x;
         p.z = f.z;
       }
@@ -4809,8 +4996,8 @@ export class EnemyManager {
       const a = base + STEER_OFFSETS[i];
       const sx = Math.sin(a);
       const sz = Math.cos(a);
-      if (!this.blockedAt(p.x + sx * 0.9, p.z + sz * 0.9, ENEMY_RADIUS) &&
-          !this.blockedAt(p.x + sx * 0.45, p.z + sz * 0.45, ENEMY_RADIUS)) {
+      if (!this.blockedAtForEnemy(e, p.x + sx * 0.9, p.z + sz * 0.9, ENEMY_RADIUS) &&
+          !this.blockedAtForEnemy(e, p.x + sx * 0.45, p.z + sz * 0.45, ENEMY_RADIUS)) {
         return out.set(sx, 0, sz);
       }
     }
@@ -4893,10 +5080,14 @@ export class EnemyManager {
     }
 
     // --- perception (staggered LOS) ---
-    if (this.peacefulMode) {
+    const nonHostile = this.isBotNonHostileToPlayer(e, player);
+    if (nonHostile) {
       e.mode = 'patrol';
       e.hasLOS = false;
       e.burstLeft = 0;
+      e.alertT = 0;
+      e.flankTarget = null;
+      e.cover = null;
     } else {
       e.losTimer -= dt;
       if (e.losTimer <= 0) {
@@ -5191,18 +5382,24 @@ export class EnemyManager {
         if (e.patrolRoute.length > 0) {
           const next = e.patrolRoute[e.patrolIndex % e.patrolRoute.length];
           e.patrolIndex = (e.patrolIndex + 1) % e.patrolRoute.length;
-          const free = this.findFree(next.x, next.z, ENEMY_RADIUS + 0.05, e.waypointBuf);
-          if (free) {
-            e.waypointBuf.y = next.y;
+          if (!this.blockedAtForEnemy(e, next.x, next.z, ENEMY_RADIUS + 0.05)) {
+            const free = this.findFree(next.x, next.z, ENEMY_RADIUS + 0.05, e.waypointBuf);
+            if (free && !this.blockedAtForEnemy(e, free.x, free.z, ENEMY_RADIUS + 0.05)) {
+              e.waypointBuf.y = next.y;
+            } else {
+              e.waypointBuf.copy(next);
+            }
+            e.waypoint = e.waypointBuf;
           } else {
-            e.waypointBuf.copy(next);
+            e.idleT = 0.8;
           }
-          e.waypoint = e.waypointBuf;
         } else {
           const a = Math.random() * Math.PI * 2;
           const r = rand(2, 5);
-          const w = this.findFree(e.home.x + Math.cos(a) * r, e.home.z + Math.sin(a) * r, ENEMY_RADIUS + 0.1, e.waypointBuf);
-          if (w) e.waypoint = w;
+          const wx = e.home.x + Math.cos(a) * r;
+          const wz = e.home.z + Math.sin(a) * r;
+          const w = this.findFree(wx, wz, ENEMY_RADIUS + 0.1, e.waypointBuf);
+          if (w && !this.blockedAtForEnemy(e, w.x, w.z, ENEMY_RADIUS + 0.1)) e.waypoint = w;
           else e.idleT = 1;
         }
       }
@@ -5217,6 +5414,7 @@ export class EnemyManager {
   }
 
   private beginEngage(e: Enemy, player: THREE.Vector3): void {
+    if (this.isBotNonHostileToPlayer(e, player)) return;
     const spec = ARCHETYPE_SPECS[e.archetype];
     const wasUnaware = e.mode === 'patrol' || e.mode === 'alert' || e.mode === 'flank';
     e.mode = 'engage';
@@ -5239,6 +5437,17 @@ export class EnemyManager {
 
   private becomeAware(e: Enemy, pos: THREE.Vector3, hit: boolean): void {
     if (!e.alive) return;
+    if (!this.zombieMode && this.prisonModeActive) {
+      if (e.zone === 'prison_inmate') return;
+      if (e.zone === 'prison_guard' && !this.prisonGuardsProvoked) return;
+      if (
+        this.isOutsidePrisonBot(e) &&
+        (this.isPointInPrison(pos.x, pos.z, 0) ||
+          this.isPointInPrison(this.lastPlayerPos.x, this.lastPlayerPos.z, 0))
+      ) {
+        return;
+      }
+    }
     e.lastKnown.copy(pos);
     if (e.mode === 'patrol') {
       e.mode = 'alert';
@@ -5319,6 +5528,7 @@ export class EnemyManager {
     fire: (o: THREE.Vector3, d: THREE.Vector3) => void,
     accMul: number
   ): void {
+    if (this.isBotNonHostileToPlayer(e, player)) return;
     const spec = ARCHETYPE_SPECS[e.archetype];
     if (e.reactionT > 0 || !e.hasLOS || e.flinchT > 0.2 || e.blindTimer > 0.35) return;
     if (e.aimBlend < 0.8) return;
@@ -5369,6 +5579,7 @@ export class EnemyManager {
 
   // --- cover ---
   private goToCover(e: Enemy): boolean {
+    if (this.isPrisonInmate(e)) return false;
     if (e.mode === 'cover' && e.coverPhase !== 'move') return true;
     const player = this.lastPlayerPos;
     const p = e.root.position;
@@ -5398,7 +5609,7 @@ export class EnemyManager {
       const t = Math.min(tx, tz) + 0.6;
       const px = cx + vx * t;
       const pz = cz + vz * t;
-      if (this.blockedAt(px, pz, ENEMY_RADIUS)) continue;
+      if (this.blockedAtForEnemy(e, px, pz, ENEMY_RADIUS)) continue;
       const score = dEnemy + (e.cover === c ? 4 : 0) + Math.random() * 2;
       if (score < bestScore) {
         bestScore = score;
@@ -5469,7 +5680,7 @@ export class EnemyManager {
       // lean/step out sideways around the edge
       const side = _v2.set(toPlayer.z * e.peekSide, 0, -toPlayer.x * e.peekSide);
       const tgt = _v3.copy(e.coverPoint).addScaledVector(side, 0.85);
-      if (!this.blockedAt(tgt.x, tgt.z, ENEMY_RADIUS)) {
+      if (!this.blockedAtForEnemy(e, tgt.x, tgt.z, ENEMY_RADIUS)) {
         const arrived = this.moveTo(e, tgt, 2.2, dt, 0.15);
         sp = arrived ? 0 : 2.2;
       }
@@ -5502,7 +5713,7 @@ export class EnemyManager {
       const a = base + side * (1.1 + k * 0.15);
       const r = rand(6, 11);
       const t = this.findFree(player.x + Math.sin(a) * r, player.z + Math.cos(a) * r, ENEMY_RADIUS + 0.2, e.flankBuf);
-      if (t) {
+      if (t && !this.blockedAtForEnemy(e, t.x, t.z, ENEMY_RADIUS + 0.2)) {
         e.flankTarget = t;
         e.mode = 'flank';
         e.alertT = 8;
@@ -5541,6 +5752,7 @@ export class EnemyManager {
     // Everyone nearby hears the shot; near misses suppress.
     for (const e of this.enemies) {
       if (!e.alive) continue;
+      if (this.isBotNonHostileToPlayer(e, this.lastPlayerPos)) continue;
       const d = e.root.position.distanceTo(this.lastPlayerPos);
       if (d < 45) this.becomeAware(e, this.lastPlayerPos, false);
       if (ev.zone === 'world' || ev.zone === 'steel') {
@@ -5745,7 +5957,11 @@ export class EnemyManager {
     const aimPitch = Math.atan2(clamp(player.y - 1.3, -2, 2), horiz);
     let bearing = angDiff(e.yaw, Math.atan2(dxp, dzp));
     bearing = clamp(bearing, -1.2, 1.2);
-    const peacefulGlance = this.peacefulMode && horiz < 14 && Math.abs(bearing) < 1.15;
+    const isUnprovokedPrisonBot =
+      this.prisonModeActive &&
+      (e.zone === 'prison_inmate' || (e.zone === 'prison_guard' && !this.prisonGuardsProvoked));
+    const peacefulGlance =
+      (this.peacefulMode || isUnprovokedPrisonBot) && horiz < 14 && Math.abs(bearing) < 1.15;
     const lookT = aim > 0.5 && horiz < 60 ? bearing : peacefulGlance ? clamp(bearing * 0.78, -0.85, 0.85) : 0;
     e.lookYaw += (lookT - e.lookYaw) * (1 - Math.exp(-7 * dt));
     const scanBlend = (1 - smoothstep(0.35, 0.85, aim)) * (peacefulGlance ? 0.25 : 1);
@@ -5874,6 +6090,20 @@ export class EnemyManager {
       0.22 * aimRaiseBlend - e.chest.rotation.y * 0.38 + e.lookYaw * 0.52 + e.scanYaw * 0.82 * scanBlend - twist * 0.65 + Math.sin(elapsed * 3.8 + e.index * 1.7) * 0.38 * blindW,
       cheekWeldCant - e.flinchDir.x * 0.12 * flAmp - e.scanYaw * 0.08 * scanBlend - sway * 0.32 + Math.cos(elapsed * 4.4 + e.index) * 0.16 * blindW
     );
+
+    // Unarmed prison inmates: weapons hidden, relaxed natural arm swing at sides
+    if (this.isPrisonInmate(e)) {
+      e.gun.group.visible = false;
+      e.gun.flash.visible = false;
+      const swing = Math.sin(2 * Math.PI * p0) * 0.14 * w;
+      _hintR.set(0.35, -0.4, -0.45);
+      _hintL.set(-0.35, -0.4, -0.45);
+      const tR = _v1.set(0.24, -0.04 + Math.abs(swing) * 0.15, 0.04 - swing);
+      solveArm(e.shoulderR, e.elbowR, e.shoulderR.position, tR, _hintR);
+      const tL = _v1.set(-0.24, -0.04 + Math.abs(swing) * 0.15, 0.04 + swing);
+      solveArm(e.shoulderL, e.elbowL, e.shoulderL.position, tL, _hintL);
+      return;
+    }
 
     // gun pose: crisp tactical low-ready (~30–34° downward across chest) -> smooth raise to eye line-of-sight
     const gp = e.gun.group;
