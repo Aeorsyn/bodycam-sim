@@ -203,6 +203,37 @@ const PD_RANK_KILL_PAYOUT: Record<PdRankId, number> = {
  * level spawn & patrol points in CityLevel, CQBLevel, HotelLevel, and ForestLevel).
  */
 const MAP_RP_LAYOUTS: Record<MapId, MapRpLayout> = {
+  nyc: {
+    lootSpots: [
+      {
+        id: 'nyc-fulton-vault',
+        label: 'FULTON EXCHANGE VAULT',
+        position: [18, 0, -18],
+        value: 350_000,
+        heatDelta: 3,
+        sentenceBonusSec: 75,
+        crimeLabel: 'FEDERAL RESERVE BREACH',
+        accentColor: 0xfbbf24,
+        policeReward: 95_000,
+      },
+      {
+        id: 'nyc-bodega',
+        label: 'CANAL ST. BODEGA',
+        position: [-18, 0, 18],
+        value: 45_000,
+        heatDelta: 1,
+        sentenceBonusSec: 25,
+        crimeLabel: 'ARMED HOLDUP',
+        accentColor: 0x10e88a,
+        policeReward: 30_000,
+      },
+    ],
+    extraction: [0, 0, -32],
+    supplyCrate: [0, 0, 10],
+    prisonCell: [-26, 0, -26],
+    prisonGate: [-16, 0, -20],
+    prisonRelease: [-12, 0, -20],
+  },
   city: {
     lootSpots: [
       {

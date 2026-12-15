@@ -707,6 +707,37 @@ const COMBAT_MODE_ORDER: readonly RpModeId[] = [
 
 const ZOMBIE_MAP_ORDER: readonly MapId[] = ['forest', 'city', 'hotel', 'warehouse'];
 
+export interface QuickTogglesState {
+  photorealOptics: boolean;
+  lightingPreset: BodycamSettings['lightingPreset'];
+  minimalHud: boolean;
+  flashlightOn: boolean;
+  laserOn: boolean;
+  opticType: OpticType;
+  fireMode: 'auto' | 'semi';
+  touchControlsOn: boolean;
+  audioMuted: boolean;
+  ambienceOn: boolean;
+}
+
+export interface QuickToggleCallbacks {
+  onOpenDeploy?: () => void;
+  onTogglePhotoreal?: (enabled: boolean) => void;
+  onSelectLighting?: (preset: BodycamSettings['lightingPreset']) => void;
+  onToggleMinimalHud?: (minimal: boolean) => void;
+  onToggleFlashlight?: () => void;
+  onToggleLaser?: () => void;
+  onSelectOptic?: (optic: OpticType) => void;
+  onToggleFireMode?: () => void;
+  onOpenGunsmith?: () => void;
+  onOpenControls?: () => void;
+  onToggleTouchControls?: (enabled: boolean) => void;
+  onToggleAudioMute?: (muted: boolean) => void;
+  onToggleAmbience?: (enabled: boolean) => void;
+  onOpenTitle?: () => void;
+  onTogglesDrawerChange?: (open: boolean) => void;
+}
+
 export class BodycamOSD {
   private readonly container: HTMLElement;
   private readonly onSettingsChange: (updated: BodycamSettings) => void;
@@ -728,6 +759,7 @@ export class BodycamOSD {
   private activeCameraBrand: 'axon' | 'gopro' = 'axon';
 
   // Tactical strip elements
+  private readonly tacStripEl: HTMLDivElement;
   private readonly weaponEl: HTMLSpanElement;
   private readonly ammoEl: HTMLSpanElement;
   private readonly lightEl: HTMLSpanElement;
@@ -779,13 +811,48 @@ export class BodycamOSD {
   private playstyleButtons: Array<{ pref: PlaystylePreference; btn: HTMLButtonElement }> = [];
   private onTitleEnterCb: (() => void) | null = null;
   private onQuickPlayCityRpCb: (() => void) | null = null;
+  private onPlayDowntownNycCb: ((openDeploy?: boolean) => void) | null = null;
   private onSelectModeDestinationCb:
     | ((dest: 'rp' | 'zombie' | 'combat' | 'multiplayer') => void)
     | null = null;
   private onPairAdaptiveTriggersCb: (() => Promise<boolean> | void) | null = null;
   private onPlaystyleChangeCb: ((pref: PlaystylePreference) => void) | null = null;
 
-  // Overlay & drawer elements
+  // Overlay, HUD coordination & Quick Toggles Drawer
+  private battlefieldMode = false;
+  private externalOverlayOpen = false;
+  private minimalHud = false;
+  private togglesOpen = false;
+  private quickToggleCbs: QuickToggleCallbacks = {};
+  private quickTogglesState: QuickTogglesState = {
+    photorealOptics: true,
+    lightingPreset: 'overcast_cqb',
+    minimalHud: false,
+    flashlightOn: false,
+    laserOn: false,
+    opticType: 'iron',
+    fireMode: 'auto',
+    touchControlsOn: false,
+    audioMuted: false,
+    ambienceOn: true,
+  };
+  private readonly quickBarEl: HTMLDivElement;
+  private readonly quickTogglesBtn: HTMLButtonElement;
+  private readonly quickHudBtn: HTMLButtonElement;
+  private readonly togglesPanelEl: HTMLDivElement;
+  private qtPhotorealBtn!: HTMLButtonElement;
+  private qtBodycamBtn!: HTMLButtonElement;
+  private qtLightingBtns = new Map<BodycamSettings['lightingPreset'], HTMLButtonElement>();
+  private qtHudFullBtn!: HTMLButtonElement;
+  private qtHudMinBtn!: HTMLButtonElement;
+  private qtFlashlightBtn!: HTMLButtonElement;
+  private qtLaserBtn!: HTMLButtonElement;
+  private qtFireModeBtn!: HTMLButtonElement;
+  private qtOpticBtns = new Map<OpticType, HTMLButtonElement>();
+  private qtTouchBtn!: HTMLButtonElement;
+  private qtAudioBtn!: HTMLButtonElement;
+  private qtAmbienceBtn!: HTMLButtonElement;
+
   private readonly topLeftBarEl: HTMLDivElement;
   private readonly topLeftBtn: HTMLButtonElement;
   private readonly mapModePillBtn: HTMLButtonElement;
@@ -1020,6 +1087,7 @@ export class BodycamOSD {
     // 2. Minimal Tactical Status Strip (bottom-left)
     const tacStrip = document.createElement('div');
     tacStrip.className = 'bc-tactical-strip';
+    this.tacStripEl = tacStrip;
 
     this.weaponEl = document.createElement('span');
     this.weaponEl.className = 'bc-tac-weapon';
@@ -1298,6 +1366,63 @@ export class BodycamOSD {
     // 6. Live Optics & Feel Calibration Drawer
     this.drawerEl = this.buildSettingsDrawer();
 
+    // 7. Always-Reachable Top-Left Quick Action Bar & Collapsible Tactical Toggles Panel
+    this.quickBarEl = document.createElement('div');
+    this.quickBarEl.className = 'bc-quick-bar';
+    this.quickBarEl.addEventListener('mousedown', (e) => e.stopPropagation());
+    this.quickBarEl.addEventListener('click', (e) => e.stopPropagation());
+
+    const deployQuickBtn = document.createElement('button');
+    deployQuickBtn.type = 'button';
+    deployQuickBtn.className = 'bc-quick-btn bc-quick-btn-accent';
+    deployQuickBtn.textContent = 'DEPLOY [M]';
+    deployQuickBtn.title = 'Open Map, Scale, Mode & Class Deploy Screen (M)';
+    deployQuickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleQuickToggles(false);
+      this.quickToggleCbs.onOpenDeploy?.();
+    });
+
+    this.quickTogglesBtn = document.createElement('button');
+    this.quickTogglesBtn.type = 'button';
+    this.quickTogglesBtn.className = 'bc-quick-btn';
+    this.quickTogglesBtn.textContent = 'TOGGLES ▾';
+    this.quickTogglesBtn.title = 'Open Quick Toggles Menu';
+    this.quickTogglesBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleQuickToggles();
+    });
+
+    const opticsQuickBtn = document.createElement('button');
+    opticsQuickBtn.type = 'button';
+    opticsQuickBtn.className = 'bc-quick-btn';
+    opticsQuickBtn.textContent = 'OPTICS [TAB]';
+    opticsQuickBtn.title = 'Open Optics & Feel Calibration Drawer (Tab)';
+    opticsQuickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleQuickToggles(false);
+      this.toggleSettingsDrawer();
+    });
+
+    this.quickHudBtn = document.createElement('button');
+    this.quickHudBtn.type = 'button';
+    this.quickHudBtn.className = 'bc-quick-btn';
+    this.quickHudBtn.textContent = 'HUD: FULL';
+    this.quickHudBtn.title = 'Toggle Full / Minimal HUD';
+    this.quickHudBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.quickToggleCbs.onToggleMinimalHud?.(!this.minimalHud);
+    });
+
+    this.quickBarEl.append(
+      deployQuickBtn,
+      this.quickTogglesBtn,
+      opticsQuickBtn,
+      this.quickHudBtn,
+    );
+
+    this.togglesPanelEl = this.buildQuickTogglesPanel();
+
     this.rootEl.append(
       this.vignetteEl,
       this.axonEl,
@@ -1309,6 +1434,8 @@ export class BodycamOSD {
       this.hitEl,
       this.dmgWrap,
       this.topLeftBarEl,
+      this.quickBarEl,
+      this.togglesPanelEl,
       this.pauseOverlayEl,
       this.drawerEl,
       this.ordnanceStripEl,
@@ -1318,6 +1445,7 @@ export class BodycamOSD {
     );
     this.container.appendChild(this.rootEl);
 
+    this.syncQuickTogglesUI();
     this.syncOverlayVisibility();
   }
 
@@ -1476,12 +1604,14 @@ export class BodycamOSD {
   public setTitleCallbacks(callbacks: {
     onEnter?: () => void;
     onQuickPlayCityRp?: () => void;
+    onPlayDowntownNyc?: (openDeploy?: boolean) => void;
     onSelectModeDestination?: (dest: 'rp' | 'zombie' | 'combat' | 'multiplayer') => void;
     onPairAdaptiveTriggers?: () => Promise<boolean> | void;
     onPlaystyleChange?: (pref: PlaystylePreference) => void;
   }): void {
     this.onTitleEnterCb = callbacks.onEnter ?? null;
     this.onQuickPlayCityRpCb = callbacks.onQuickPlayCityRp ?? null;
+    this.onPlayDowntownNycCb = callbacks.onPlayDowntownNyc ?? null;
     this.onSelectModeDestinationCb = callbacks.onSelectModeDestination ?? null;
     this.onPairAdaptiveTriggersCb = callbacks.onPairAdaptiveTriggers ?? null;
     this.onPlaystyleChangeCb = callbacks.onPlaystyleChange ?? null;
@@ -1616,6 +1746,7 @@ export class BodycamOSD {
       }
       this.renderGunsmithModal();
     }
+    this.syncOverlayVisibility();
     this.gunsmithOnOpenChange?.(open);
   }
 
@@ -2038,6 +2169,7 @@ export class BodycamOSD {
       this.bloomEl.style.opacity = '0';
       document.exitPointerLock?.();
     }
+    this.syncOverlayVisibility();
   }
 
   public setEnemyCount(alive: number, total: number): void {
@@ -2079,7 +2211,11 @@ export class BodycamOSD {
       if (this.drawerOpen) {
         this.drawerOpen = false;
       }
-    } else if (wasLocked && !this.onTitleScreen) {
+      if (this.togglesOpen) {
+        this.togglesOpen = false;
+        this.quickToggleCbs.onTogglesDrawerChange?.(false);
+      }
+    } else if (wasLocked && !this.onTitleScreen && !this.externalOverlayOpen && !this.togglesOpen && !this.drawerOpen && !this.gunsmithOpen) {
       this.openMenuWindow(this.getWindowForActiveMode());
       return;
     }
@@ -2087,13 +2223,80 @@ export class BodycamOSD {
     this.syncOverlayVisibility();
   }
 
+  public setBattlefieldMode(active: boolean): void {
+    if (this.disposed) return;
+    this.battlefieldMode = active;
+    this.syncOverlayVisibility();
+  }
+
+  public setExternalOverlayOpen(open: boolean): void {
+    if (this.disposed) return;
+    this.externalOverlayOpen = open;
+    if (open) {
+      this.togglesOpen = false;
+      this.drawerOpen = false;
+    }
+    this.syncOverlayVisibility();
+  }
+
+  public setMinimalHud(minimal: boolean): void {
+    if (this.disposed) return;
+    this.minimalHud = minimal;
+    this.quickTogglesState.minimalHud = minimal;
+    this.syncQuickTogglesUI();
+    this.syncOverlayVisibility();
+  }
+
+  public isPauseOverlayVisible(): boolean {
+    if (this.onTitleScreen || this.externalOverlayOpen) return false;
+    return !this.pointerLocked && !this.drawerOpen && !this.togglesOpen && !this.gunsmithOpen && !this.deathVisible;
+  }
+
+  public setQuickToggleCallbacks(callbacks: QuickToggleCallbacks): void {
+    this.quickToggleCbs = { ...this.quickToggleCbs, ...callbacks };
+  }
+
+  public setQuickTogglesState(partial: Partial<QuickTogglesState>): void {
+    if (this.disposed) return;
+    this.quickTogglesState = { ...this.quickTogglesState, ...partial };
+    if (typeof partial.minimalHud === 'boolean') {
+      this.minimalHud = partial.minimalHud;
+    }
+    this.syncQuickTogglesUI();
+  }
+
+  public toggleQuickToggles(force?: boolean): void {
+    if (this.disposed) return;
+    if (this.onTitleScreen || this.externalOverlayOpen) return;
+    const next = typeof force === 'boolean' ? force : !this.togglesOpen;
+    if (this.togglesOpen === next) return;
+    this.togglesOpen = next;
+    if (this.togglesOpen) {
+      this.drawerOpen = false;
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    }
+    this.quickToggleCbs.onTogglesDrawerChange?.(this.togglesOpen);
+    this.syncQuickTogglesUI();
+    this.syncOverlayVisibility();
+  }
+
+  public isQuickTogglesOpen(): boolean {
+    return this.togglesOpen;
+  }
+
   public toggleSettingsDrawer(force?: boolean): void {
     if (this.disposed) return;
     if (this.onTitleScreen) return;
     const next = typeof force === 'boolean' ? force : !this.drawerOpen;
     this.drawerOpen = next;
-    if (this.drawerOpen && document.pointerLockElement) {
-      document.exitPointerLock?.();
+    if (this.drawerOpen) {
+      this.togglesOpen = false;
+      this.quickToggleCbs.onTogglesDrawerChange?.(false);
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
     }
     this.syncOverlayVisibility();
   }
@@ -2124,15 +2327,262 @@ export class BodycamOSD {
     if (this.onTitleScreen) {
       this.drawerEl.classList.remove('bc-open');
       this.pauseOverlayEl.classList.add('bc-hidden');
-      this.topLeftBtn.classList.add('bc-hidden');
-      this.mapModePillBtn.classList.add('bc-hidden');
-      return;
+      this.togglesOpen = false;
     }
-    this.drawerEl.classList.toggle('bc-open', this.drawerOpen);
-    const showPause = !this.pointerLocked && !this.drawerOpen;
+
+    const showPause =
+      !this.onTitleScreen &&
+      !this.externalOverlayOpen &&
+      !this.pointerLocked &&
+      !this.drawerOpen &&
+      !this.togglesOpen &&
+      !this.gunsmithOpen &&
+      !this.deathVisible;
+
+    this.drawerEl.classList.toggle('bc-open', !this.onTitleScreen && !this.externalOverlayOpen && this.drawerOpen);
     this.pauseOverlayEl.classList.toggle('bc-hidden', !showPause);
-    this.topLeftBtn.classList.toggle('bc-hidden', this.pointerLocked || this.drawerOpen);
-    this.mapModePillBtn.classList.toggle('bc-hidden', this.drawerOpen);
+
+    // Hide legacy top-left bar (replaced cleanly by always-reachable quickBarEl)
+    this.topLeftBarEl.classList.add('bc-hud-suppressed');
+    this.topLeftBtn.classList.add('bc-hidden');
+    this.mapModePillBtn.classList.add('bc-hidden');
+
+    // Suppress ALL in-game HUD widgets whenever Title, Deploy, Pause, Gunsmith, or Death modal is open
+    const modalBlockingHud =
+      this.onTitleScreen ||
+      this.externalOverlayOpen ||
+      showPause ||
+      this.gunsmithOpen ||
+      this.deathVisible;
+
+    this.quickBarEl.classList.toggle('bc-hud-suppressed', modalBlockingHud || this.drawerOpen);
+    this.togglesPanelEl.classList.toggle(
+      'bc-open',
+      !modalBlockingHud && !this.drawerOpen && this.togglesOpen
+    );
+
+    // On Downtown NYC ('nyc'), BattlefieldHUD owns all four corners — hide duplicate legacy BodycamOSD overlays
+    const hideLegacyHud = modalBlockingHud || this.battlefieldMode;
+    this.axonEl.classList.toggle(
+      'bc-hud-suppressed',
+      hideLegacyHud || !this.settings.showOSD || this.minimalHud
+    );
+    this.rpStripEl.classList.toggle('bc-hud-suppressed', hideLegacyHud || this.minimalHud);
+    this.tacStripEl.classList.toggle('bc-hud-suppressed', hideLegacyHud);
+    this.ordnanceStripEl.classList.toggle('bc-hud-suppressed', hideLegacyHud || this.minimalHud);
+    this.adsPillEl.classList.toggle('bc-hud-suppressed', hideLegacyHud || this.minimalHud);
+    this.killFeedEl.classList.toggle('bc-hud-suppressed', hideLegacyHud);
+    this.hitEl.classList.toggle('bc-hud-suppressed', hideLegacyHud);
+    this.dmgWrap.classList.toggle('bc-hud-suppressed', hideLegacyHud);
+    this.dialogueFeedEl.classList.toggle('bc-hud-suppressed', modalBlockingHud || this.minimalHud);
+    this.bloomEl.classList.toggle('bc-hud-suppressed', modalBlockingHud);
+  }
+
+  private buildQuickTogglesPanel(): HTMLDivElement {
+    const panel = document.createElement('div');
+    panel.className = 'bc-toggles-panel';
+    panel.addEventListener('mousedown', (e) => e.stopPropagation());
+    panel.addEventListener('click', (e) => e.stopPropagation());
+
+    const head = document.createElement('div');
+    head.className = 'bc-qt-header';
+    const title = document.createElement('span');
+    title.className = 'bc-qt-title';
+    title.textContent = 'TACTICAL TOGGLES';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'bc-qt-close';
+    closeBtn.textContent = '✕';
+    closeBtn.title = 'Close Toggles';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleQuickToggles(false);
+    });
+    head.append(title, closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'bc-qt-body';
+
+    const makeSec = (label: string): HTMLDivElement => {
+      const sec = document.createElement('div');
+      sec.className = 'bc-qt-sec';
+      const lbl = document.createElement('div');
+      lbl.className = 'bc-qt-sec-label';
+      lbl.textContent = label;
+      sec.appendChild(lbl);
+      return sec;
+    };
+
+    const makeToggleBtn = (label: string, onClick: () => void): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bc-qt-btn';
+      btn.textContent = label;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onClick();
+      });
+      return btn;
+    };
+
+    // 1. Deploy & Navigation
+    const navSec = makeSec('DEPLOY & MENU');
+    const navGrid = document.createElement('div');
+    navGrid.className = 'bc-qt-grid-2';
+    const deployBtn = makeToggleBtn('MAP / SCALE [M]', () => {
+      this.toggleQuickToggles(false);
+      this.quickToggleCbs.onOpenDeploy?.();
+    });
+    deployBtn.classList.add('bc-qt-accent');
+    const titleBtn = makeToggleBtn('TITLE SCREEN', () => {
+      this.toggleQuickToggles(false);
+      this.quickToggleCbs.onOpenTitle?.();
+    });
+    navGrid.append(deployBtn, titleBtn);
+    navSec.appendChild(navGrid);
+
+    // 2. Visual & Optics
+    const visSec = makeSec('VISUAL & OPTICS');
+    const lensRow = document.createElement('div');
+    lensRow.className = 'bc-qt-grid-2';
+    this.qtPhotorealBtn = makeToggleBtn('PHOTOREAL NYC', () => {
+      this.quickToggleCbs.onTogglePhotoreal?.(true);
+    });
+    this.qtBodycamBtn = makeToggleBtn('BODYCAM LENS', () => {
+      this.quickToggleCbs.onTogglePhotoreal?.(false);
+    });
+    lensRow.append(this.qtPhotorealBtn, this.qtBodycamBtn);
+
+    const lightRow = document.createElement('div');
+    lightRow.className = 'bc-qt-grid-3';
+    const lightDefs: Array<{ id: BodycamSettings['lightingPreset']; label: string }> = [
+      { id: 'overcast_cqb', label: 'OVERCAST' },
+      { id: 'harsh_sun', label: 'HARSH SUN' },
+      { id: 'night_raid', label: 'NIGHT RAID' },
+    ];
+    for (const def of lightDefs) {
+      const btn = makeToggleBtn(def.label, () => {
+        this.quickToggleCbs.onSelectLighting?.(def.id);
+      });
+      this.qtLightingBtns.set(def.id, btn);
+      lightRow.appendChild(btn);
+    }
+
+    const hudRow = document.createElement('div');
+    hudRow.className = 'bc-qt-grid-2';
+    this.qtHudFullBtn = makeToggleBtn('HUD: FULL', () => {
+      this.quickToggleCbs.onToggleMinimalHud?.(false);
+    });
+    this.qtHudMinBtn = makeToggleBtn('HUD: MINIMAL', () => {
+      this.quickToggleCbs.onToggleMinimalHud?.(true);
+    });
+    hudRow.append(this.qtHudFullBtn, this.qtHudMinBtn);
+    visSec.append(lensRow, lightRow, hudRow);
+
+    // 3. Weapon & Gear
+    const wpnSec = makeSec('WEAPON & GEAR');
+    const gearRow = document.createElement('div');
+    gearRow.className = 'bc-qt-grid-3';
+    this.qtFlashlightBtn = makeToggleBtn('LIGHT [F]', () => {
+      this.quickToggleCbs.onToggleFlashlight?.();
+    });
+    this.qtLaserBtn = makeToggleBtn('LASER [L]', () => {
+      this.quickToggleCbs.onToggleLaser?.();
+    });
+    this.qtFireModeBtn = makeToggleBtn('AUTO [B]', () => {
+      this.quickToggleCbs.onToggleFireMode?.();
+    });
+    gearRow.append(this.qtFlashlightBtn, this.qtLaserBtn, this.qtFireModeBtn);
+
+    const opticRow = document.createElement('div');
+    opticRow.className = 'bc-qt-grid-4';
+    const opticDefs: Array<{ id: OpticType; label: string }> = [
+      { id: 'iron', label: 'IRON' },
+      { id: 'red_dot', label: 'DOT' },
+      { id: 'holo', label: 'HOLO' },
+      { id: 'scope', label: '3X' },
+    ];
+    for (const def of opticDefs) {
+      const btn = makeToggleBtn(def.label, () => {
+        this.quickToggleCbs.onSelectOptic?.(def.id);
+      });
+      this.qtOpticBtns.set(def.id, btn);
+      opticRow.appendChild(btn);
+    }
+    wpnSec.append(gearRow, opticRow);
+
+    // 4. Systems, Input & Audio
+    const sysSec = makeSec('SYSTEMS & AUDIO');
+    const drawerRow = document.createElement('div');
+    drawerRow.className = 'bc-qt-grid-2';
+    const gunsmithBtn = makeToggleBtn('GUNSMITH', () => {
+      this.toggleQuickToggles(false);
+      this.quickToggleCbs.onOpenGunsmith?.();
+    });
+    const controlsBtn = makeToggleBtn('CONTROLS', () => {
+      this.toggleQuickToggles(false);
+      this.quickToggleCbs.onOpenControls?.();
+    });
+    drawerRow.append(gunsmithBtn, controlsBtn);
+
+    const sysRow = document.createElement('div');
+    sysRow.className = 'bc-qt-grid-3';
+    this.qtTouchBtn = makeToggleBtn('TOUCH', () => {
+      this.quickToggleCbs.onToggleTouchControls?.(!this.quickTogglesState.touchControlsOn);
+    });
+    this.qtAudioBtn = makeToggleBtn('AUDIO', () => {
+      this.quickToggleCbs.onToggleAudioMute?.(!this.quickTogglesState.audioMuted);
+    });
+    this.qtAmbienceBtn = makeToggleBtn('AMBIENCE', () => {
+      this.quickToggleCbs.onToggleAmbience?.(!this.quickTogglesState.ambienceOn);
+    });
+    sysRow.append(this.qtTouchBtn, this.qtAudioBtn, this.qtAmbienceBtn);
+    sysSec.append(drawerRow, sysRow);
+
+    body.append(navSec, visSec, wpnSec, sysSec);
+    panel.append(head, body);
+    return panel;
+  }
+
+  private syncQuickTogglesUI(): void {
+    const s = this.quickTogglesState;
+    this.quickTogglesBtn.classList.toggle('bc-active', this.togglesOpen);
+    this.quickTogglesBtn.textContent = this.togglesOpen ? 'TOGGLES ▴' : 'TOGGLES ▾';
+    this.quickHudBtn.textContent = s.minimalHud ? 'HUD: MIN' : 'HUD: FULL';
+    this.quickHudBtn.classList.toggle('bc-active', s.minimalHud);
+
+    this.qtPhotorealBtn.classList.toggle('bc-active', s.photorealOptics);
+    this.qtBodycamBtn.classList.toggle('bc-active', !s.photorealOptics);
+
+    for (const [preset, btn] of this.qtLightingBtns) {
+      btn.classList.toggle('bc-active', preset === s.lightingPreset);
+    }
+
+    this.qtHudFullBtn.classList.toggle('bc-active', !s.minimalHud);
+    this.qtHudMinBtn.classList.toggle('bc-active', s.minimalHud);
+
+    this.qtFlashlightBtn.textContent = s.flashlightOn ? 'LIGHT: ON' : 'LIGHT: OFF';
+    this.qtFlashlightBtn.classList.toggle('bc-active', s.flashlightOn);
+
+    this.qtLaserBtn.textContent = s.laserOn ? 'LASER: ON' : 'LASER: OFF';
+    this.qtLaserBtn.classList.toggle('bc-active', s.laserOn);
+
+    this.qtFireModeBtn.textContent = s.fireMode === 'auto' ? 'FIRE: AUTO' : 'FIRE: SEMI';
+    this.qtFireModeBtn.classList.toggle('bc-active', s.fireMode === 'auto');
+
+    for (const [opt, btn] of this.qtOpticBtns) {
+      btn.classList.toggle('bc-active', opt === s.opticType);
+    }
+
+    this.qtTouchBtn.textContent = s.touchControlsOn ? 'TOUCH: ON' : 'TOUCH: OFF';
+    this.qtTouchBtn.classList.toggle('bc-active', s.touchControlsOn);
+
+    this.qtAudioBtn.textContent = s.audioMuted ? 'AUDIO: MUTE' : 'AUDIO: ON';
+    this.qtAudioBtn.classList.toggle('bc-active', !s.audioMuted);
+    this.qtAudioBtn.classList.toggle('bc-qt-warn', s.audioMuted);
+
+    this.qtAmbienceBtn.textContent = s.ambienceOn ? 'AMB: ON' : 'AMB: OFF';
+    this.qtAmbienceBtn.classList.toggle('bc-active', s.ambienceOn);
   }
 
   private requestFeedLock(): void {
@@ -2731,6 +3181,45 @@ export class BodycamOSD {
     // Compact Playstyle Matchmaking pill bar
     const playstyle = this.createPlaystyleBar('PLAYSTYLE MATCHMAKING');
 
+    // Featured DOWNTOWN NYC (BF6) 1-Click Play Card
+    const nycFeaturedCard = document.createElement('div');
+    nycFeaturedCard.className = 'bc-featured-nyc-card';
+
+    const nycMainBtn = document.createElement('button');
+    nycMainBtn.type = 'button';
+    nycMainBtn.className = 'bc-featured-nyc-main';
+    nycMainBtn.innerHTML = `
+      <div class="bc-featured-nyc-badges">
+        <span class="bc-featured-nyc-pill">FEATURED // BATTLEFIELD 6</span>
+        <span class="bc-featured-nyc-tag">100% ENTERABLE &amp; DESTRUCTIBLE</span>
+      </div>
+      <div class="bc-featured-nyc-head">
+        <span class="bc-featured-nyc-title">DOWNTOWN NYC (BF6)</span>
+        <span class="bc-featured-nyc-cta">PLAY NOW →</span>
+      </div>
+      <div class="bc-featured-nyc-sub">CONQUEST • DOMINATION • BREAKTHROUGH • REAL MILITARY SQUAD TACTICS</div>
+    `;
+    nycMainBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onTitleScreen = false;
+      this.syncOverlayVisibility();
+      this.onPlayDowntownNycCb?.(false);
+    });
+
+    const nycSetupBtn = document.createElement('button');
+    nycSetupBtn.type = 'button';
+    nycSetupBtn.className = 'bc-featured-nyc-setup';
+    nycSetupBtn.textContent = 'SCALE / MODE / CLASS';
+    nycSetupBtn.title = 'Customize Downtown NYC Scale, Mode, Class & Spawn Sector';
+    nycSetupBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onTitleScreen = false;
+      this.syncOverlayVisibility();
+      this.onPlayDowntownNycCb?.(true);
+    });
+
+    nycFeaturedCard.append(nycMainBtn, nycSetupBtn);
+
     // 4 Clean Mode Destination Buttons
     const destGrid = document.createElement('div');
     destGrid.className = 'bc-mode-hub-grid';
@@ -2833,7 +3322,7 @@ export class BodycamOSD {
 
     footer.append(gunsmithBtn, pairBtn, controlsBtn);
 
-    panel.append(telemetry, logoWrap, playstyle, destGrid, footer);
+    panel.append(telemetry, logoWrap, playstyle, nycFeaturedCard, destGrid, footer);
     screen.appendChild(panel);
     return screen;
   }

@@ -107,11 +107,12 @@ export interface WeaponState {
   adsBlend: number;
 }
 
-export type MapId = 'warehouse' | 'hotel' | 'forest' | 'city';
+export type MapId = 'nyc' | 'warehouse' | 'hotel' | 'forest' | 'city';
 
-export const MAP_ORDER: readonly MapId[] = ['city', 'warehouse', 'hotel', 'forest'];
+export const MAP_ORDER: readonly MapId[] = ['nyc', 'city', 'warehouse', 'hotel', 'forest'];
 
 export const MAP_LABELS: Record<MapId, string> = {
+  nyc: 'DOWNTOWN NYC (BF6)',
   city: 'DREADPORT CITY',
   warehouse: 'WAREHOUSE CQB',
   hotel: 'DREADVIEW HOTEL',

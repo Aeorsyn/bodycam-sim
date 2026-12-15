@@ -136,6 +136,7 @@ uniform float uFlashWhiteout;
 uniform float uConcuss;
 uniform float uLowHp;
 uniform float uSirenPulse;
+uniform float uPhotorealMix;  // 0 = classic Axon bodycam optics, 1 = crisp lifelike photorealistic optics
 
 varying vec2 vUv;
 
@@ -331,6 +332,17 @@ vec3 bodycamToneMap(vec3 x) {
   return clamp((v * (a * v + b)) / max(v * (c * v + d) + e, vec3(1e-5)), 0.0, 1.0);
 }
 
+// Calibrated ACES Filmic tone mapping (Narkowicz) — neutral blacks, smooth highlight rolloff, true PBR color
+vec3 acesFilmicToneMap(vec3 x) {
+  vec3 v = max(x, vec3(0.0));
+  const float a = 2.51;
+  const float b = 0.03;
+  const float c = 2.43;
+  const float d = 0.59;
+  const float e = 0.14;
+  return clamp((v * (a * v + b)) / max(v * (c * v + d) + e, vec3(1e-5)), 0.0, 1.0);
+}
+
 // Etched tactical BDC / mil-dot reticle with illuminated red center dot
 void applyScopeReticle(inout vec3 col, vec2 p, float aa, float lensMask, float scopeBlend) {
   float thinW = max(0.0022, aa * 0.85);
@@ -422,11 +434,12 @@ void main() {
   vec2 baseUv = distortUv(scanUv, effectiveFisheye, aspect, r2);
 
   // 2b. Outer-periphery wet-lens micro-droplet / condensation refraction
-  // Strictly zero obstruction in center 55%+ sight picture, damped in Focus ADS, gated by uQuality > 0.45
+  // Strictly zero obstruction in center 55%+ sight picture, damped in Focus ADS & disabled in crisp photoreal mode
   float wetPeriphR = length((vUv - 0.5) * vec2(1.84, 2.0));
   float wetLensWeight = smoothstep(0.58, 0.96, wetPeriphR)
                       * (1.0 - smoothstep(0.0, 0.85, uAdsBlend))
-                      * (1.0 - uScopeBlend);
+                      * (1.0 - uScopeBlend)
+                      * (1.0 - uPhotorealMix);
   float wetDropMask = 0.0;
   float wetDropRim = 0.0;
   vec2 wetDropNormal = vec2(0.0);
@@ -454,11 +467,11 @@ void main() {
     baseUv += (cRadDir * warpAmt) / vec2(aspect, 1.0);
   }
 
-  // Rounded housing corner mask for wide-angle lens look
+  // Rounded housing corner mask for wide-angle lens look (only engages in photoreal mode if fisheye is explicitly cranked up)
   vec2 edgeDist = abs(baseUv - 0.5) * 2.0;
   float maxEdge = max(edgeDist.x, edgeDist.y);
   float cornerRadius = length(max(edgeDist - vec2(0.84), vec2(0.0)));
-  float housingMask = 1.0 - smoothstep(0.14, 0.22, cornerRadius * mix(0.0, 1.0, smoothstep(0.05, 0.35, effectiveFisheye)));
+  float housingMask = 1.0 - smoothstep(0.14, 0.22, cornerRadius * mix(0.0, 1.0, smoothstep(mix(0.05, 0.30, uPhotorealMix), mix(0.35, 0.60, uPhotorealMix), effectiveFisheye)));
   float outOfBounds = 1.0 - smoothstep(0.992, 1.005, maxEdge);
   float frameMask = housingMask * outOfBounds;
 
@@ -818,23 +831,29 @@ void main() {
   vec3 bloom = clamp(texture2D(tBloom, uvG).rgb, vec3(0.0), vec3(16.0));
   float bloomLuma = dot(bloom, vec3(0.2126, 0.7152, 0.0722));
 
-  // 5a. Depth-based atmospheric aerial perspective (cool slate-blue in shadows/distance + warm bloom scatter)
+  // 5a. Depth-based atmospheric aerial perspective (bodycam cool slate vs crisp daylight Rayleigh scatter)
   if (!isSky) {
-    float hazeDist = max(zC - 4.5, 0.0);
-    float atmoFactor = clamp((1.0 - exp(-hazeDist * 0.0115)) * 0.34, 0.0, 0.36) * mix(1.0, 0.72, uScopeBlend);
+    float hazeStart = mix(4.5, 18.0, uPhotorealMix);
+    float hazeDist = max(zC - hazeStart, 0.0);
+    float hazeDensity = mix(0.0115, 0.0042, uPhotorealMix);
+    float hazeCap = mix(0.34, 0.16, uPhotorealMix);
+    float atmoFactor = clamp((1.0 - exp(-hazeDist * hazeDensity)) * hazeCap, 0.0, 0.36) * mix(1.0, 0.72, uScopeBlend);
     if (atmoFactor > 0.002) {
       // Normalize cool distance scatter by exposure and damp in high-ISO dark forests to prevent muddy grey washout
       float darkAtmoDamp = 1.0 / (1.0 + max(uExposure - 1.25, 0.0) * 0.55);
-      vec3 coolHaze = (vec3(0.068, 0.098, 0.148) * darkAtmoDamp) / max(uExposure, 0.45);
-      vec3 warmScatter = bloom * vec3(1.15, 0.96, 0.76) * 0.38;
+      vec3 bodycamHaze = (vec3(0.068, 0.098, 0.148) * darkAtmoDamp) / max(uExposure, 0.45);
+      vec3 photorealHaze = vec3(0.38, 0.48, 0.62) / max(uExposure, 0.65);
+      vec3 coolHaze = mix(bodycamHaze, photorealHaze, uPhotorealMix);
+      vec3 warmScatter = bloom * vec3(1.15, 0.96, 0.76) * mix(0.38, 0.22, uPhotorealMix);
       sceneCol = mix(sceneCol, coolHaze + warmScatter, atmoFactor);
       // Subtle forward scattering of bright light sources through distant air
-      sceneCol += bloom * vec3(1.08, 0.94, 0.80) * (atmoFactor * 0.22);
+      sceneCol += bloom * vec3(1.08, 0.94, 0.80) * (atmoFactor * mix(0.22, 0.14, uPhotorealMix));
     }
   }
 
   // Core 1/4-res highlight bloom + muzzle flash & flashbang overexposure bloom boost
-  sceneCol += bloom * (0.46 + uMuzzleFlash * 0.75 + clamp(uFlashWhiteout, 0.0, 1.0) * 1.45);
+  float baseBloomWeight = mix(0.46, 0.24, uPhotorealMix);
+  sceneCol += bloom * (baseBloomWeight + uMuzzleFlash * 0.72 + clamp(uFlashWhiteout, 0.0, 1.0) * 1.45);
 
   // Filmic optical halation (warm amber-red scatter halo around ultra-bright specular/neon/muzzle highlights)
   vec3 halSample = bloom;
@@ -848,7 +867,9 @@ void main() {
   }
   float halLuma = dot(halSample, vec3(0.2126, 0.7152, 0.0722));
   float halationGate = smoothstep(0.45, 2.2, halLuma + uMuzzleFlash * 0.65);
-  vec3 halationCol = halSample * vec3(1.18, 0.42, 0.16) * halationGate * (0.22 + uMuzzleFlash * 0.28) * (1.0 - uScopeBlend * 0.45);
+  vec3 halationCol = halSample * vec3(1.18, 0.42, 0.16) * halationGate
+                   * (mix(0.22, 0.07, uPhotorealMix) + uMuzzleFlash * 0.26)
+                   * (1.0 - uScopeBlend * 0.45);
   sceneCol += halationCol;
   float halationEnergy = dot(halationCol, vec3(0.2126, 0.7152, 0.0722));
 
@@ -869,7 +890,7 @@ void main() {
     streak /= max(sw, 1e-3);
     float sLuma = dot(streak, vec3(0.2126, 0.7152, 0.0722));
     float streakGate = smoothstep(0.6, 2.5, sLuma + uMuzzleFlash * 0.8);
-    sceneCol += streak * vec3(0.55, 0.78, 1.15) * streakGate * 0.55 * (1.0 - uScopeBlend * 0.7);
+    sceneCol += streak * vec3(0.55, 0.78, 1.15) * streakGate * mix(0.55, 0.14, uPhotorealMix) * (1.0 - uScopeBlend * 0.7);
     flareEnergy += sLuma * streakGate;
 
     vec2 gDir = vec2(0.5) - uvG;
@@ -884,16 +905,18 @@ void main() {
       float edgeFall = 1.0 - smoothstep(0.35, 0.75, length((gUv - 0.5) * vec2(aspect, 1.0)));
       ghosts += gs * gGate * edgeFall * (g == 1 ? vec3(0.7, 1.0, 0.8) : vec3(1.0, 0.75, 0.55));
     }
-    sceneCol += ghosts * 0.07 * (1.0 - uAdsBlend * 0.5) * (1.0 - uScopeBlend);
+    sceneCol += ghosts * mix(0.07, 0.025, uPhotorealMix) * (1.0 - uAdsBlend * 0.5) * (1.0 - uScopeBlend);
     flareEnergy += dot(ghosts, vec3(0.333)) * 0.5;
   }
 
   // Subtle polycarbonate lens cover smudge, outer-ring micro-scratches & dust illuminated by bright sources
+  float bodycamWeight = 1.0 - uPhotorealMix;
   float smudge = valueNoise(vUv * vec2(7.0 * aspect, 7.0) + vec2(1.3, 4.7)) * 0.65
                + valueNoise(vUv * vec2(21.0 * aspect, 21.0) + vec2(8.1, 2.4)) * 0.35;
   float outerRingMask = smoothstep(0.36, 0.94, wetPeriphR);
   float adsLensDamp = (1.0 - smoothstep(0.0, 0.85, uAdsBlend) * 0.82)
-                    * (1.0 - smoothstep(0.0, 0.60, uScopeBlend) * 0.88);
+                    * (1.0 - smoothstep(0.0, 0.60, uScopeBlend) * 0.88)
+                    * mix(0.12, 1.0, bodycamWeight);
   float lightScatterEnergy = clamp(bloomLuma * 0.88 + halLuma * 0.40 + uMuzzleFlash * 0.48 + flareEnergy * 0.52, 0.0, 1.45);
   // Source-colored scatter tint so flashlights, neon signs, flares & muzzle flashes tint the polycarbonate cover authentically
   vec3 sourceCol = bloom + halSample * 0.45;
@@ -908,7 +931,7 @@ void main() {
   float dustSpecks = smoothstep(0.965, 0.995, hash12(floor(vUv * uResolution * 0.25)));
   float dirtyLens = (smoothstep(0.45, 0.88, smudge) * 0.085 + dustSpecks * 0.05) * lightScatterEnergy;
 
-  if (uQuality > 0.35 && lightScatterEnergy > 0.02 && outerRingMask > 0.005) {
+  if (uQuality > 0.35 && bodycamWeight > 0.05 && lightScatterEnergy > 0.02 && outerRingMask > 0.005) {
     vec2 lensPos = (vUv - 0.5) * vec2(aspect, 1.0);
     // Fine hair-thin polycarbonate wipe micro-scratches along two diagonal axes (zero pow, NaN-proof)
     vec2 scUvA = vec2(dot(lensPos, vec2(0.883, 0.469)) * 34.0, dot(lensPos, vec2(-0.469, 0.883)) * 4.2) + vec2(3.1, 7.4);
@@ -946,75 +969,78 @@ void main() {
   }
 
   // 6. Apply auto-exposure + subtle muzzle flash & flashbang overexposure pulse
-  float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * 0.42 + clamp(uFlashWhiteout, 0.0, 1.0) * 2.4);
+  float effectiveExposure = uExposure * (1.0 + uMuzzleFlash * mix(0.42, 0.28, uPhotorealMix) + clamp(uFlashWhiteout, 0.0, 1.0) * 2.4);
   vec3 hdrCol = sceneCol * effectiveExposure;
 
-  // Filmic highlight rolloff & sensor clipping knee on extreme brights (real small-sensor behavior)
+  // Filmic highlight rolloff & sensor clipping knee on extreme brights
   float hdrLuma = max(dot(hdrCol, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-  // Smooth chroma-preserving upper-shoulder compression so wet puddles & flashlight beams retain crisp tonal gradations
-  if (hdrLuma > 1.25) {
-    float over = hdrLuma - 1.25;
-    float rolledLuma = 1.25 + over / (1.0 + over * 0.22);
+  // Smooth chroma-preserving upper-shoulder compression so sunlight speculars & blasts never blow out harshly
+  float kneeStart = mix(1.25, 1.45, uPhotorealMix);
+  if (hdrLuma > kneeStart) {
+    float over = hdrLuma - kneeStart;
+    float rolledLuma = kneeStart + over / (1.0 + over * mix(0.22, 0.16, uPhotorealMix));
     hdrCol *= rolledLuma / max(hdrLuma, 1e-5);
     hdrLuma = rolledLuma;
   }
   float clipMix = smoothstep(2.05, 4.9, hdrLuma);
-  // Preserve subtle warm brass/halogen core before desaturating toward sensor white
+  // Preserve subtle warm brass/sunlight core before desaturating toward peak white
   vec3 warmPeak = vec3(hdrLuma) * mix(vec3(1.04, 1.0, 0.95), vec3(1.0), smoothstep(3.1, 5.8, hdrLuma));
-  hdrCol = mix(hdrCol, warmPeak, clipMix * 0.62);
+  hdrCol = mix(hdrCol, warmPeak, clipMix * mix(0.62, 0.45, uPhotorealMix));
 
-  // Tone map to display range
-  vec3 col = bodycamToneMap(hdrCol);
+  // Tone map to display range: calibrated ACES Filmic in photoreal mode, gritty CMOS curve in bodycam mode
+  vec3 col = mix(bodycamToneMap(hdrCol), acesFilmicToneMap(hdrCol), uPhotorealMix);
 
-  // Dark-scene & flashlight dynamic range: crisp wet highlights, deep shadow rolloff, subtle blue-slate floor
+  // Dynamic range & color science: lifelike PBR fidelity in photoreal mode vs gritty slate bodycam
   float mappedLuma = max(dot(col, vec3(0.2126, 0.7152, 0.0722)), 0.0);
-  // Preserve saturation on flashlight-lit surfaces, brass flashes & wet speculars while keeping shadows gritty
-  float satKeep = mix(0.86, 0.96, smoothstep(0.14, 0.72, mappedLuma));
+  float bodycamSat = mix(0.86, 0.96, smoothstep(0.14, 0.72, mappedLuma));
+  float satKeep = mix(bodycamSat, 1.02, uPhotorealMix);
   col = mix(vec3(mappedLuma), col, satKeep);
 
   float shadowWeight = 1.0 - smoothstep(0.015, 0.36, mappedLuma);
-  // Deepen muddy lower-midtoe slightly so pitch-dark forests stay atmospheric without grey washout
-  col = mix(col, pow(max(col, vec3(1e-6)), vec3(1.085)), shadowWeight * 0.44);
-  // Subtle cool blue-slate shadow color science (anchored so pure black stays deep charcoal-slate)
-  col *= mix(vec3(1.0), vec3(0.93, 0.98, 1.07), shadowWeight * 0.65);
-  col += vec3(0.0004, 0.0010, 0.0021) * shadowWeight;
+  if (bodycamWeight > 0.01) {
+    // Deepen muddy lower-midtoe slightly for classic bodycam dark scenes
+    col = mix(col, pow(max(col, vec3(1e-6)), vec3(1.085)), shadowWeight * 0.44 * bodycamWeight);
+    // Subtle cool blue-slate shadow color science
+    col *= mix(vec3(1.0), vec3(0.93, 0.98, 1.07), shadowWeight * 0.65 * bodycamWeight);
+    col += vec3(0.0004, 0.0010, 0.0021) * shadowWeight * bodycamWeight;
+  }
   // Wet specular shoulder depth & filmic micro-contrast S-curve
   col = clamp(col, 0.0, 1.0);
   if (uQuality > 0.25) {
-    // Crisp specular separation on wet puddles & metallic glints with smooth rolloff before clip
+    // Crisp specular separation on sunlight reflections & metallic glints with smooth rolloff before clip
     float wetHi = smoothstep(0.44, 0.86, mappedLuma) * (1.0 - smoothstep(0.88, 0.985, mappedLuma));
     float localSat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
-    float specBoost = wetHi * (0.052 - localSat * 0.015);
+    float specBoost = wetHi * (mix(0.052, 0.028, uPhotorealMix) - localSat * 0.015);
     col = clamp(col + col * max(specBoost, 0.0), 0.0, 1.0);
   }
-  col = mix(col, col * col * (3.0 - 2.0 * col), 0.18);
+  col = mix(col, col * col * (3.0 - 2.0 * col), mix(0.18, 0.05, uPhotorealMix));
 
   // Linear -> sRGB encoding (NaN-safe pow base)
   col = pow(max(col, vec3(1e-7)), vec3(1.0 / 2.2));
 
-  // 7. Fine-grained Luminance-dependent High-ISO Sensor Noise (quasi-Gaussian, preserves texture crispness)
+  // 7. Fine-grained Luminance-dependent Sensor Micro-Grain (clean filmic grain in photoreal, high-ISO CMOS in bodycam)
   if (uIsoNoise > 0.001) {
     float srgbLuma = dot(col, vec3(0.299, 0.587, 0.114));
-    float shadowMask = pow(max(1.0 - smoothstep(0.04, 0.86, srgbLuma), 1e-6), 1.75);
+    float shadowMask = pow(max(1.0 - smoothstep(0.04, 0.86, srgbLuma), 1e-6), mix(1.75, 1.35, uPhotorealMix));
     // Boost noise when auto-exposure lifts dark scenes (high ISO gain)
-    float isoGain = clamp(uExposure * 0.72, 0.55, 2.35);
+    float isoGain = clamp(uExposure * 0.72, 0.55, mix(2.35, 1.35, uPhotorealMix));
 
     vec2 pixelCoord = floor(gl_FragCoord.xy);
     float timeSeed = fract(uTime * 23.976) * 517.3;
-    // Triangular distribution for finer, less blotchy CMOS grain
+    // Triangular distribution for finer, less blotchy grain
     float lumaGrain = (hash12(pixelCoord + timeSeed) + hash12(pixelCoord + timeSeed * 1.61 + 19.7) - 1.0) * 1.35;
     vec3 fineChroma = (hash32(pixelCoord + timeSeed * 1.37) - 0.5) * 2.0;
     vec3 coarseChroma = (hash32(floor(pixelCoord * 0.5) + timeSeed * 1.37) - 0.5) * 2.0;
     vec3 chromaGrain = mix(fineChroma, coarseChroma, 0.25);
 
     float adsGrainScale = mix(1.0, 0.74, uAdsBlend);
-    float noiseAmp = uIsoNoise * 0.115 * shadowMask * isoGain * adsGrainScale;
+    float noiseAmp = uIsoNoise * mix(0.115, 0.065, uPhotorealMix) * shadowMask * isoGain * adsGrainScale;
     col += vec3(lumaGrain) * noiseAmp;
-    col += chromaGrain * (noiseAmp * 0.34);
+    col += chromaGrain * (noiseAmp * mix(0.34, 0.06, uPhotorealMix));
   }
 
-  // 7b. Temporal shimmer, hot pixels and mild H.264-style macroblock / banding in dark areas
-  {
+  // 7b. Temporal shimmer, hot pixels and mild H.264-style macroblock / banding (classic bodycam mode only)
+  if (bodycamWeight > 0.05) {
     vec2 pxc = floor(gl_FragCoord.xy);
     float lumaS = dot(col, vec3(0.299, 0.587, 0.114));
     float darkW = 1.0 - smoothstep(0.05, 0.38, lumaS);
@@ -1024,12 +1050,12 @@ void main() {
       // Low-frequency per-block luminance shimmer (temporal noise reduction residue)
       vec2 blk4 = floor(pxc / 4.0);
       float shimmer = hash12(blk4 + frameIdx * 7.13) - 0.5;
-      col += vec3(shimmer) * 0.012 * uIsoNoise * darkW;
+      col += vec3(shimmer) * 0.012 * uIsoNoise * darkW * bodycamWeight;
 
       // Sensor hot pixels (fixed positions, faintly flickering)
       float hp = hash12(pxc * 1.37 + 91.7);
       float hot = step(0.99993, hp) * (0.45 + 0.55 * hash12(vec2(frameIdx, hp * 977.0)));
-      col += vec3(hot * 0.30, hot * 0.26, hot * 0.34) * uIsoNoise * (0.4 + darkW);
+      col += vec3(hot * 0.30, hot * 0.26, hot * 0.34) * uIsoNoise * (0.4 + darkW) * bodycamWeight;
     }
 
     if (uQuality > 0.5) {
@@ -1039,7 +1065,7 @@ void main() {
       float levels = 56.0;
       float dith = hash12(pxc + frameIdx) - 0.5;
       vec3 quant = floor((col + dc) * levels + 0.5 + dith * 0.35) / levels;
-      col = mix(col, quant, darkW * darkW * 0.65);
+      col = mix(col, quant, darkW * darkW * 0.65 * bodycamWeight);
     }
   }
 
@@ -1166,8 +1192,9 @@ export class BodycamPostProcess {
 
   private readonly lumaBuffer: Uint8Array;
   private lumaReadTimer = 1.0; // Force immediate read on first frame
-  private currentExposure = 1.05;
-  private targetExposure = 1.05;
+  private currentExposure = 1.0;
+  private targetExposure = 1.0;
+  private photorealMode = false;
   private rtWidth = 1;
   private rtHeight = 1;
   private disposed = false;
@@ -1306,6 +1333,7 @@ export class BodycamPostProcess {
         uConcuss: { value: 0 },
         uLowHp: { value: 0 },
         uSirenPulse: { value: 0 },
+        uPhotorealMix: { value: 0 },
       },
       depthTest: false,
       depthWrite: false,
@@ -1314,6 +1342,21 @@ export class BodycamPostProcess {
     this.quadMesh = new THREE.Mesh(this.quadGeom, this.compositeMat);
     this.quadMesh.frustumCulled = false;
     this.quadScene.add(this.quadMesh);
+  }
+
+  /**
+   * Switches between crisp lifelike photorealistic optical grading (ACES Filmic, clean micro-grain,
+   * natural daylight aerial perspective, zero H.264/polycarbonate degradation) and classic Axon bodycam optics.
+   */
+  public setPhotorealMode(enabled: boolean): void {
+    this.photorealMode = enabled;
+    this.bloomExtractMat.uniforms.uThreshold.value = enabled ? 1.08 : 0.95;
+    this.compositeMat.uniforms.uPhotorealMix.value = enabled ? 1.0 : 0.0;
+    this.lumaReadTimer = 1.0; // Re-meter exposure cleanly on next frame
+  }
+
+  public isPhotorealMode(): boolean {
+    return this.photorealMode;
   }
 
   public resize(width: number, height: number): void {
@@ -1391,9 +1434,11 @@ export class BodycamPostProcess {
       this.sampleSceneExposure(settings.exposureBias, muzzleFlashIntensity);
     }
 
-    // Asymmetric CMOS AGC smoothing: faster to darken on bright glare, slower to lift shadows
-    const muzzleDuck = muzzleFlashIntensity > 0.05 ? 1.0 - muzzleFlashIntensity * 0.35 : 1.0;
-    const desiredExposure = THREE.MathUtils.clamp(this.targetExposure * muzzleDuck, 0.22, 4.8);
+    // Asymmetric AGC smoothing: faster to darken on bright glare, slower to lift shadows
+    const muzzleDuck = muzzleFlashIntensity > 0.05 ? 1.0 - muzzleFlashIntensity * (this.photorealMode ? 0.22 : 0.35) : 1.0;
+    const expMin = this.photorealMode ? 0.45 : 0.22;
+    const expMax = this.photorealMode ? 2.15 : 4.8;
+    const desiredExposure = THREE.MathUtils.clamp(this.targetExposure * muzzleDuck, expMin, expMax);
     const baseSpeed = Math.max(0.2, settings.autoExposureSpeed);
     const adaptRate =
       desiredExposure < this.currentExposure ? baseSpeed * 1.95 : baseSpeed * 1.1;
@@ -1406,7 +1451,7 @@ export class BodycamPostProcess {
     const scopeBlend = isScope ? THREE.MathUtils.smoothstep(adsBlend, 0.35, 0.92) : 0;
     const focusVignetteBlend = isScope ? 0 : adsBlend;
 
-    // Pass 3: Final Bodycam Optics & Sensor Composite to screen
+    // Pass 3: Final Optics & Sensor Composite to screen
     const u = this.compositeMat.uniforms;
     u.tScene.value = this.sceneTarget.texture;
     u.tBloom.value = this.bloomTargetA.texture;
@@ -1424,6 +1469,7 @@ export class BodycamPostProcess {
     u.uScopeBlend.value = scopeBlend;
     u.uFocusVignetteBlend.value = focusVignetteBlend;
     u.tDepth.value = this.sceneTarget.depthTexture;
+    u.uPhotorealMix.value = this.photorealMode ? 1.0 : 0.0;
 
     const rawFlash = traumaState?.flashWhiteout ?? 0;
     const rawConcuss = traumaState?.concussAmount ?? 0;
@@ -1543,11 +1589,13 @@ export class BodycamPostProcess {
     const avgLuma = Math.pow(2, avgLogLuma);
 
     // Slight highlight protection when large bright windows/lights dominate frame
-    const highlightDamp = 1.0 + avgPeak * 0.75 + muzzleFlashIntensity * 1.4;
-    const keyValue = 0.25;
+    const highlightDamp = 1.0 + avgPeak * (this.photorealMode ? 0.55 : 0.75) + muzzleFlashIntensity * 1.4;
+    const keyValue = this.photorealMode ? 0.19 : 0.25;
     const biasMult = Math.pow(2, exposureBias);
     const rawExposure = (keyValue / Math.max(avgLuma * highlightDamp, 0.014)) * biasMult;
 
-    this.targetExposure = THREE.MathUtils.clamp(rawExposure, 0.22, 4.8);
+    this.targetExposure = this.photorealMode
+      ? THREE.MathUtils.clamp(rawExposure, 0.45, 2.15)
+      : THREE.MathUtils.clamp(rawExposure, 0.22, 4.8);
   }
 }

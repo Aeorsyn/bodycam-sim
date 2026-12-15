@@ -1545,6 +1545,12 @@ export class OrdnanceSystem {
     return true;
   }
 
+  setLoadout(fragCount: number, flashCount: number, c4Count: number): void {
+    this.fragCount = Math.max(0, Math.round(fragCount));
+    this.flashCount = Math.max(0, Math.round(flashCount));
+    this.c4Count = Math.max(0, Math.round(c4Count));
+  }
+
   reset(): void {
     this.fragCount = INITIAL_FRAG_COUNT;
     this.flashCount = INITIAL_FLASH_COUNT;

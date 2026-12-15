@@ -199,6 +199,12 @@ export class WeaponRig {
   // Wall-proximity pullback state (0 = clear, 1 = pressed close to wall)
   private wallProximity = 0;
 
+  // Eye-level photorealistic ergonomics mode (true = human eye height ~1.65m / ~78 deg FOV; false = chest bodycam)
+  private eyeLevelMode = false;
+  private tacSprintRaise = 0;
+  private tacSlideCant = 0;
+  private tacVaultDip = 0;
+
   // Smooth rig pose & recoil springs
   private aimBlend = 0;
   private adsBlend = 0;
@@ -284,6 +290,29 @@ export class WeaponRig {
       tracker
     );
     this.plateCarrierGroup = buildPlateCarrier(this.rigRoot, weaponMats, tracker);
+
+    // Ensure first-person weapon, hands, gloves, and sleeves receive world shadows & crisp PMREM IBL
+    const configureFirstPersonPbr = (group: THREE.Object3D): void => {
+      group.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+            if (m.metalness >= 0.5) {
+              m.envMapIntensity = Math.max(m.envMapIntensity ?? 1.0, 1.15);
+            } else {
+              // Natural matte cloth/glove/skin dielectric reflection response
+              m.envMapIntensity = Math.min(m.envMapIntensity ?? 0.85, 0.85);
+            }
+          }
+        }
+      });
+    };
+    configureFirstPersonPbr(this.pistolGroup);
+    configureFirstPersonPbr(this.carbineGroup);
+    configureFirstPersonPbr(this.plateCarrierGroup);
 
     this.weaponPivot.add(this.pistolGroup);
     this.weaponPivot.add(this.carbineGroup);
@@ -531,7 +560,10 @@ export class WeaponRig {
       this.smokePuffs[i].sprite.visible = false;
     }
 
-    this.plateCarrierGroup.visible = true;
+    this.tacSprintRaise = 0;
+    this.tacSlideCant = 0;
+    this.tacVaultDip = 0;
+    this.plateCarrierGroup.visible = !this.eyeLevelMode;
     this.applyActiveWeaponVisibility();
     this.applyActiveOpticVisibility();
   }
@@ -574,9 +606,40 @@ export class WeaponRig {
     this.pendingLightToggle = true;
   }
 
+  public setFlashlightEnabled(enabled: boolean): void {
+    this.flashlightOn = enabled;
+  }
+
   public toggleLaser(): void {
     this.laserOn = !this.laserOn;
     this.pendingLightToggle = true;
+  }
+
+  /**
+   * Switches between natural human eye-level shoulder/cheek-weld ergonomics (~78 deg FOV)
+   * and chest-mounted wide-angle bodycam ergonomics (~106 deg FOV).
+   */
+  public setEyeLevelMode(enabled: boolean): void {
+    this.eyeLevelMode = enabled;
+    this.applyActiveWeaponVisibility();
+  }
+
+  /**
+   * Feeds BF6 TacticalMovement feel offsets (tac-sprint rifle raise, crouch-slide cant, mantle/vault dip).
+   */
+  public setTacticalFeelOffsets(sprintRaise: number, slideCant: number, vaultDip: number): void {
+    this.tacSprintRaise = THREE.MathUtils.clamp(sprintRaise, 0, 1);
+    this.tacSlideCant = THREE.MathUtils.clamp(slideCant, -1, 1);
+    this.tacVaultDip = THREE.MathUtils.clamp(vaultDip, 0, 1);
+  }
+
+  /**
+   * Imparts a heavy shoulder-fired recoil kick (e.g. RPG-7 launch) onto the weapon rig springs.
+   */
+  public triggerHeavyRecoil(pitchKick = 2.6, zKick = 1.6): void {
+    this.recoilZVel += zKick;
+    this.recoilPitchVel += pitchKick;
+    this.recoilRollVel += (Math.random() - 0.5) * 2.4;
   }
 
   public switchWeapon(type: 'pistol' | 'carbine'): void {
@@ -877,7 +940,7 @@ export class WeaponRig {
     const hideWeapon = this.stripped || hideForScope;
     this.pistolGroup.visible = !hideWeapon && isPistol;
     this.carbineGroup.visible = !hideWeapon && !isPistol;
-    this.plateCarrierGroup.visible = !hideForScope;
+    this.plateCarrierGroup.visible = !hideForScope && !this.eyeLevelMode;
 
     const anchors = this.getActiveAnchors();
     this.flashlight.position.copy(anchors.light.position);
@@ -1138,32 +1201,44 @@ export class WeaponRig {
     this.slideKick = Math.max(0, this.slideKick - dt * 15);
 
     // Base hipfire vs RMB canted CQB point-aim pose
+    // Eye-level mode places the carbine buttstock naturally in the right shoulder pocket & pistol in high isosceles ready;
+    // chest-cam mode keeps the classic lower-center Axon perspective.
     const isPistol = this.weaponType === 'pistol';
-    const hipX = isPistol ? 0.055 : 0.072;
-    const hipY = isPistol ? -0.145 : -0.155;
-    const hipZ = isPistol ? -0.34 : -0.31;
+    const hipX = this.eyeLevelMode ? (isPistol ? 0.082 : 0.112) : isPistol ? 0.055 : 0.072;
+    const hipY = this.eyeLevelMode ? (isPistol ? -0.130 : -0.132) : isPistol ? -0.145 : -0.155;
+    const hipZ = this.eyeLevelMode ? (isPistol ? -0.385 : -0.340) : isPistol ? -0.34 : -0.31;
 
-    const aimX = isPistol ? 0.014 : 0.022;
-    const aimY = isPistol ? -0.092 : -0.102;
-    const aimZ = isPistol ? -0.365 : -0.335;
-    const aimCantRoll = isPistol ? 0.42 : 0.44; // ~24-25 deg inward CQB cant
+    const aimX = this.eyeLevelMode ? (isPistol ? 0.022 : 0.032) : isPistol ? 0.014 : 0.022;
+    const aimY = this.eyeLevelMode ? (isPistol ? -0.078 : -0.088) : isPistol ? -0.092 : -0.102;
+    const aimZ = this.eyeLevelMode ? (isPistol ? -0.365 : -0.335) : isPistol ? -0.365 : -0.335;
+    const aimCantRoll = this.eyeLevelMode
+      ? isPistol
+        ? 0.26
+        : 0.28 // ~15-16 deg natural tactical cant
+      : isPistol
+        ? 0.42
+        : 0.44; // ~24-25 deg inward CQB chest-cam cant
 
     let posX = THREE.MathUtils.lerp(hipX, aimX, this.aimBlend);
     let posY = THREE.MathUtils.lerp(hipY, aimY, this.aimBlend);
     let posZ = THREE.MathUtils.lerp(hipZ, aimZ, this.aimBlend);
 
     let rotX = 0;
-    let rotY = 0;
-    let rotZ = THREE.MathUtils.lerp(0.05, aimCantRoll, this.aimBlend);
+    // Slight natural inward shoulder-pocket convergence so barrel points straight downrange at hipfire
+    let rotY = this.eyeLevelMode && !isPistol ? THREE.MathUtils.lerp(0.022, 0.008, this.aimBlend) : 0;
+    let rotZ = THREE.MathUtils.lerp(this.eyeLevelMode ? 0.03 : 0.05, aimCantRoll, this.aimBlend);
 
-    // Focused ADS down active optic: blend directly into eye-line adsOffsets with zero cant roll
+    // Focused ADS down active optic: blend directly into eye-line cheek-weld adsOffsets with zero cant roll
     if (this.adsBlend > 0.0005) {
       const adsOffset = isPistol
         ? this.pistolParts.adsOffsets[this.opticType]
         : this.carbineParts.adsOffsets[this.opticType];
+      // Slight forward eye-relief margin in natural 78 deg FOV so optic housing frames cleanly without near-clipping
+      const eyeReliefZ = this.eyeLevelMode && this.opticType !== 'scope' ? -0.022 : 0;
       posX = THREE.MathUtils.lerp(posX, adsOffset.x, this.adsBlend);
       posY = THREE.MathUtils.lerp(posY, adsOffset.y, this.adsBlend);
-      posZ = THREE.MathUtils.lerp(posZ, adsOffset.z, this.adsBlend);
+      posZ = THREE.MathUtils.lerp(posZ, adsOffset.z + eyeReliefZ, this.adsBlend);
+      rotY = THREE.MathUtils.lerp(rotY, 0, this.adsBlend);
       rotZ = THREE.MathUtils.lerp(rotZ, 0, this.adsBlend);
     }
 
@@ -1172,7 +1247,7 @@ export class WeaponRig {
     const hideWeapon = this.stripped || hideForScope;
     this.pistolGroup.visible = !hideWeapon && isPistol;
     this.carbineGroup.visible = !hideWeapon && !isPistol;
-    this.plateCarrierGroup.visible = !hideForScope;
+    this.plateCarrierGroup.visible = !hideForScope && !this.eyeLevelMode;
 
     // Holster / draw drop & tilt
     const switchDrop = this.isHolstering
@@ -1191,12 +1266,17 @@ export class WeaponRig {
     rotY += this.smoothFreeYaw * freeAimScale;
     rotX += this.smoothFreePitch * freeAimScale;
 
-    // Breathing & locomotion figure-8 weapon sway (heavily stabilized under focused ADS)
+    // Anatomical figure-8 respiratory + subtle pulse sway & locomotion bob (stabilized on ADS cheek-weld)
     const shake = Math.max(0.25, settings.cameraShakeScale);
     const cantSwayDamp = THREE.MathUtils.lerp(1.0, 0.42, this.aimBlend);
-    const swayDamp = THREE.MathUtils.lerp(cantSwayDamp, 0.14, this.adsBlend);
-    const breathSwayX = Math.sin(movement.breathPhase * 0.5) * 0.004 * shake * swayDamp;
-    const breathSwayY = Math.sin(movement.breathPhase) * 0.005 * shake * swayDamp;
+    const swayDamp = THREE.MathUtils.lerp(cantSwayDamp, 0.12, this.adsBlend);
+    const crouchSteady = movement.isCrouching ? 0.72 : 1.0;
+    const respScale = shake * swayDamp * crouchSteady;
+    const breathSwayX = Math.sin(movement.breathPhase * 0.5) * 0.0038 * respScale;
+    const breathSwayY =
+      (Math.sin(movement.breathPhase) * 0.0046 + Math.sin(movement.breathPhase * 2.0) * 0.0008) *
+      respScale;
+    const breathPitch = Math.sin(movement.breathPhase - 0.35) * 0.0045 * respScale;
 
     const moveFactor = THREE.MathUtils.clamp(movement.speed / 2.35, 0, 1.8) * shake * swayDamp;
     const walkSwayX = Math.sin(movement.stridePhase) * 0.011 * moveFactor;
@@ -1205,14 +1285,15 @@ export class WeaponRig {
 
     posX += breathSwayX + walkSwayX;
     posY += breathSwayY + walkSwayY;
+    rotX += breathPitch;
     rotZ += walkRoll;
 
     // Subtle chest plate carrier breathing shift (stays near bottom edge, never blocks sightlines)
     this.plateCarrierGroup.position.y = -0.225 + Math.sin(movement.breathPhase) * 0.0018;
 
-    // Sprint tactical low/canted ready posture
+    // Sprint tactical low/canted ready posture (blends smoothly into high-ready during tac-sprint)
     if (this.sprintBlend > 0.001) {
-      const sp = this.sprintBlend;
+      const sp = this.sprintBlend * (1 - this.tacSprintRaise * 0.65);
       const sprintBobX = Math.sin(movement.stridePhase) * 0.022 * shake * sp;
       const sprintBobY = Math.sin(movement.stridePhase * 2) * 0.016 * shake * sp;
       posX += (-0.065 + sprintBobX) * sp;
@@ -1221,6 +1302,33 @@ export class WeaponRig {
       rotY += 0.42 * sp;
       rotX += -0.18 * sp;
       rotZ += 0.46 * sp;
+    }
+
+    // BF6 Tactical Movement weapon ergonomics (high-ready tac-sprint, crouch-slide cant, mantle/vault dip)
+    if (this.tacSprintRaise > 0.001) {
+      const ts = this.tacSprintRaise * (1 - this.adsBlend);
+      const tsBobX = Math.sin(movement.stridePhase) * 0.024 * shake * ts;
+      const tsBobY = Math.abs(Math.cos(movement.stridePhase)) * 0.020 * shake * ts;
+      posX += (-0.075 + tsBobX) * ts;
+      posY += (0.042 - tsBobY) * ts;
+      posZ += 0.025 * ts;
+      rotX += 0.42 * ts;
+      rotY += 0.34 * ts;
+      rotZ += 0.28 * ts;
+    }
+    if (Math.abs(this.tacSlideCant) > 0.001) {
+      const sc = this.tacSlideCant * (1 - this.adsBlend * 0.72);
+      posX += -Math.abs(sc) * 0.028;
+      posY -= Math.abs(sc) * 0.032;
+      rotZ += sc * 0.26;
+      rotX -= Math.abs(sc) * 0.06;
+    }
+    if (this.tacVaultDip > 0.001) {
+      const vd = this.tacVaultDip;
+      posY -= vd * 0.14;
+      posZ += vd * 0.05;
+      rotX -= vd * 0.42;
+      rotZ += vd * 0.22;
     }
 
     // Tactical lean canting (softened slightly under focused ADS to keep sight picture centered)

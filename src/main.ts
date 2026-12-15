@@ -42,6 +42,23 @@ import { GamepadInput, type GamepadSnapshot } from './player/GamepadInput';
 import { TouchControls } from './player/TouchControls';
 import { MultiplayerManager } from './net/MultiplayerManager';
 import { RemotePlayerManager } from './net/RemotePlayerManager';
+import {
+  BATTLEFIELD_SCALE_CONFIGS,
+  SOLDIER_CLASS_SPECS,
+  type BattlefieldGameMode,
+  type BattlefieldScale,
+  type NYCLevelResult,
+  type SoldierClass,
+} from './types/battlefield';
+import { buildDowntownNYCLevel } from './world/DowntownNYCLevel';
+import {
+  createBuildingDestructionSystem,
+  type BuildingDestructionSystem,
+} from './world/BuildingDestruction';
+import { BattlefieldMode } from './combat/BattlefieldMode';
+import { TacticalMovement } from './combat/TacticalMovement';
+import { BattlefieldHUD } from './ui/BattlefieldHUD';
+import { BattlefieldAudio } from './audio/BattlefieldAudio';
 
 function bootstrap(): void {
   const canvas = document.getElementById('viewport') as HTMLCanvasElement | null;
@@ -50,10 +67,25 @@ function bootstrap(): void {
     throw new Error('Missing #viewport or #osd-root in DOM');
   }
 
-  // Mutable settings object shared across systems
-  let settings: BodycamSettings = { ...DEFAULT_BODYCAM_SETTINGS };
+  // Crisp lifelike photorealistic optical defaults for Downtown NYC (while keeping classic bodycam presets intact)
+  const NYC_PHOTOREAL_OPTICS = {
+    fisheyeStrength: 0.06,
+    chromaticAberration: 0.1,
+    isoNoise: 0.08,
+    vignetteStrength: 0.18,
+    sharpenStrength: 0.22,
+    rollingShutter: 0.04,
+    exposureBias: 0.0,
+  } as const;
 
-  // WebGL2 Renderer — HDR tone mapping is performed in BodycamPostProcess
+  // Mutable settings object shared across systems (starts in Downtown NYC photoreal optical profile)
+  let settings: BodycamSettings = {
+    ...DEFAULT_BODYCAM_SETTINGS,
+    ...NYC_PHOTOREAL_OPTICS,
+  };
+  let userCustomizedOptics = false;
+
+  // WebGL2 Renderer — calibrated ACESFilmic PBR pipeline (HDR scene pass handled in BodycamPostProcess)
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: false,
@@ -84,21 +116,22 @@ function bootstrap(): void {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.shadowMap.enabled = !isSoftwareGL;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
 
-  // Wide-angle chest-mounted camera (FOV dynamically managed by BodycamController)
+  // First-person camera (natural ~78 deg vertical FOV on NYC; wide-angle chest-mount on bodycam maps)
   const camera = new THREE.PerspectiveCamera(
-    106,
+    78,
     window.innerWidth / Math.max(1, window.innerHeight),
-    0.04,
-    120
+    0.045,
+    650
   );
   scene.add(camera);
 
-  // Upgrade sun shadow map to 4096x4096 on hardware GL (keep 2048 fallback / disabled on software GL)
+  // Upgrade sun shadow map to 4096x4096 on hardware GL with calibrated anti-peter-panning bias
   const upgradeShadowMaps = (): void => {
     if (isSoftwareGL) return;
     const maxTexSize = renderer.capabilities.maxTextureSize || 2048;
@@ -106,6 +139,9 @@ function bootstrap(): void {
     scene.traverse((obj) => {
       if (obj instanceof THREE.DirectionalLight && obj.castShadow) {
         obj.shadow.mapSize.set(sunShadowSize, sunShadowSize);
+        obj.shadow.bias = -0.00035;
+        obj.shadow.normalBias = 0.025;
+        obj.shadow.radius = 2.0;
         if (obj.shadow.map) {
           obj.shadow.map.dispose();
           obj.shadow.map = null;
@@ -133,15 +169,22 @@ function bootstrap(): void {
     scene.remove(lvl.group);
   };
 
+  // Battlefield 6 Downtown NYC active configuration
+  let activeBfScale: BattlefieldScale = 'medium';
+  let activeBfMode: BattlefieldGameMode = 'domination';
+  let activeBfClass: SoldierClass = 'engineer';
+
   const buildMapLevel = (mapId: MapId): LevelContext => {
     const built =
-      mapId === 'city'
-        ? buildCityLevel(scene, renderer, settings.lightingPreset)
-        : mapId === 'hotel'
-          ? buildHotelLevel(scene, renderer, settings.lightingPreset)
-          : mapId === 'forest'
-            ? buildForestLevel(scene, renderer, settings.lightingPreset)
-            : createCQBLevel(scene);
+      mapId === 'nyc'
+        ? buildDowntownNYCLevel(scene, renderer, activeBfScale, settings.lightingPreset)
+        : mapId === 'city'
+          ? buildCityLevel(scene, renderer, settings.lightingPreset)
+          : mapId === 'hotel'
+            ? buildHotelLevel(scene, renderer, settings.lightingPreset)
+            : mapId === 'forest'
+              ? buildForestLevel(scene, renderer, settings.lightingPreset)
+              : createCQBLevel(scene);
     if (mapId === 'warehouse') {
       built.setLightingPreset(settings.lightingPreset);
     }
@@ -149,8 +192,8 @@ function bootstrap(): void {
     return built;
   };
 
-  // Build initial map (Dreadport City Open-World RP)
-  let activeMapId: MapId = 'city';
+  // Build initial map (Battlefield 6 Downtown NYC — 100% Enterable & Destroyable)
+  let activeMapId: MapId = 'nyc';
   let level: LevelContext = buildMapLevel(activeMapId);
 
   // Player chest-mounted controller & decoupled weapon rig
@@ -167,12 +210,49 @@ function bootstrap(): void {
   const enemies = new EnemyManager(scene);
   enemies.setLevel(level);
 
-  // Multi-pass HDR Bodycam Optics Post-Processing
+  // Multi-pass HDR Bodycam / Photoreal Optics Post-Processing
   const postProcess = new BodycamPostProcess(
     renderer,
     window.innerWidth,
     window.innerHeight
   );
+
+  // Track UI toggle states (Photoreal vs Bodycam, HUD mode, Audio/Ambience, Touch UI)
+  let photorealOpticsEnabled = activeMapId === 'nyc';
+  let minimalHudEnabled = false;
+  let audioMuted = false;
+  let lastUnmutedVolume = settings.masterVolume > 0 ? settings.masterVolume : 0.8;
+  let ambienceEnabled = true;
+
+  const applyPhotorealOptics = (enabled: boolean, preserveCustomOptics = false): void => {
+    photorealOpticsEnabled = enabled;
+    postProcess.setPhotorealMode(enabled);
+    weaponRig.setEyeLevelMode(enabled);
+    if (!preserveCustomOptics) {
+      if (enabled) {
+        settings = { ...settings, ...NYC_PHOTOREAL_OPTICS };
+      } else {
+        settings = {
+          ...settings,
+          fisheyeStrength: DEFAULT_BODYCAM_SETTINGS.fisheyeStrength,
+          chromaticAberration: DEFAULT_BODYCAM_SETTINGS.chromaticAberration,
+          isoNoise: DEFAULT_BODYCAM_SETTINGS.isoNoise,
+          vignetteStrength: DEFAULT_BODYCAM_SETTINGS.vignetteStrength,
+          sharpenStrength: DEFAULT_BODYCAM_SETTINGS.sharpenStrength,
+          rollingShutter: DEFAULT_BODYCAM_SETTINGS.rollingShutter,
+          exposureBias: DEFAULT_BODYCAM_SETTINGS.exposureBias,
+        };
+      }
+    }
+  };
+
+  // Sync photorealistic optical grading, eye-level ergonomics & daylight flashlight state per map
+  const syncMapOpticalProfile = (mapId: MapId): void => {
+    const isPhotoreal = mapId === 'nyc';
+    weaponRig.setFlashlightEnabled(!isPhotoreal || settings.lightingPreset === 'night_raid');
+    applyPhotorealOptics(isPhotoreal, userCustomizedOptics);
+  };
+  syncMapOpticalProfile(activeMapId);
 
   // Procedural Bodycam Mic & Foley Audio Engine
   const audio = new BodycamAudio();
@@ -180,6 +260,7 @@ function bootstrap(): void {
   // Online Multiplayer remote avatars & Mobile Touch Controls
   const remotePlayers = new RemotePlayerManager(scene);
   const touchControls = new TouchControls(osdRoot);
+  let touchControlsEnabled = touchControls.isVisible();
   touchControls.setHidden(true);
 
   let lobbyFriendlyFire = false;
@@ -219,9 +300,23 @@ function bootstrap(): void {
     settings,
     (updated) => {
       const prevPreset = settings.lightingPreset;
+      const opticsChanged =
+        updated.fisheyeStrength !== settings.fisheyeStrength ||
+        updated.chromaticAberration !== settings.chromaticAberration ||
+        updated.isoNoise !== settings.isoNoise ||
+        updated.vignetteStrength !== settings.vignetteStrength ||
+        updated.sharpenStrength !== settings.sharpenStrength ||
+        updated.rollingShutter !== settings.rollingShutter ||
+        updated.exposureBias !== settings.exposureBias;
+      if (opticsChanged) {
+        userCustomizedOptics = true;
+      }
       settings = { ...updated };
       if (settings.lightingPreset !== prevPreset) {
         level.setLightingPreset(settings.lightingPreset);
+        if (activeMapId === 'nyc') {
+          weaponRig.setFlashlightEnabled(settings.lightingPreset === 'night_raid');
+        }
         if (mp && mp.getStatus().role === 'host') {
           mp.updateLobbyConfig({ lightingPreset: settings.lightingPreset });
         }
@@ -540,6 +635,12 @@ function bootstrap(): void {
         distance: dist,
       });
       level.registerBlastDamage?.(pos, 6.5, 120);
+      destruction?.registerBlast(pos, 6.5, 165, 'frag');
+      bfMode?.applyBlastDamage(pos, 8.5, 130, 'M67 FRAG', true);
+      if (activeMapId === 'nyc') {
+        bfAudio.playExplosion(dist, 0.95);
+        tacticalMovement.addCameraTrauma(shock);
+      }
       enemies.notifyGunshot(pos, 48);
       if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
         dialogue.trigger('flash_stun', undefined, dist);
@@ -624,6 +725,12 @@ function bootstrap(): void {
         distance: dist,
       });
       level.registerBlastDamage?.(pos, 9.0, 220);
+      destruction?.registerBlast(pos, 9.5, 340, 'c4');
+      bfMode?.applyBlastDamage(pos, 10.5, 195, 'C4 CHARGE', true);
+      if (activeMapId === 'nyc') {
+        bfAudio.playExplosion(dist, 1.35);
+        tacticalMovement.addCameraTrauma(shock * 1.25);
+      }
       enemies.notifyGunshot(pos, 56);
       if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
         dialogue.trigger('flash_stun', undefined, dist);
@@ -748,12 +855,388 @@ function bootstrap(): void {
     }
   };
 
+  // ============================================================================
+  // Battlefield 6: Downtown New York Systems (Destruction, Conquest, HUD, Audio)
+  // ============================================================================
+  const bfAudio = new BattlefieldAudio();
+  const tacticalMovement = new TacticalMovement({
+    onSlideStart: () => bfAudio.playSlide(),
+    onVaultStart: () => bfAudio.playVault(),
+  });
+
+  let nycLevel: NYCLevelResult | null = null;
+  let destruction: BuildingDestructionSystem | null = null;
+  let bfMode: BattlefieldMode | null = null;
+  const _artilleryRaycaster = new THREE.Raycaster();
+  const _artilleryTarget = new THREE.Vector3();
+  const _rpgOrigin = new THREE.Vector3();
+  const _rpgDir = new THREE.Vector3();
+  const _bfPrevPos = new THREE.Vector3();
+  let bfFirstDeployShown = false;
+  let nycEyeHeightOffset = 0.19;
+  let nycSmoothedFov = 78;
+
+  const applySoldierClassLoadout = (soldierClass: SoldierClass): void => {
+    activeBfClass = soldierClass;
+    const spec = SOLDIER_CLASS_SPECS[soldierClass];
+    ordnance.setLoadout(spec.fragCount, spec.flashCount, spec.c4Count);
+    tacticalMovement.setClassSpeedMultiplier(spec.moveSpeedMul);
+    weaponRig.switchWeapon(spec.primaryWeapon);
+    weaponRig.setOptic(spec.defaultOptic);
+    bfMode?.setClass(soldierClass);
+    osd.updateOrdnance(ordnance.getHudState());
+  };
+
+  const disposeBattlefieldSystems = (): void => {
+    if (destruction) {
+      destruction.dispose();
+      destruction = null;
+    }
+    if (bfMode) {
+      bfMode.dispose();
+      bfMode = null;
+    }
+    nycLevel = null;
+    tacticalMovement.reset();
+    bfHud.hide();
+    bfHud.hideDeployScreen();
+    bfAudio.setAmbienceEnabled(false);
+  };
+
+  const initBattlefieldSystems = (built: NYCLevelResult): void => {
+    disposeBattlefieldSystems();
+    nycLevel = built;
+
+    destruction = createBuildingDestructionSystem(
+      scene,
+      built.buildings,
+      built.colliders,
+      built.shootableMeshes,
+      {
+        onDamage: (ev) => {
+          bfMode?.onBuildingDamaged(ev);
+          if (ev.destroyed) {
+            const dist = camera.position.distanceTo(ev.point);
+            if (ev.material === 'glass') {
+              bfAudio.playGlassShatter(dist);
+            } else {
+              bfAudio.playWallBreach(dist, ev.material);
+            }
+          }
+        },
+        onCollapse: (ev) => {
+          bfMode?.onBuildingCollapsed(ev);
+          const dist = camera.position.distanceTo(ev.center);
+          bfAudio.playBuildingCollapse(dist, ev.phase);
+        },
+        onCameraShake: (intensity, origin) => {
+          controller.addTraumaImpulse(intensity, origin);
+          tacticalMovement.addCameraTrauma(intensity);
+        },
+        onDebrisDamage: (origin, radius, damage) => {
+          bfMode?.applyBlastDamage(origin, radius, damage, 'BUILDING COLLAPSE', true);
+          const dist = camera.position.distanceTo(origin);
+          if (!playerCombat.dead && dist < radius) {
+            const falloff = 1 - dist / Math.max(0.1, radius);
+            const pDmg = Math.round(damage * falloff * 0.75);
+            if (pDmg > 0) {
+              _blastToSource.subVectors(origin, camera.position).normalize();
+              applyLocalDamage(pDmg, _blastToSource, 'COLLAPSE DEBRIS');
+            }
+          }
+        },
+      }
+    );
+
+    bfMode = new BattlefieldMode(scene, built, {
+      gameMode: activeBfMode,
+      soldierClass: activeBfClass,
+      callbacks: {
+        onHitMarker: (kind) => {
+          tacticalMovement.triggerHitMarker(kind);
+          bfAudio.playHitmarker(kind === 'headshot', kind === 'kill');
+        },
+        onRpgLaunch: () => {
+          bfAudio.playRpgLaunch();
+          pendingRecoil.pitch += 0.14;
+          pendingRecoil.roll += (Math.random() - 0.5) * 0.08;
+          controller.addTraumaImpulse(0.28);
+          weaponRig.triggerHeavyRecoil(2.8, 1.7);
+        },
+        onRpgExplode: (pos, radius, power) => {
+          const dist = camera.position.distanceTo(pos);
+          const shock = THREE.MathUtils.clamp(1.25 - dist / 28, 0.08, 1.35);
+          bfAudio.playExplosion(dist, 1.4);
+          destruction?.registerBlast(pos, radius, power * 190, 'rpg');
+          level.registerBlastDamage?.(pos, radius, power * 190);
+          bfMode?.applyBlastDamage(pos, radius * 1.15, 175, 'RPG-7', true);
+          controller.addTraumaImpulse(shock, pos);
+          tacticalMovement.addCameraTrauma(shock);
+          if (!playerCombat.dead && dist < radius * 0.8) {
+            const pDmg = Math.round((1 - dist / (radius * 0.8)) * 65);
+            if (pDmg > 0) {
+              _blastToSource.subVectors(pos, camera.position).normalize();
+              applyLocalDamage(pDmg, _blastToSource, 'RPG-7');
+            }
+          }
+        },
+        onArtilleryIncoming: () => {
+          bfAudio.playArtilleryIncoming(1.65);
+        },
+        onArtilleryImpact: (pos, radius, power) => {
+          const dist = camera.position.distanceTo(pos);
+          const shock = THREE.MathUtils.clamp(1.65 - dist / 42, 0.12, 1.65);
+          bfAudio.playExplosion(dist, 1.85);
+          destruction?.registerBlast(pos, radius, power * 230, 'rpg');
+          level.registerBlastDamage?.(pos, radius, power * 230);
+          bfMode?.applyBlastDamage(pos, radius * 1.2, 220, 'ARTILLERY', true);
+          controller.addTraumaImpulse(shock, pos);
+          tacticalMovement.addCameraTrauma(shock * 1.2);
+          if (!playerCombat.dead && dist < radius) {
+            const pDmg = Math.round((1 - dist / radius) * 85);
+            if (pDmg > 0) {
+              _blastToSource.subVectors(pos, camera.position).normalize();
+              applyLocalDamage(pDmg, _blastToSource, 'ARTILLERY');
+            }
+          }
+        },
+        onSectorCaptured: (_sector, friendly) => {
+          bfAudio.playSectorCaptured(friendly);
+        },
+        onPlayerDamaged: (damage, sourcePos) => {
+          _blastToSource.subVectors(sourcePos, camera.position);
+          if (_blastToSource.lengthSq() > 1e-4) _blastToSource.normalize();
+          else _blastToSource.set(0, 0, -1);
+          applyLocalDamage(damage, _blastToSource, 'OPFOR');
+        },
+        onPlayerSuppressed: (intensity) => {
+          tacticalMovement.addSuppression(intensity);
+        },
+        onBulletSnap: (distance) => {
+          bfAudio.playBulletSnap(distance);
+        },
+        onTacticalCallout: (callout) => {
+          bfAudio.playRadioChirp(callout.team === 'friendly');
+          bfHud.pushTacticalCallout({
+            callsign: callout.callsign,
+            role: callout.role.toUpperCase().replace('_', ' '),
+            text: callout.text,
+            friendly: callout.team === 'friendly',
+            priority: callout.priority,
+          });
+        },
+        onSmokeDeploy: (pos) => {
+          bfAudio.playSmokeHiss(camera.position.distanceTo(pos));
+        },
+        onGrenadeBounce: (pos) => {
+          bfAudio.playGrenadeBounce(camera.position.distanceTo(pos));
+        },
+        onAiFragExplode: (pos, radius, power, team) => {
+          const dist = camera.position.distanceTo(pos);
+          const shock = THREE.MathUtils.clamp(0.95 - dist / 22, 0.05, 1.0);
+          bfAudio.playExplosion(dist, 0.95);
+          destruction?.registerBlast(pos, radius, power * 155, 'frag');
+          level.registerBlastDamage?.(pos, radius, power * 120);
+          controller.addTraumaImpulse(shock, pos);
+          tacticalMovement.addCameraTrauma(shock);
+          if (team === 'enemy' && !playerCombat.dead && dist < radius) {
+            const pDmg = Math.round((1 - dist / radius) * 58);
+            if (pDmg > 0) {
+              _blastToSource.subVectors(pos, camera.position);
+              if (_blastToSource.lengthSq() > 1e-4) _blastToSource.normalize();
+              else _blastToSource.set(0, 0, -1);
+              applyLocalDamage(pDmg, _blastToSource, 'M67 FRAG');
+            }
+          }
+        },
+        onPlayerHeal: (amount) => {
+          const maxHp = SOLDIER_CLASS_SPECS[activeBfClass].maxHealth;
+          playerCombat.health = Math.min(maxHp, playerCombat.health + amount);
+        },
+        onPlayerResupply: () => {
+          const spec = SOLDIER_CLASS_SPECS[activeBfClass];
+          ordnance.setLoadout(spec.fragCount, spec.flashCount, spec.c4Count);
+          osd.updateOrdnance(ordnance.getHudState());
+        },
+        onMatchEnd: () => {
+          setFeedActive(false);
+          document.exitPointerLock?.();
+        },
+      },
+    });
+
+    applySoldierClassLoadout(activeBfClass);
+    bfHud.show();
+    bfAudio.setAmbienceEnabled(ambienceEnabled);
+  };
+
+  const deployBattlefieldPlayer = (
+    scale: BattlefieldScale,
+    gameMode: BattlefieldGameMode,
+    soldierClass: SoldierClass,
+    spawnSectorId: string | null
+  ): void => {
+    const scaleChanged = scale !== activeBfScale || activeMapId !== 'nyc';
+    activeBfScale = scale;
+    activeBfMode = gameMode;
+    activeBfClass = soldierClass;
+
+    if (scaleChanged) {
+      loadMap('nyc', false);
+    } else if (bfMode) {
+      bfMode.setGameMode(gameMode);
+      applySoldierClassLoadout(soldierClass);
+    }
+
+    const sp = bfMode?.getSpawnPoint(spawnSectorId ?? undefined) ?? {
+      position: level.spawnPosition,
+      yaw: level.spawnYaw,
+    };
+    const maxHp = SOLDIER_CLASS_SPECS[activeBfClass].maxHealth;
+    playerCombat.health = maxHp;
+    playerCombat.lastDamageTime = -99;
+    playerCombat.lastDamageDir = null;
+    playerCombat.dead = false;
+    flashWhiteout = 0;
+    concussAmount = 0;
+    traumaState.flashWhiteout = 0;
+    traumaState.concussAmount = 0;
+    traumaState.lowHpAmount = 0;
+
+    controller.resetPosition(sp.position, sp.yaw);
+    tacticalMovement.reset();
+    weaponRig.reset();
+    applySoldierClassLoadout(activeBfClass);
+
+    bfHud.hideDeployScreen();
+    osd.setExternalOverlayOpen(false);
+    osd.setBattlefieldMode(true);
+    osd.showDeathScreen(false, respawnPlayer);
+    osd.setPlayerHealth(maxHp);
+    audio.setPlayerHealth(1);
+    audio.setLowHpMuffle(0);
+    bfAudio.init();
+    bfAudio.setAmbienceEnabled(ambienceEnabled);
+    setFeedActive(true);
+    if (!touchControls.isVisible()) {
+      controller.requestPointerLock();
+    }
+  };
+
+  const bfHud = new BattlefieldHUD(osdRoot, {
+    onSelectScale: (scale) => {
+      activeBfScale = scale;
+      activeBfMode = BATTLEFIELD_SCALE_CONFIGS[scale].defaultMode;
+    },
+    onSelectMode: (mode) => {
+      activeBfMode = mode;
+    },
+    onSelectClass: (soldierClass) => {
+      activeBfClass = soldierClass;
+    },
+    onDeploy: (sel) => {
+      if (sel.mapId === 'nyc') {
+        bfFirstDeployShown = true;
+        deployBattlefieldPlayer(sel.scale, sel.gameMode, sel.soldierClass, sel.spawnSectorId);
+      } else {
+        if (sel.mapId !== activeMapId) {
+          loadMap(sel.mapId, false);
+        }
+        bfHud.hideDeployScreen();
+        bfHud.hide();
+        osd.setExternalOverlayOpen(false);
+        osd.setBattlefieldMode(false);
+        setFeedActive(true);
+        if (!touchControls.isVisible()) {
+          controller.requestPointerLock();
+        }
+      }
+    },
+    onRematch: () => {
+      if (activeMapId === 'nyc') {
+        loadMap('nyc', false);
+        osd.setExternalOverlayOpen(true);
+        bfHud.showDeployScreen({
+          mapId: activeMapId,
+          scale: activeBfScale,
+          gameMode: activeBfMode,
+          soldierClass: activeBfClass,
+          sectors: nycLevel?.captureSectors,
+          reason: 'redeploy',
+        });
+      }
+    },
+    onCloseDeploy: () => {
+      bfHud.hideDeployScreen();
+      if (activeMapId !== 'nyc') {
+        bfHud.hide();
+      }
+      osd.setExternalOverlayOpen(false);
+      if (!playerCombat.dead) {
+        setFeedActive(true);
+        if (!touchControls.isVisible()) {
+          controller.requestPointerLock();
+        }
+      }
+    },
+  });
+
+  const triggerRpg = (): void => {
+    if (playerCombat.dead || !bfMode) return;
+    camera.getWorldDirection(_rpgDir).normalize();
+    _rpgOrigin.copy(camera.position).addScaledVector(_rpgDir, 0.75);
+    bfMode.fireRpg(_rpgOrigin, _rpgDir);
+  };
+
+  const triggerArtilleryStrike = (): void => {
+    if (playerCombat.dead || !bfMode) return;
+    camera.getWorldDirection(_rpgDir).normalize();
+    _artilleryRaycaster.set(camera.position, _rpgDir);
+    _artilleryRaycaster.far = 220;
+    const hits = _artilleryRaycaster.intersectObjects(level.shootableMeshes, true);
+    if (hits.length > 0) {
+      _artilleryTarget.copy(hits[0].point);
+    } else {
+      _artilleryTarget.copy(camera.position).addScaledVector(_rpgDir, 42);
+      _artilleryTarget.y = 0;
+    }
+    bfMode.callArtilleryStrike(_artilleryTarget);
+  };
+
+  // Initialize Battlefield 6 systems immediately if initial map is Downtown NYC
+  if (activeMapId === 'nyc') {
+    initBattlefieldSystems(level as NYCLevelResult);
+    osd.setBattlefieldMode(true);
+    bfHud.setSuppressed(true); // Suppressed while Title Screen is open
+  } else {
+    bfHud.hide();
+    osd.setBattlefieldMode(false);
+  }
+
+  const syncQuickTogglesState = (): void => {
+    const ws = weaponRig.getState();
+    osd.setQuickTogglesState({
+      photorealOptics: photorealOpticsEnabled,
+      lightingPreset: settings.lightingPreset,
+      minimalHud: minimalHudEnabled,
+      flashlightOn: ws.flashlightOn,
+      laserOn: ws.laserOn,
+      opticType: ws.opticType,
+      fireMode: ws.fireMode ?? 'semi',
+      touchControlsOn: touchControlsEnabled,
+      audioMuted,
+      ambienceOn: ambienceEnabled,
+    });
+  };
+
   const loadMap = (mapId: MapId, fromNetwork = false): void => {
+    disposeBattlefieldSystems();
     disposeLevel(level);
     activeMapId = mapId;
     level = buildMapLevel(mapId);
 
-    playerCombat.health = 100;
+    const maxHp = mapId === 'nyc' ? SOLDIER_CLASS_SPECS[activeBfClass].maxHealth : 100;
+    playerCombat.health = maxHp;
     playerCombat.lastDamageTime = -99;
     playerCombat.lastDamageDir = null;
     playerCombat.dead = false;
@@ -781,8 +1264,16 @@ function bootstrap(): void {
     }
     level.resetTargets();
 
+    if (mapId === 'nyc') {
+      initBattlefieldSystems(level as NYCLevelResult);
+    } else {
+      bfHud.hide();
+    }
+    syncMapOpticalProfile(mapId);
+    osd.setBattlefieldMode(mapId === 'nyc');
+
     osd.showDeathScreen(false, respawnPlayer);
-    osd.setPlayerHealth(100);
+    osd.setPlayerHealth(maxHp);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
     osd.updateOrdnance(ordnance.getHudState());
     osd.setActiveMap(mapId);
@@ -791,21 +1282,17 @@ function bootstrap(): void {
     }
     audio.setPlayerHealth(1);
     audio.setLowHpMuffle(0);
+    syncQuickTogglesState();
 
     if (!fromNetwork && mp && mp.getStatus().role === 'host') {
       mp.updateLobbyConfig({ mapId });
     }
   };
 
-  osd.setMapChangeCallback((mapId) => {
-    if (mapId !== activeMapId) {
-      loadMap(mapId, false);
-    }
-  });
-
   // Ensure audio initializes on any first user gesture
   const ensureAudioInit = (): void => {
     audio.init();
+    bfAudio.init();
   };
   window.addEventListener('pointerdown', ensureAudioInit, { passive: true });
   window.addEventListener('keydown', ensureAudioInit, { passive: true });
@@ -826,12 +1313,169 @@ function bootstrap(): void {
       weaponRig.setAnalogFocusAds(false);
     } else {
       audio.init();
+      bfAudio.init();
     }
   };
+
+  const openDeployOverlay = (reason: 'launch' | 'death' | 'redeploy' = 'redeploy'): void => {
+    osd.toggleQuickToggles(false);
+    osd.setExternalOverlayOpen(true);
+    setFeedActive(false);
+    document.exitPointerLock?.();
+    bfHud.showDeployScreen({
+      mapId: activeMapId,
+      scale: activeBfScale,
+      gameMode: activeBfMode,
+      soldierClass: activeBfClass,
+      sectors: nycLevel?.captureSectors,
+      reason,
+    });
+  };
+
+  const closeDeployOverlay = (resumeFeed = true): void => {
+    bfHud.hideDeployScreen();
+    if (activeMapId !== 'nyc') {
+      bfHud.hide();
+    }
+    osd.setExternalOverlayOpen(false);
+    if (resumeFeed && !playerCombat.dead) {
+      setFeedActive(true);
+      if (!touchControls.isVisible()) {
+        controller.requestPointerLock();
+      }
+    }
+  };
+
+  osd.setMapChangeCallback((mapId) => {
+    if (mapId !== activeMapId) {
+      loadMap(mapId, false);
+      if (mapId === 'nyc' && !osd.isTitleScreenVisible()) {
+        openDeployOverlay('launch');
+      }
+    }
+  });
+
+  // Wire all accessible Quick Toggles (click & touch)
+  osd.setQuickToggleCallbacks({
+    onOpenDeploy: () => {
+      if (playerCombat.dead) return;
+      openDeployOverlay('redeploy');
+    },
+    onTogglePhotoreal: (enabled) => {
+      userCustomizedOptics = false;
+      applyPhotorealOptics(enabled, false);
+      syncQuickTogglesState();
+    },
+    onSelectLighting: (preset) => {
+      if (settings.lightingPreset !== preset) {
+        settings = { ...settings, lightingPreset: preset };
+        level.setLightingPreset(preset);
+        osd.setLightingPreset(preset);
+        if (activeMapId === 'nyc') {
+          weaponRig.setFlashlightEnabled(preset === 'night_raid');
+        }
+        if (mp && mp.getStatus().role === 'host') {
+          mp.updateLobbyConfig({ lightingPreset: preset });
+        }
+      }
+      syncQuickTogglesState();
+    },
+    onToggleMinimalHud: (minimal) => {
+      minimalHudEnabled = minimal;
+      osd.setMinimalHud(minimal);
+      bfHud.setMinimalHud(minimal);
+      syncQuickTogglesState();
+    },
+    onToggleFlashlight: () => {
+      weaponRig.toggleFlashlight();
+      audio.playFlashlightClick();
+      syncQuickTogglesState();
+    },
+    onToggleLaser: () => {
+      weaponRig.toggleLaser();
+      syncQuickTogglesState();
+    },
+    onSelectOptic: (optic) => {
+      weaponRig.setOptic(optic);
+      audio.playOpticClick();
+      syncQuickTogglesState();
+    },
+    onToggleFireMode: () => {
+      weaponRig.toggleFireMode();
+      syncQuickTogglesState();
+    },
+    onOpenGunsmith: () => {
+      setFeedActive(false);
+      document.exitPointerLock?.();
+      osd.setGunsmithOpen(true);
+    },
+    onOpenControls: () => {
+      setFeedActive(false);
+      document.exitPointerLock?.();
+      osd.openMenuWindow('controls');
+    },
+    onToggleTouchControls: (enabled) => {
+      touchControlsEnabled = enabled;
+      touchControls.setForceEnabled(enabled);
+      touchControls.setHidden(!enabled || playerCombat.dead || !controller.isActive());
+      syncQuickTogglesState();
+    },
+    onToggleAudioMute: (muted) => {
+      audioMuted = muted;
+      if (muted) {
+        if (settings.masterVolume > 0.01) {
+          lastUnmutedVolume = settings.masterVolume;
+        }
+        settings = { ...settings, masterVolume: 0 };
+      } else {
+        settings = { ...settings, masterVolume: lastUnmutedVolume > 0.01 ? lastUnmutedVolume : 0.8 };
+      }
+      bfAudio.setMasterVolume(settings.masterVolume);
+      syncQuickTogglesState();
+    },
+    onToggleAmbience: (enabled) => {
+      ambienceEnabled = enabled;
+      bfAudio.setAmbienceEnabled(enabled);
+      syncQuickTogglesState();
+    },
+    onOpenTitle: () => {
+      bfHud.hideDeployScreen();
+      osd.setExternalOverlayOpen(false);
+      setFeedActive(false);
+      document.exitPointerLock?.();
+      osd.showTitleScreen();
+    },
+    onTogglesDrawerChange: (open) => {
+      if (open) {
+        controller.setActive(false);
+        touchControls.setHidden(true);
+        canvas.style.cursor = 'default';
+        lmbHeld = false;
+        rmbHeld = false;
+        weaponRig.setTriggerDown(false);
+        weaponRig.setAiming(false);
+        syncQuickTogglesState();
+      } else if (
+        !osd.isTitleScreenVisible() &&
+        !bfHud.isDeployScreenVisible() &&
+        !osd.isDrawerOpen() &&
+        !osd.isGunsmithOpen() &&
+        !playerCombat.dead
+      ) {
+        setFeedActive(true);
+      }
+    },
+  });
+  syncQuickTogglesState();
 
   // Engage immediately when user clicks DEPLOY / RESUME FEED in OSD (works on Android WebView without pointer lock)
   window.addEventListener('bc-deploy-feed', () => {
     if (playerCombat.dead) return;
+    if (activeMapId === 'nyc' && !bfFirstDeployShown) {
+      bfFirstDeployShown = true;
+      openDeployOverlay('launch');
+      return;
+    }
     setFeedActive(true);
     if (!touchControls.isVisible()) {
       controller.requestPointerLock();
@@ -864,7 +1508,14 @@ function bootstrap(): void {
 
   // Clicking the canvas engages controls (if paused) or fires/aims (if active)
   canvas.addEventListener('mousedown', (e) => {
-    if (playerCombat.dead || osd.isTitleScreenVisible()) return;
+    if (playerCombat.dead || osd.isTitleScreenVisible() || bfHud.isDeployScreenVisible()) return;
+    if (osd.isQuickTogglesOpen()) {
+      osd.toggleQuickToggles(false);
+      if (!touchControls.isVisible()) {
+        controller.requestPointerLock();
+      }
+      return;
+    }
     if (!controller.isActive()) {
       if (!osd.isDrawerOpen()) {
         setFeedActive(true);
@@ -928,11 +1579,29 @@ function bootstrap(): void {
     if (playerCombat.dead || osd.isTitleScreenVisible()) return;
 
     if (e.code === 'Escape') {
+      if (bfHud.isDeployScreenVisible()) {
+        closeDeployOverlay(true);
+        return;
+      }
+      if (osd.isQuickTogglesOpen()) {
+        osd.toggleQuickToggles(false);
+        return;
+      }
       if (osd.isDrawerOpen()) {
         osd.toggleSettingsDrawer(false);
         setFeedActive(true);
       } else if (controller.isActive()) {
         setFeedActive(false);
+      }
+      return;
+    }
+
+    if (e.code === 'KeyM' && !e.repeat) {
+      e.preventDefault();
+      if (bfHud.isDeployScreenVisible()) {
+        closeDeployOverlay(true);
+      } else {
+        openDeployOverlay('redeploy');
       }
       return;
     }
@@ -995,7 +1664,9 @@ function bootstrap(): void {
       case 'Space':
         if (!e.repeat) {
           e.preventDefault();
-          rpMode?.tryInteract(camera.position);
+          if (activeMapId !== 'nyc') {
+            rpMode?.tryInteract(camera.position);
+          }
         }
         break;
       case 'Digit1':
@@ -1005,6 +1676,26 @@ function bootstrap(): void {
       case 'Digit2':
         weaponRig.switchWeapon('carbine');
         triggerWeaponDrawnReaction(8);
+        break;
+      case 'Digit3':
+        if (!e.repeat && bfMode) {
+          bfMode.useClassGadget(controller.getPosition());
+        }
+        break;
+      case 'Digit4':
+        if (!e.repeat && activeMapId === 'nyc') {
+          triggerRpg();
+        }
+        break;
+      case 'Digit5':
+        if (!e.repeat && activeMapId === 'nyc') {
+          triggerArtilleryStrike();
+        }
+        break;
+      case 'Digit6':
+        if (!e.repeat && bfMode) {
+          bfMode.callUavRecon();
+        }
         break;
       default:
         break;
@@ -1153,7 +1844,11 @@ function bootstrap(): void {
     _lastDamageDir.copy(towardAttacker);
     playerCombat.lastDamageDir = _lastDamageDir;
 
-    osd.showDamageIndicator(computeRelativeAngleRad(towardAttacker));
+    const relAngle = computeRelativeAngleRad(towardAttacker);
+    osd.showDamageIndicator(relAngle);
+    if (activeMapId === 'nyc') {
+      bfHud.triggerDamageIndicator(relAngle);
+    }
     audio.playPlayerHurt(THREE.MathUtils.clamp(damage / 25, 0.25, 1));
 
     // Visceral bodycam impact flinch
@@ -1192,7 +1887,12 @@ function bootstrap(): void {
       weaponRig.setAnalogFocusAds(false);
       touchControls.setHidden(true);
       document.exitPointerLock?.();
-      osd.showDeathScreen(true, respawnPlayer);
+      if (activeMapId === 'nyc' && bfMode) {
+        bfMode.recordPlayerDeath(killerLabel ?? 'OPFOR', killerLabel ?? 'RIFLE');
+        openDeployOverlay('death');
+      } else {
+        osd.showDeathScreen(true, respawnPlayer);
+      }
       if (killerLabel) {
         const msg = `${killerLabel} ELIMINATED ${osd.getCallsign()}`;
         osd.pushKillFeed(msg);
@@ -1292,6 +1992,18 @@ function bootstrap(): void {
     onEnter: () => {
       triggerDeployTransition(false);
       controller.resetPosition(level.spawnPosition, level.spawnYaw);
+    },
+    onPlayDowntownNyc: (openDeploy = false) => {
+      if (activeMapId !== 'nyc') {
+        loadMap('nyc', false);
+      }
+      bfFirstDeployShown = true;
+      if (openDeploy) {
+        openDeployOverlay('launch');
+      } else {
+        triggerDeployTransition(false);
+        deployBattlefieldPlayer(activeBfScale, activeBfMode, activeBfClass, null);
+      }
     },
     onQuickPlayCityRp: () => {
       const targetFaction: RpFaction = activePlaystyle === 'pd_career' ? 'blue' : 'red';
@@ -1469,23 +2181,29 @@ function bootstrap(): void {
 
     // Cinematic Title Screen: slow atmospheric camera pan over the live 3D bodycam feed
     if (osd.isTitleScreenVisible()) {
+      bfHud.setSuppressed(true);
       if (gp.connected && gp.confirmPressed) {
         osd.dismissTitleScreen(false);
       } else {
         const angle = elapsed * 0.14;
-        const radius = activeMapId === 'city' ? 14 : 6;
+        const radius = activeMapId === 'nyc' ? 24 : activeMapId === 'city' ? 14 : 6;
         const centerX = level.spawnPosition.x;
-        const centerZ = level.spawnPosition.z - (activeMapId === 'city' ? 10 : 4);
+        const centerZ = level.spawnPosition.z - (activeMapId === 'nyc' ? 14 : activeMapId === 'city' ? 10 : 4);
         camera.position.set(
           centerX + Math.sin(angle) * radius,
-          level.spawnPosition.y + (activeMapId === 'city' ? 4.2 : 2.1) + Math.sin(elapsed * 0.35) * 0.25,
+          level.spawnPosition.y + (activeMapId === 'nyc' ? 12.5 : activeMapId === 'city' ? 4.2 : 2.1) + Math.sin(elapsed * 0.35) * 0.25,
           centerZ + Math.cos(angle) * radius
         );
         _titleLookTarget.set(
           centerX + Math.sin(angle * 0.5) * 3,
-          level.spawnPosition.y + 1.6,
+          level.spawnPosition.y + (activeMapId === 'nyc' ? 6.0 : 1.6),
           centerZ - 4
         );
+        const targetTitleFov = activeMapId === 'nyc' ? 74 : 106;
+        if (Math.abs(camera.fov - targetTitleFov) > 0.1) {
+          camera.fov = targetTitleFov;
+          camera.updateProjectionMatrix();
+        }
         camera.lookAt(_titleLookTarget);
         level.update(dt, elapsed);
 
@@ -1680,8 +2398,63 @@ function bootstrap(): void {
     pendingRecoil.yaw = 0;
     pendingRecoil.roll = 0;
 
+    // 1b. Layer BF6 TacticalMovement (tac-sprint, crouch-slide, mantle/vault, stairs, multi-floor gravity, camera shake)
+    //     + true human eye-level camera height (~1.65m standing, ~1.06m crouch) & distortion-free natural FOV on NYC
+    let tacMoveState = undefined;
+    if (activeMapId === 'nyc' && nycLevel) {
+      const pPos = controller.getPosition();
+      _bfPrevPos.copy(pPos);
+      tacMoveState = tacticalMovement.update(dt, {
+        playerPos: pPos,
+        playerYaw: controller.getBodyYaw(),
+        movement,
+        isAiming: currentWeaponState.isAiming,
+        isFiring: isFiringIntent,
+        colliders: level.colliders,
+        stairs: nycLevel.stairs,
+        active: controller.isActive() && !playerCombat.dead,
+      });
+      camera.position.x += pPos.x - _bfPrevPos.x;
+      camera.position.y += pPos.y - _bfPrevPos.y;
+      camera.position.z += pPos.z - _bfPrevPos.z;
+      tacticalMovement.applyToCamera(camera);
+
+      // Smooth human eye-height lift above BodycamController's chest-mount height (1.46m -> 1.65m standing, 0.94m -> 1.06m crouch)
+      const targetEyeOffset = tacMoveState.isSliding ? -0.06 : movement.isCrouching ? 0.12 : 0.19;
+      nycEyeHeightOffset += (targetEyeOffset - nycEyeHeightOffset) * (1 - Math.exp(-12 * dt));
+      camera.position.y += nycEyeHeightOffset;
+
+      // Distortion-free natural optical vertical FOV (~78 deg hipfire, optic-calibrated ADS, kinetic sprint/slide kick)
+      // Smoothly yields back to BodycamController's wide-angle FOV if user explicitly cranks fisheye > 0.35
+      const wideAngleBlend = THREE.MathUtils.smoothstep(settings.fisheyeStrength, 0.35, 0.65);
+      const opticAdsFov =
+        preAdsState.opticType === 'scope'
+          ? 26
+          : preAdsState.opticType === 'holo'
+            ? 56
+            : preAdsState.opticType === 'red_dot'
+              ? 58
+              : 62;
+      const baseNycFov = currentWeaponState.isAiming ? 70 : 78;
+      const targetNycFov =
+        THREE.MathUtils.lerp(baseNycFov, opticAdsFov, preAdsState.adsBlend) +
+        tacMoveState.fovOffset * (1 - preAdsState.adsBlend * 0.85) * 0.72;
+      nycSmoothedFov += (targetNycFov - nycSmoothedFov) * (1 - Math.exp(-14 * dt));
+      const finalFov = THREE.MathUtils.lerp(nycSmoothedFov, camera.fov, wideAngleBlend);
+      if (Math.abs(camera.fov - finalFov) > 0.02) {
+        camera.fov = THREE.MathUtils.clamp(finalFov, 22, 118);
+        camera.updateProjectionMatrix();
+      }
+
+      const wOff = tacticalMovement.getWeaponOffsets();
+      weaponRig.setTacticalFeelOffsets(wOff.sprintRaise, wOff.slideCant, wOff.vaultDip);
+    } else {
+      weaponRig.setTacticalFeelOffsets(0, 0, 0);
+    }
+
     // Synchronized heel-strike footsteps, indoor/outdoor acoustics & fatigue breathing
     const isOutdoor =
+      activeMapId === 'nyc' ||
       activeMapId === 'forest' ||
       activeMapId === 'city' ||
       (activeMapId === 'hotel' && camera.position.z > 3.2);
@@ -1732,21 +2505,25 @@ function bootstrap(): void {
         gamepad.rumble(isCarbine ? 0.55 : 0.35, isCarbine ? 0.75 : 0.55, isCarbine ? 65 : 50);
       }
       const alertRange = weaponResult.state.weaponType === 'carbine' ? 42 : 30;
-      enemies.notifyGunshot(camera.position, alertRange);
-      if (rpMode && activeRpMode === 'cops_robbers') {
-        if (rpMode.isInPrison()) {
-          rpMode.provokePrisonGuards('INMATE ARMED');
-          syncPrisonMode();
-          dialogue.trigger('prison_taunt', 'PRISON GUARD', 10);
-        } else if (!rpMode.isPoliceHostile()) {
-          rpMode.provokePolice('SHOTS FIRED');
-          syncPeacefulPolice();
-          dialogue.trigger('police_challenge', 'METRO PD', 12);
-        } else if (enemies.aliveCount > 0) {
+      if (activeMapId !== 'nyc') {
+        enemies.notifyGunshot(camera.position, alertRange);
+        if (rpMode && activeRpMode === 'cops_robbers') {
+          if (rpMode.isInPrison()) {
+            rpMode.provokePrisonGuards('INMATE ARMED');
+            syncPrisonMode();
+            dialogue.trigger('prison_taunt', 'PRISON GUARD', 10);
+          } else if (!rpMode.isPoliceHostile()) {
+            rpMode.provokePolice('SHOTS FIRED');
+            syncPeacefulPolice();
+            dialogue.trigger('police_challenge', 'METRO PD', 12);
+          } else if (enemies.aliveCount > 0) {
+            dialogue.trigger('combat_callout', undefined, 14);
+          }
+        } else if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
           dialogue.trigger('combat_callout', undefined, 14);
         }
-      } else if (enemies.aliveCount > 0 && activeRpMode !== 'zombie_horde') {
-        dialogue.trigger('combat_callout', undefined, 14);
+      } else if (bfMode) {
+        bfMode.notifyPlayerGunshot(camera.position, alertRange);
       }
     }
     if (weaponResult.dryFireEvent) {
@@ -1759,30 +2536,39 @@ function bootstrap(): void {
       audio.playFlashlightClick();
     }
 
-    // 4. Update hostile tactical operators (AI, cover, flanking, firing, ragdolls)
+    // 4. Update hostile tactical operators (or BF6 Conquest squads + building destruction on NYC)
     const eyeH = movement.isCrouching ? 0.94 : 1.46;
-    _playerFeetPos.set(
-      camera.position.x,
-      Math.max(0, camera.position.y - eyeH),
-      camera.position.z
-    );
-
-    if (mpStatus.role === 'client' && pendingRemoteBotStates) {
-      enemies.applyNetBotStates(pendingRemoteBotStates, dt);
+    if (activeMapId === 'nyc') {
+      _playerFeetPos.copy(controller.getPosition());
+    } else {
+      _playerFeetPos.set(
+        camera.position.x,
+        Math.max(0, camera.position.y - eyeH),
+        camera.position.z
+      );
     }
 
-    const enemyUpdate = enemies.update(
-      dt,
-      elapsed,
-      playerCombat.dead ? _deadPlayerPos : camera.position,
-      level.colliders,
-      level.shootableMeshes,
-      fireEnemyBullet
-    );
-    if (enemyUpdate.shoutLines.length > 0 && !playerCombat.dead) {
-      audio.playEnemyShout(shoutCounter++);
-      if (activeRpMode !== 'zombie_horde') {
-        dialogue.trigger('combat_callout', undefined, 14);
+    if (activeMapId === 'nyc' && bfMode) {
+      destruction?.update(dt);
+      bfMode.update(dt, _playerFeetPos, controller.getBodyYaw(), !playerCombat.dead);
+    } else {
+      if (mpStatus.role === 'client' && pendingRemoteBotStates) {
+        enemies.applyNetBotStates(pendingRemoteBotStates, dt);
+      }
+
+      const enemyUpdate = enemies.update(
+        dt,
+        elapsed,
+        playerCombat.dead ? _deadPlayerPos : camera.position,
+        level.colliders,
+        level.shootableMeshes,
+        fireEnemyBullet
+      );
+      if (enemyUpdate.shoutLines.length > 0 && !playerCombat.dead) {
+        audio.playEnemyShout(shoutCounter++);
+        if (activeRpMode !== 'zombie_horde') {
+          dialogue.trigger('combat_callout', undefined, 14);
+        }
       }
     }
 
@@ -1821,7 +2607,11 @@ function bootstrap(): void {
     const playerCapsule = playerCombat.dead ? null : _playerCapsule;
 
     _combinedHitboxes.length = 0;
-    for (const hb of enemies.hitboxes) _combinedHitboxes.push(hb);
+    if (activeMapId === 'nyc' && bfMode) {
+      for (const hb of bfMode.getEnemyHitboxes()) _combinedHitboxes.push(hb);
+    } else {
+      for (const hb of enemies.hitboxes) _combinedHitboxes.push(hb);
+    }
     if (lobbyFriendlyFire && mpStatus.connected && mpStatus.role !== 'solo') {
       for (const hb of remotePlayers.getShootableMeshes()) _combinedHitboxes.push(hb);
     }
@@ -1835,6 +2625,9 @@ function bootstrap(): void {
 
     for (const nm of ballisticResult.nearMisses) {
       audio.playBulletWhiz(nm.distance, computeStereoPan(nm.point));
+      if (activeMapId === 'nyc') {
+        tacticalMovement.addSuppression(0.28);
+      }
     }
 
     for (const hit of ballisticResult.hits) {
@@ -1857,7 +2650,18 @@ function bootstrap(): void {
         }
 
         if (hit.zone === 'head' || hit.zone === 'torso' || hit.zone === 'limb') {
-          if (mpStatus.role === 'client' && hit.enemyId) {
+          if (activeMapId === 'nyc' && bfMode && hit.enemyId) {
+            const wName = weaponResult.state.weaponType === 'carbine' ? 'M4A1' : 'M17';
+            const bfRes = bfMode.applyBulletHit(hit.enemyId, hit.zone, hit.damage, wName, true);
+            if (bfRes.hit) {
+              audio.playFleshHit(hit.zone, bfRes.killed);
+              osd.showHitMarker(bfRes.headshot, bfRes.killed);
+              if (bfRes.killed) {
+                localKills += 1;
+                audio.playBodyFall();
+              }
+            }
+          } else if (mpStatus.role === 'client' && hit.enemyId) {
             mp!.sendBotHit(hit.enemyId, hit.damage, hit.zone);
             const isHead = hit.zone === 'head';
             audio.playFleshHit(hit.zone, false);
@@ -1905,6 +2709,12 @@ function bootstrap(): void {
           audio.playImpact(true, hit.distance);
           osd.showHitMarker(false, false);
         } else {
+          if (hit.object && destruction) {
+            destruction.registerBulletHit(hit.object, hit.point, hit.normal, hit.damage, 'bullet');
+          }
+          if (activeMapId === 'nyc' && bfMode) {
+            bfMode.notifyNearMissAtPoint(hit.point, 3.2, 'friendly', camera.position);
+          }
           level.registerBulletImpact({
             hit: true,
             isSteelTarget: false,
@@ -1924,6 +2734,9 @@ function bootstrap(): void {
           _enemyHitDir.copy(hit.direction).negate();
           applyLocalDamage(hit.damage, _enemyHitDir);
         } else {
+          if (hit.object && destruction) {
+            destruction.registerBulletHit(hit.object, hit.point, hit.normal, hit.damage * 0.7, 'bullet');
+          }
           level.registerBulletImpact({
             hit: true,
             isSteelTarget: hit.isSteelTarget,
@@ -1938,9 +2751,11 @@ function bootstrap(): void {
     }
 
     // 6. Slow tactical recovery when out of fire for > 6.5s
-    if (!playerCombat.dead && playerCombat.health > 0 && playerCombat.health < 100) {
+    const maxPlayerHp =
+      activeMapId === 'nyc' ? SOLDIER_CLASS_SPECS[activeBfClass].maxHealth : 100;
+    if (!playerCombat.dead && playerCombat.health > 0 && playerCombat.health < maxPlayerHp) {
       if (elapsed - playerCombat.lastDamageTime > 6.5) {
-        playerCombat.health = Math.min(100, playerCombat.health + dt * 5.5);
+        playerCombat.health = Math.min(maxPlayerHp, playerCombat.health + dt * 5.5);
       }
     }
 
@@ -2057,9 +2872,10 @@ function bootstrap(): void {
     }
 
     // 10. Update Axon Body 4 OSD, combat indicators, ordnance strip & bloom reticle
+    const ordState = ordnance.getHudState();
     osd.setPlayerHealth(playerCombat.health);
     osd.setEnemyCount(enemies.aliveCount, enemies.totalCount);
-    osd.updateOrdnance(ordnance.getHudState());
+    osd.updateOrdnance(ordState);
     if (rpHud) {
       osd.updateRpState(rpHud);
     }
@@ -2074,6 +2890,38 @@ function bootstrap(): void {
       level.totalTargets,
       adsRenderState
     );
+
+    // 10b. Update Battlefield 6 Tactical HUD & Audio Volume when on Downtown NYC
+    bfHud.setSuppressed(
+      osd.isTitleScreenVisible() ||
+        osd.isGunsmithOpen() ||
+        osd.isPauseOverlayVisible() ||
+        playerCombat.dead
+    );
+    if (activeMapId === 'nyc' && bfMode) {
+      bfAudio.setMasterVolume(settings.masterVolume);
+      const hudState = bfMode.getHudState(
+        _playerFeetPos,
+        controller.getBodyYaw(),
+        playerCombat.health,
+        { c4Count: ordState.c4Count, fragCount: ordState.fragCount }
+      );
+      if (destruction) {
+        const counts = destruction.getIntactCounts();
+        hudState.buildingsIntact = counts.buildingsIntact;
+        hudState.buildingsTotal = counts.buildingsTotal;
+        hudState.minimapBuildings = destruction.getMinimapBuildings();
+        hudState.destructionWarning = destruction.getActiveCollapseWarning();
+      }
+      hudState.hitMarker = tacticalMovement.getHitMarkerState();
+      bfHud.setSquadTacticalOrders(bfMode.getSquadTacticalOrders());
+      bfHud.update(hudState, tacMoveState, weaponResult.state);
+    }
+
+    // 10c. Keep Quick Toggles UI synced with keyboard/gamepad weapon gear toggles
+    if (osd.isQuickTogglesOpen()) {
+      syncQuickTogglesState();
+    }
   };
 
   requestAnimationFrame(tick);

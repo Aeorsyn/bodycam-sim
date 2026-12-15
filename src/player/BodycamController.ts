@@ -360,6 +360,14 @@ export class BodycamController {
     return THREE.MathUtils.clamp(this.exertion, 0, 1);
   }
 
+  public getPosition(): THREE.Vector3 {
+    return this.position;
+  }
+
+  public getBodyYaw(): number {
+    return this.bodyYaw;
+  }
+
   public getWeaponOffsetAngles(): { yaw: number; pitch: number } {
     return {
       yaw: this.freeAimYaw,
